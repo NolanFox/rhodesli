@@ -22,6 +22,7 @@ supabase>=2.0
 # Gemini API for photo date estimation (optional — requires GEMINI_API_KEY)
 google-genai>=1.0
 # Observability (all gated on env vars — no-op when not configured)
-sentry-sdk>=2.0
+# Sentry 3.x removes transaction_style and changes privacy configuration; migrate explicitly.
+sentry-sdk>=2.0,<3.0
 posthog>=3.0
 structlog>=24.0
