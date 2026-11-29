@@ -7,6 +7,7 @@ All /upload/* routes plus upload-exclusive helpers (upload_area).
 import io
 import json
 import logging
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from fasthtml.common import *
 from starlette.datastructures import UploadFile
+from starlette.responses import Response
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
@@ -372,6 +374,8 @@ def get(sess=None, request=None):
     reads from inbox/approved/<slug>/post.json because admin already
     triggered the approval (which moved the entry from pending/ → approved/).
     """
+    if os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").lower() == "true":
+        return Response("Photo uploads are temporarily paused. Existing archive photos remain available.", status_code=503)
     denied = _main_mod._check_login(sess)
     if denied:
         return denied
@@ -618,6 +622,8 @@ async def post(
 
     Returns HTML partial with upload status.
     """
+    if os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").lower() == "true":
+        return Response("Photo uploads are temporarily paused. Existing archive photos remain available.", status_code=503)
     denied = _main_mod._check_login(sess)
     if denied:
         return denied
