@@ -198,6 +198,8 @@ def test_correction_flow_updates_source_and_logs_decision(app_server, browser_ar
     # Field should now show verified styling
     verified = page.locator("[data-testid='verified-field']")
     assert verified.count() > 0, "Expected field to show 'Verified' styling after correction"
+    page.reload(wait_until="domcontentloaded")
+    verified.first.wait_for(state="visible")
     corrections = json.loads((browser_archive_data / "corrections_log.json").read_text())
     assert corrections["corrections"], "Expected a dated correction in the archive log"
 

@@ -2317,10 +2317,12 @@ def _load_date_labels() -> dict:
 
     if DATA_SOURCE == "postgres":
         try:
+            from app.date_review import load_archive_date_reviews
             from app.supabase_data import load_date_labels_from_supabase
 
             result = load_date_labels_from_supabase()
             if result is not None:
+                reviewed_dates = load_archive_date_reviews()
                 # Dual-key: Supabase stores inbox_* IDs, but _photo_cache uses SHA256 IDs.
                 # Add SHA256 aliases so date_labels.get(sha256_id) works in sort/display.
                 try:
@@ -2338,6 +2340,16 @@ def _load_date_labels() -> dict:
                         logging.info(f"Date labels: added {aliases_added} SHA256 aliases for inbox IDs")
                 except Exception as alias_err:
                     logging.warning(f"Date labels dual-keying failed (non-fatal): {alias_err}")
+                if reviewed_dates:
+                    photo_registry = load_photo_registry()
+                    for canonical_id, reviewed in reviewed_dates.items():
+                        path = photo_registry.get_photo_path(canonical_id)
+                        if not path:
+                            continue
+                        alias = generate_photo_id(Path(path).name)
+                        canonical = result.get(canonical_id) or result.get(alias, {})
+                        result[canonical_id] = {**canonical, **reviewed}
+                        result[alias] = {**result.get(alias, canonical), **reviewed}
                 logging.info(f"Loaded {len(result)} date labels from Postgres")
                 _date_labels_cache = result
                 return _date_labels_cache
@@ -2383,6 +2395,29 @@ def _load_date_labels() -> dict:
                         fname = Path(path).name
                         sha_id = hashlib.sha256(fname.encode("utf-8")).hexdigest()[:16]
                         _date_labels_cache[sha_id] = label
+        for entry in _load_corrections_log().get("corrections", []):
+            label = _date_labels_cache.get(entry.get("photo_id"))
+            if (
+                label is None or entry.get("field") != "estimated_decade"
+                or entry.get("contributor_type") != "admin" or entry.get("new_source") != "human"
+            ):
+                continue
+            if entry.get("status") == "confirmed":
+                choice = entry.get("new_value") or {}
+                if "decade" in choice:
+                    label["estimated_decade"] = choice["decade"]
+                if "year" in choice:
+                    label["best_year_estimate"] = choice["year"]
+                if entry.get("confirmed_range") is not None:
+                    label["probable_range"] = entry["confirmed_range"]
+                if entry.get("confirmed_confidence") is not None:
+                    label["confidence"] = entry["confirmed_confidence"]
+                label["source"] = "human"
+            elif entry.get("status") == "applied":
+                year = (entry.get("new_value") or {}).get("year")
+                if isinstance(year, int) and 1850 <= year <= 2030:
+                    label.update(source="human", estimated_decade=(year // 10) * 10, best_year_estimate=year,
+                                 confidence="high", probable_range=[year - 2, year + 2])
     except Exception as e:
         logging.warning(f"Failed to load date labels: {e}")
 
@@ -2422,6 +2457,7 @@ def _load_search_index() -> list:
         with open(search_path) as f:
             data = json.load(f)
         docs = data.get("documents", [])
+        date_labels = _load_date_labels()
         # Add SHA256 alias for inbox photos so _photo_cache keys match
         for doc in docs:
             pid = doc.get("photo_id", "")
@@ -2429,6 +2465,11 @@ def _load_search_index() -> list:
                 doc["cache_photo_id"] = index_to_sha[pid]
             else:
                 doc["cache_photo_id"] = pid
+            label = date_labels.get(pid) or date_labels.get(doc["cache_photo_id"], {})
+            if label.get("source") == "human":
+                for field in ("estimated_decade", "best_year_estimate", "probable_range", "confidence"):
+                    if field in label:
+                        doc[field] = label[field]
         _search_index_cache = docs
     except Exception as e:
         logging.warning(f"Failed to load search index: {e}")

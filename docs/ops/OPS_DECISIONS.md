@@ -407,3 +407,7 @@ Stage administrator uploads on the existing protected volume, record the batch i
 ## OD-017: Atomic catalog publication for one approved public batch (2026-11-30)
 
 Require release approval over exact derivative bytes, public provenance fields and the destination. Use create-only object writes and hash readback before inserting photo, region and community membership in a single service-role Postgres transaction. Verify the committed rows in a separate request. Retries reuse identical objects and rows. A failed catalog transaction can leave approved bytes without a listing. Retain the source and keep the publication receipt separate from the browser confirmation. [Publication procedure](PIPELINE.md#publish-a-reviewed-public-batch) [Cloudflare R2 conditional writes](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)
+
+## OD-018: Restrict archive audit reads before enabling durable date review (2026-11-30)
+
+Keep existing audit rows and preserve service-role reads and writes. Restrict audit history and the date review ledger to the authorized server role. Rehearse the grant assertions before applying the migration. The application needs the ledger read function before this revision is deployed. Historical volume-only corrections require provenance review before a backfill.

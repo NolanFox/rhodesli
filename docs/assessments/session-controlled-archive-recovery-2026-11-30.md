@@ -34,3 +34,9 @@ The prior upload UI and broad photo counts hid several different failure points.
 - Added a dry-run-first publisher for one public-release-approved batch. Separate approval binds the staged originals, exact derivative and crop digests, public metadata, and destination. The service-only catalog function commits photo, region and membership together. Canonical region boxes now render without adding embeddings or assigning identities.
 - Disposable PostgreSQL and a local object-store fixture exercised private-target denial, an interrupted object write, catalog rollback on a region collision, and an identical retry. Fresh Chromium reads decoded the new photo, its approved crop, and a preexisting photo. No provider was written.
 - App tests passed 6,120 with 18 skips and one expected failure. Chromium passed 44 with 12 skips. ML passed 723 with two skips. The provider rehearsal and backup still gate production release. The next unblocked application fix is durable date review and reviewer-only audit access.
+
+## Date review checkpoint, 07:10 UTC
+
+- An authenticated administrator's date decision now appends to a service-only Postgres ledger and takes precedence over later proposals in the photo, search and timeline views. The change retains historical audit rows and requires the ledger and audit grant migration before deployment.
+- A disposable PostgreSQL database denied client-role audit reads, rejected stale and unrelated review submissions, and preserved an accepted date after updating the model proposal and restarting. The Chromium correction test confirmed that the verified state remains visible after refresh.
+- App tests passed 6,125 with 17 skips and one expected failure. Chromium passed 44 with 12 skips. ML passed 723 with two skips. The next unblocked task is a checksummed, one-batch recovery path for approved pre-manifest uploads. The oldest and newest sampled production sidecars have no checksums; we recorded their structure only.

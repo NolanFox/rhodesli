@@ -138,68 +138,85 @@ def get(photo_id: str):
     )
 
 
-@rt("/api/photo/{photo_id}/correct-date")
-async def post(photo_id: str, correction_year: int = None, sess=None):
-    """Submit a date correction for a photo. Updates date labels and logs the correction.
+def _record_date_review(photo_id: str, label: dict, context: str, year: int | None, sess):
+    """Acknowledge an admin review after its canonical or local fixture save."""
+    from app.date_review import DateReviewConflict, record_archive_date_review
 
-    Auth: any logged-in user can correct (or admin when auth disabled).
-    Returns updated date section HTML via HTMX swap.
-    """
-    if _main_mod.is_auth_enabled():
-        user = _main_mod.get_current_user(sess or {})
-        if not user:
-            return Response("", status_code=401)
-        contributor_email = user.email
-        contributor_type = "admin" if user.is_admin else "registered"
+    user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
+    if _main_mod.DATA_SOURCE == "postgres":
+        if not user or not user.id:
+            return Response("An authenticated archive administrator is required.", status_code=401)
+        if not context:
+            return Response("Refresh the date before reviewing it.", status_code=409)
+        try:
+            canonical_id = _main_mod.load_photo_registry().resolve_photo_id(photo_id)
+            if not canonical_id:
+                return Response("The photo is unavailable for date review.", status_code=409)
+            reviewed = record_archive_date_review(canonical_id, photo_id, context, year, user.id)
+        except DateReviewConflict:
+            return Response("The date changed. Refresh the photo and review it again.", status_code=409)
+        except ValueError:
+            return Response("Invalid date review context.", status_code=400)
+        except Exception:
+            logger.exception("Unable to save archive date review")
+            return Response("Unable to save the date review. Retry.", status_code=503)
+        label.update(reviewed)
+        _main_mod._date_labels_cache = None
     else:
-        contributor_email = "local"
-        contributor_type = "admin"
+        previous = {"decade": label.get("estimated_decade"), "year": label.get("best_year_estimate")}
+        current = {"decade": (year // 10) * 10, "year": year} if year is not None else previous
+        entry = {
+            "id": f"corr_{uuid.uuid4().hex[:12]}",
+            "photo_id": photo_id,
+            "field": "estimated_decade",
+            "old_value": previous,
+            "new_value": current,
+            "old_source": label.get("source", "gemini"),
+            "new_source": "human",
+            "contributor_email": user.email if user else "local",
+            "contributor_type": "admin",
+            "status": "applied" if year is not None else "confirmed",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        if year is None:
+            entry["confirmed_range"] = label.get("probable_range")
+            entry["confirmed_confidence"] = label.get("confidence")
+        try:
+            log = _load_corrections_log()
+            log["corrections"].append(entry)
+            _save_corrections_log(log)
+        except OSError:
+            logger.exception("Unable to save local archive date review")
+            return Response("Unable to save the date review. Retry.", status_code=503)
+        label["source"] = "human"
+        if year is not None:
+            label.update(estimated_decade=current["decade"], best_year_estimate=year,
+                         confidence="high", probable_range=[year - 2, year + 2])
+    _main_mod._search_index_cache = None
+    return None
 
+
+@rt("/api/photo/{photo_id}/correct-date")
+async def post(photo_id: str, correction_year: int = None, review_context: str = "", sess=None):
+    """Save an administrator's reviewed date."""
+    denied = _main_mod._check_admin(sess)
+    if denied:
+        return denied
     if not correction_year or correction_year < 1850 or correction_year > 2030:
         return Div(
             Span("Invalid year (1850-2030)", cls="text-sm text-red-400"),
             id=f"date-section-{photo_id[:8]}",
         )
 
-    # Load current label
-    labels = _main_mod._load_date_labels()
-    label = labels.get(photo_id)
+    label = _main_mod._load_date_labels().get(photo_id)
     if not label:
         return Div(
             Span("No date label found", cls="text-sm text-red-400"),
             id=f"date-section-{photo_id[:8]}",
         )
-
-    # Record correction
-    old_decade = label.get("estimated_decade")
-    old_year = label.get("best_year_estimate")
-    new_decade = (correction_year // 10) * 10
-
-    correction_entry = {
-        "id": f"corr_{uuid.uuid4().hex[:12]}",
-        "photo_id": photo_id,
-        "field": "estimated_decade",
-        "old_value": {"decade": old_decade, "year": old_year},
-        "new_value": {"decade": new_decade, "year": correction_year},
-        "old_source": label.get("source", "gemini"),
-        "new_source": "human",
-        "contributor_email": contributor_email,
-        "contributor_type": contributor_type,
-        "status": "applied",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-
-    # Save correction log
-    log = _load_corrections_log()
-    log["corrections"].append(correction_entry)
-    _save_corrections_log(log)
-
-    # Update the in-memory label cache
-    label["estimated_decade"] = new_decade
-    label["best_year_estimate"] = correction_year
-    label["confidence"] = "high"
-    label["source"] = "human"
-    label["probable_range"] = [correction_year - 2, correction_year + 2]
+    error = _record_date_review(photo_id, label, review_context, correction_year, sess)
+    if error is not None:
+        return error
 
     # Return updated date section with verified styling
     return Div(
@@ -216,7 +233,7 @@ async def post(photo_id: str, correction_year: int = None, sess=None):
             cls="flex items-center gap-2",
         ),
         P(
-            "Thanks! Your correction helps improve our AI.",
+            "Reviewed date saved.",
             cls="text-[11px] text-emerald-400/70 mt-2 italic",
         ),
         id=f"date-section-{photo_id[:8]}",
@@ -714,38 +731,17 @@ def post(photo_id: str, transform: str = "", field: str = "transform", sess=None
 
 
 @rt("/api/photo/{photo_id}/confirm-date")
-async def post(photo_id: str, sess=None):
-    """Confirm AI date estimate — sets source to 'human' without changing the value."""
+async def post(photo_id: str, review_context: str = "", sess=None):
+    """Confirm the date the administrator reviewed."""
     denied = _main_mod._check_admin(sess)
     if denied:
         return denied
-
-    labels = _main_mod._load_date_labels()
-    label = labels.get(photo_id)
+    label = _main_mod._load_date_labels().get(photo_id)
     if not label:
         return Div(Span("Label not found", cls="text-red-400"), id=f"review-{photo_id[:8]}")
-
-    # Log confirmation
-    user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    correction_entry = {
-        "id": f"corr_{uuid.uuid4().hex[:12]}",
-        "photo_id": photo_id,
-        "field": "estimated_decade",
-        "old_value": {"decade": label.get("estimated_decade"), "year": label.get("best_year_estimate")},
-        "new_value": {"decade": label.get("estimated_decade"), "year": label.get("best_year_estimate")},
-        "old_source": label.get("source", "gemini"),
-        "new_source": "human",
-        "contributor_email": user.email if user else "local",
-        "contributor_type": "admin",
-        "status": "confirmed",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    log = _load_corrections_log()
-    log["corrections"].append(correction_entry)
-    _save_corrections_log(log)
-
-    # Update in-memory label
-    label["source"] = "human"
+    error = _record_date_review(photo_id, label, review_context, None, sess)
+    if error is not None:
+        return error
 
     return Div(
         Span("\u2713 Confirmed", cls="text-emerald-400 text-sm"),

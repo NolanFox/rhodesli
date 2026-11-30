@@ -4347,6 +4347,8 @@ def _get_priority_reason(label: dict) -> str:
 @rt("/admin/review-queue")
 def get(request, sess=None):
     """Admin review queue — photos sorted by correction priority score."""
+    from app.date_review import date_review_context
+
     denied = _main_mod._check_admin(sess)
     if denied:
         return denied
@@ -4429,11 +4431,15 @@ def get(request, sess=None):
                     ),
                     P(reason, cls="text-xs text-slate-400 mb-2"),
                     Div(
-                        A(
-                            "Confirm AI",
-                            href=f"/api/photo/{photo_id}/confirm-date",
-                            cls="text-xs px-2 py-1 bg-emerald-600/30 text-emerald-400 rounded hover:bg-emerald-600/50 transition-colors",
-                            hx_post=f"/api/photo/{photo_id}/confirm-date",
+                        Form(
+                            Input(type="hidden", name="review_context", value=date_review_context(label)),
+                            Button(
+                                "Confirm AI", type="submit",
+                                cls="text-xs px-2 py-1 bg-emerald-600/30 text-emerald-400 rounded hover:bg-emerald-600/50 transition-colors",
+                            ),
+                            method="post",
+                            action=f"{nav_prefix}/api/photo/{photo_id}/confirm-date",
+                            hx_post=f"{nav_prefix}/api/photo/{photo_id}/confirm-date",
                             hx_target=f"#review-{photo_id[:8]}",
                             hx_swap="outerHTML",
                         ),

@@ -8,6 +8,7 @@ data integrity issue (12 incidents in sessions 59-142).
 import ast
 import inspect
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -65,24 +66,20 @@ class TestNoJsonFallbackInPostgresMode:
 
     def test_loaders_list_is_comprehensive(self):
         """Ensure we're checking all loaders that have DATA_SOURCE branching."""
-        import subprocess
-
-        result = subprocess.run(
-            ["grep", "-rn", 'DATA_SOURCE == "postgres"', "app/"],
-            capture_output=True,
-            text=True,
-        )
-        # Count unique files with actual DATA_SOURCE conditional branching
         files_with_branching = set()
-        for line in result.stdout.strip().split("\n"):
-            if line and ":" in line:
-                filepath = line.split(":")[0]
-                # Normalize path (grep may return app//file.py)
-                filepath = filepath.replace("//", "/")
-                # Skip non-loader files (supabase_data.py is the provider, not consumer)
-                if "test" in filepath or "supabase_data" in filepath:
-                    continue
-                files_with_branching.add(filepath)
+        for path in Path("app").rglob("*.py"):
+            if path.name == "supabase_data.py":
+                continue  # The provider is not an application loader.
+            source = path.read_text(encoding="utf-8")
+            functions = (
+                node for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+            if any(
+                node.name.startswith(("load_", "_load_"))
+                and 'DATA_SOURCE == "postgres"' in ast.get_source_segment(source, node)
+                for node in functions
+            ):
+                files_with_branching.add(path.as_posix())
 
         # All files with DATA_SOURCE branching should have loaders in our check list
         checked_modules = {m.replace(".", "/") + ".py" for m, _ in self.LOADERS_TO_CHECK}

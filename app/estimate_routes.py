@@ -1946,7 +1946,8 @@ async def post(photo_id: str, sess=None):
     # Build diff summary
     changes = []
     old_decade = old_label.get("estimated_decade")
-    if old_decade and new_decade and old_decade != new_decade:
+    reviewed_date = old_label.get("source") == "human"
+    if old_decade and new_decade and old_decade != new_decade and not reviewed_date:
         changes.append(f"Date: {old_decade}s → {new_decade}s")
     if old_location_name and new_location and old_location_name != new_location:
         changes.append(f"Location: {old_location_name} → {new_location}")
@@ -1966,7 +1967,9 @@ async def post(photo_id: str, sess=None):
                 cls="mb-2",
             ),
             Div(
-                P(f"Date: c. {new_year or new_decade}", cls="text-sm text-white"),
+                P(f"{'Model date proposal' if reviewed_date else 'Date'}: c. {new_year or new_decade}", cls="text-sm text-white"),
+                P(f"Reviewed date: c. {old_label.get('best_year_estimate') or old_decade}", cls="text-sm text-white")
+                if reviewed_date else None,
                 P(f"Location: {new_location}", cls="text-sm text-white") if new_location else None,
                 P(f"Confidence: {new_confidence}", cls="text-xs text-slate-400"),
                 P(f"GEDCOM context: {'Yes' if gedcom_context else 'No'}", cls="text-xs text-slate-400"),

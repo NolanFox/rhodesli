@@ -114,6 +114,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     Returns None if no AI data available for this photo.
     """
     import app.main as _main_mod
+    from app.date_review import date_review_context
 
     def _build_reanalyze_controls(label: dict | None = None, button_label: str = "Re-analyze Photo"):
         if not is_admin:
@@ -257,6 +258,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         # Inline correction form (hidden by default, shown on pencil click)
         correction_form = Div(
             Form(
+                Input(type="hidden", name="review_context", value=date_review_context(label)),
                 Div(
                     Label("Actual year:", fr="correction-year-input", cls="text-[11px] text-slate-400 mr-2"),
                     Input(
