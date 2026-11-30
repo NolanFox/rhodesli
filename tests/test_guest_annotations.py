@@ -1,9 +1,4 @@
-"""
-Tests for anonymous guest contribution flow.
-
-Covers: guest modal display, guest annotation submission, stash-and-login,
-login-and-submit, admin approvals for guest annotations.
-"""
+"""Tests for restricted annotation intake and historical guest review."""
 
 import pytest
 import json
@@ -30,220 +25,60 @@ def tmp_annotations(tmp_path):
     _invalidate_annotations_cache()
 
 
-class TestAnonymousSubmitFrictionless:
-    """POST /api/annotations/submit as anonymous saves directly — no modal."""
-
-    def test_anonymous_submit_saves_directly(self, client, tmp_annotations):
-        """Anonymous user submitting annotation saves directly with toast (no modal)."""
-        with patch("app.main.is_auth_enabled", return_value=True), \
-             patch("app.main.get_current_user", return_value=None):
-            resp = client.post(
-                "/api/annotations/submit",
-                data={
-                    "target_type": "identity",
-                    "target_id": "test-id-123",
-                    "annotation_type": "name_suggestion",
-                    "value": "Leon Capeluto",
-                },
-                headers={"HX-Request": "true"},
-            )
-            assert resp.status_code == 200
-            assert "thanks" in resp.text.lower()
-            # Should NOT show the guest modal
-            assert "Continue as guest" not in resp.text
-            assert "Sign in to save" not in resp.text
-
-    def test_anonymous_submit_creates_unverified_annotation(self, client, tmp_annotations):
-        """Anonymous submission creates a pending_unverified annotation."""
-        with patch("app.main.is_auth_enabled", return_value=True), \
-             patch("app.main.get_current_user", return_value=None):
-            resp = client.post(
-                "/api/annotations/submit",
-                data={
-                    "target_type": "identity",
-                    "target_id": "test-id-123",
-                    "annotation_type": "name_suggestion",
-                    "value": "Leon Capeluto",
-                },
-                headers={"HX-Request": "true"},
-            )
-            assert resp.status_code == 200
-
-            # Verify annotation was saved
-            ann_data = json.loads((tmp_annotations / "annotations.json").read_text())
-            anns = list(ann_data["annotations"].values())
-            assert len(anns) == 1
-            assert anns[0]["value"] == "Leon Capeluto"
-            assert anns[0]["submitted_by"] == "anonymous"
-            assert anns[0]["status"] == "pending_unverified"
-
-    def test_empty_value_rejected(self, client, tmp_annotations):
-        """Empty input returns 400 validation error."""
-        with patch("app.main.is_auth_enabled", return_value=True), \
-             patch("app.main.get_current_user", return_value=None):
-            resp = client.post(
-                "/api/annotations/submit",
-                data={
-                    "target_type": "identity",
-                    "target_id": "test-id-123",
-                    "annotation_type": "name_suggestion",
-                    "value": "",
-                },
-                headers={"HX-Request": "true"},
-            )
-            assert resp.status_code == 400
-
-    def test_logged_in_submit_saves_as_pending(self, client, tmp_annotations):
-        """Authenticated users save as pending (not pending_unverified)."""
-        mock_user = MagicMock()
-        mock_user.email = "user@example.com"
-        mock_user.is_admin = False
-
-        with patch("app.main.is_auth_enabled", return_value=True), \
-             patch("app.main.get_current_user", return_value=mock_user), \
-             patch("app.main._check_login", return_value=None):
-            resp = client.post(
-                "/api/annotations/submit",
-                data={
-                    "target_type": "identity",
-                    "target_id": "test-id-123",
-                    "annotation_type": "name_suggestion",
-                    "value": "Leon Capeluto",
-                },
-            )
-            assert resp.status_code == 200
-            assert "thanks" in resp.text.lower()
-
-            # Verify saved as pending (not unverified)
-            ann_data = json.loads((tmp_annotations / "annotations.json").read_text())
-            ann = list(ann_data["annotations"].values())[0]
-            assert ann["submitted_by"] == "user@example.com"
-            assert ann["status"] == "pending"
-
-    def test_local_dev_submit_saves_as_local_dev(self, client, tmp_annotations):
-        """Auth-disabled (local dev) saves with submitted_by='local_dev'."""
-        with patch("app.main.is_auth_enabled", return_value=False), \
-             patch("app.main.get_current_user", return_value=None):
-            resp = client.post(
-                "/api/annotations/submit",
-                data={
-                    "target_type": "identity",
-                    "target_id": "test-id-123",
-                    "annotation_type": "name_suggestion",
-                    "value": "Leon Capeluto",
-                },
-            )
-            assert resp.status_code == 200
-
-            ann_data = json.loads((tmp_annotations / "annotations.json").read_text())
-            ann = list(ann_data["annotations"].values())[0]
-            assert ann["submitted_by"] == "local_dev"
-            assert ann["status"] == "pending"
+ANNOTATION = {
+    "target_type": "identity",
+    "target_id": "test-id-123",
+    "annotation_type": "name_suggestion",
+    "value": "Sample Name",
+}
 
 
-class TestGuestSubmit:
-    """Tests for POST /api/annotations/guest-submit."""
+class TestAnnotationIntake:
+    def test_anonymous_submit_is_unauthorized(self, client, auth_enabled, no_user):
+        resp = client.post("/api/annotations/submit", data=ANNOTATION, headers={"HX-Request": "true"})
+        assert resp.status_code == 401
 
-    def test_guest_submit_saves_annotation(self, client, tmp_annotations):
-        """Guest submit creates an annotation record."""
-        resp = client.post(
-            "/api/annotations/guest-submit",
-            data={
-                "target_type": "identity",
-                "target_id": "test-id-123",
-                "annotation_type": "name_suggestion",
-                "value": "Leon Capeluto",
-                "confidence": "likely",
-            },
-        )
-        assert resp.status_code == 200
-        assert "thanks" in resp.text.lower() or "pending" in resp.text.lower()
+    def test_anonymous_submit_does_not_create_annotation(self, client, auth_enabled, no_user, tmp_annotations):
+        client.post("/api/annotations/submit", data=ANNOTATION)
+        assert json.loads((tmp_annotations / "annotations.json").read_text())["annotations"] == {}
 
-        # Verify saved to file
-        ann_data = json.loads((tmp_annotations / "annotations.json").read_text())
-        anns = list(ann_data["annotations"].values())
-        assert len(anns) == 1
-        assert anns[0]["value"] == "Leon Capeluto"
-
-    def test_guest_annotation_marked_unverified(self, client, tmp_annotations):
-        """Guest annotations have status 'pending_unverified'."""
-        client.post(
-            "/api/annotations/guest-submit",
-            data={
-                "target_type": "identity",
-                "target_id": "test-id-123",
-                "annotation_type": "name_suggestion",
-                "value": "Leon Capeluto",
-            },
-        )
-        ann_data = json.loads((tmp_annotations / "annotations.json").read_text())
-        ann = list(ann_data["annotations"].values())[0]
-        assert ann["status"] == "pending_unverified"
-
-    def test_guest_annotation_anonymous_submitter(self, client, tmp_annotations):
-        """Guest annotations have submitted_by == 'anonymous'."""
-        client.post(
-            "/api/annotations/guest-submit",
-            data={
-                "target_type": "identity",
-                "target_id": "test-id-123",
-                "annotation_type": "name_suggestion",
-                "value": "Leon Capeluto",
-            },
-        )
-        ann_data = json.loads((tmp_annotations / "annotations.json").read_text())
-        ann = list(ann_data["annotations"].values())[0]
-        assert ann["submitted_by"] == "anonymous"
-
-    def test_guest_submit_empty_value_rejected(self, client, tmp_annotations):
-        """Empty value returns 400."""
-        resp = client.post(
-            "/api/annotations/guest-submit",
-            data={
-                "target_type": "identity",
-                "target_id": "test-id-123",
-                "annotation_type": "name_suggestion",
-                "value": "  ",
-            },
-        )
+    def test_admin_empty_value_is_rejected(self, client, auth_enabled, admin_user, tmp_annotations):
+        resp = client.post("/api/annotations/submit", data={**ANNOTATION, "value": ""})
         assert resp.status_code == 400
 
+    def test_signed_in_viewer_cannot_submit(self, client, auth_enabled, regular_user, tmp_annotations):
+        resp = client.post("/api/annotations/submit", data=ANNOTATION)
+        assert resp.status_code == 403
+        assert json.loads((tmp_annotations / "annotations.json").read_text())["annotations"] == {}
 
-class TestStashAndLogin:
-    """Tests for POST /api/annotations/stash-and-login."""
-
-    def test_stash_returns_login_form(self, client):
-        """Stash endpoint returns a login form inside the modal."""
-        resp = client.post(
-            "/api/annotations/stash-and-login",
-            data={
-                "target_type": "identity",
-                "target_id": "test-id-123",
-                "annotation_type": "name_suggestion",
-                "value": "Leon Capeluto",
-            },
-        )
+    def test_admin_submit_preserves_attribution(self, client, auth_enabled, admin_user, tmp_annotations):
+        resp = client.post("/api/annotations/submit", data=ANNOTATION)
         assert resp.status_code == 200
-        # Should contain a login form
-        assert "email" in resp.text.lower()
-        assert "password" in resp.text.lower()
-        # Should show preview of suggestion
-        assert "Leon Capeluto" in resp.text
+        saved, = json.loads((tmp_annotations / "annotations.json").read_text())["annotations"].values()
+        assert saved["submitted_by"] == admin_user.email
+        assert saved["status"] == "pending"
 
-    def test_stash_stores_in_session(self, client):
-        """Stash endpoint stores form data in session cookie."""
-        # We verify indirectly: after stashing, login-and-submit should
-        # be able to retrieve it. TestLoginAndSubmit covers this.
-        resp = client.post(
-            "/api/annotations/stash-and-login",
-            data={
-                "target_type": "identity",
-                "target_id": "test-id-123",
-                "annotation_type": "name_suggestion",
-                "value": "Leon Capeluto",
-            },
-        )
+    def test_local_dev_submit_saves_as_local_dev(self, client, auth_disabled, no_user, tmp_annotations):
+        resp = client.post("/api/annotations/submit", data=ANNOTATION)
         assert resp.status_code == 200
+        saved, = json.loads((tmp_annotations / "annotations.json").read_text())["annotations"].values()
+        assert saved["submitted_by"] == "local_dev"
+        assert saved["status"] == "pending"
+
+
+class TestRetiredAnnotationIntake:
+    @pytest.mark.parametrize("route", ["guest-submit", "stash-and-login", "login-and-submit"])
+    def test_retired_route_cannot_write_or_stash(self, client, auth_enabled, no_user, tmp_annotations, route):
+        resp = client.post(f"/api/annotations/{route}", data=ANNOTATION)
+        assert resp.status_code == 410
+        assert "set-cookie" not in resp.headers
+        assert json.loads((tmp_annotations / "annotations.json").read_text())["annotations"] == {}
+
+    @pytest.mark.parametrize("route", ["guest-submit", "stash-and-login", "login-and-submit"])
+    def test_retired_route_stays_closed_for_admin(self, client, auth_enabled, admin_user, tmp_annotations, route):
+        resp = client.post(f"/api/annotations/{route}", data=ANNOTATION)
+        assert resp.status_code == 410
+        assert json.loads((tmp_annotations / "annotations.json").read_text())["annotations"] == {}
 
 
 class TestAdminApprovalsGuest:

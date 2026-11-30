@@ -2,22 +2,13 @@
 """
 Single-command upload processing pipeline for Rhodesli.
 
-Downloads staged photos from production, runs face detection and clustering,
-uploads to R2, pushes data back to production, and clears staging.
+Lists staged production batches. The archived helper functions are retained for offline callers.
 
 Usage:
-    # Interactive mode (prompts between steps):
-    python scripts/process_uploads.py
-
-    # Auto mode (no prompts except clustering review):
-    python scripts/process_uploads.py --auto
-
-    # Dry-run mode (download + ML + clustering preview only):
+    # Inventory available batches without publishing:
     python scripts/process_uploads.py --dry-run
 
-Requires:
-    - RHODESLI_SYNC_TOKEN (for API access)
-    - R2 credentials (for upload, not needed in --dry-run)
+The bulk publication runner is retired. Use the named-batch review runbook.
 
 See docs/ops/PIPELINE.md for full documentation.
 """
@@ -289,17 +280,6 @@ def step_push_production(interactive: bool) -> subprocess.CompletedProcess:
     return result
 
 
-def step_clear_staging(interactive: bool) -> subprocess.CompletedProcess:
-    """Step 9: Clear staging on production."""
-    print_step(9, 9, "Clearing staging on production")
-
-    result = run_script(
-        ["scripts/download_staged.py", "--clear-after", "--dest", str(PENDING_DIR)],
-        "Clear staging",
-    )
-    return result
-
-
 def print_summary(
     before_ids: dict,
     before_photos: int,
@@ -324,116 +304,17 @@ def print_summary(
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Rhodesli upload processing pipeline.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Download + ML + grouping + auto-cluster + clustering preview only (steps 1-6, no upload/push)",
-    )
-    parser.add_argument(
-        "--auto",
-        action="store_true",
-        help="Skip confirmation prompts (except clustering review)",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="List available staged batches.")
+    parser.add_argument("--auto", action="store_true", help="Deprecated; bulk publication is closed.")
     args = parser.parse_args()
-
-    interactive = not args.auto and not args.dry_run
-
-    print("=" * 60)
-    print("  Rhodesli Upload Processing Pipeline")
-    print(f"  Mode: {'DRY RUN' if args.dry_run else 'AUTO' if args.auto else 'INTERACTIVE'}")
-    print("=" * 60)
-
-    # Pre-flight checks
-    missing = check_env_vars(args.dry_run)
+    if not args.dry_run:
+        parser.error("Bulk publication is closed. Use the named-batch recovery runbook.")
+    missing = check_env_vars(dry_run=True)
     if missing:
-        print(f"\nERROR: Missing environment variables: {', '.join(missing)}")
-        print("Set them in .env or export them before running.")
-        sys.exit(1)
-
-    # Capture before-state for summary
-    before_ids = count_identities(DATA_DIR / "identities.json")
-    before_photos = count_photos(DATA_DIR / "photo_index.json")
-
-    # Step 1: Backups
-    backups = step_backup(interactive)
-
-    # Step 2: Download
-    photo_count = step_download(interactive)
-    if photo_count <= 0:
-        if photo_count == 0:
-            sys.exit(0)  # Nothing to process
-        else:
-            print("\n  FAILED: Download step failed. Backups are in:")
-            for name, path in (backups or {}).items():
-                print(f"    {path}")
-            sys.exit(1)
-
-    # Step 3: ML processing
-    result = step_ml_processing(interactive)
-    if result.returncode != 0:
-        print("\n  FAILED: Face detection failed. Backups are in:")
-        for name, path in (backups or {}).items():
-            print(f"    {path}")
-        sys.exit(1)
-
-    # Step 4: Group similar inbox faces into clusters (actual merges)
-    result = step_grouping(interactive)
-    if result.returncode != 0:
-        print("\n  WARNING: Inbox grouping failed (non-fatal, continuing).")
-
-    # Step 5: Auto-clustering (dedup + Tier 1/Tier 2, AD-179)
-    result = step_auto_cluster(interactive)
-    if result.returncode != 0:
-        print("\n  WARNING: Auto-clustering failed (non-fatal, continuing).")
-
-    # Step 6: Clustering (ALWAYS pauses for review, even in --auto)
-    result = step_clustering(interactive)
-    if result.returncode != 0:
-        print("\n  FAILED: Clustering failed.")
-        sys.exit(1)
-
-    if args.dry_run:
-        print()
-        print("=" * 60)
-        print("  DRY RUN COMPLETE")
-        print("=" * 60)
-        print()
-        print(f"  Downloaded: {photo_count} photo(s)")
-        print(f"  Backups: {len(backups or {})} file(s) in {BACKUP_DIR}/")
-        print()
-        print("  To continue with full pipeline:")
-        print("    python scripts/process_uploads.py")
-        print()
-        print("  Or run remaining steps manually:")
-        print("    python scripts/backfill_auto_cluster.py --execute")
-        print("    python scripts/upload_to_r2.py --execute")
-        print("    python scripts/push_to_production.py")
-        print("    python scripts/download_staged.py --clear-after")
-        sys.exit(0)
-
-    # Step 7: Upload to R2
-    result = step_upload_r2(interactive)
-    if result.returncode != 0:
-        print("\n  WARNING: R2 upload failed or was skipped.")
-        print("  You can retry: python scripts/upload_to_r2.py --execute")
-
-    # Step 8: Push to production
-    result = step_push_production(interactive)
-    if result.returncode != 0:
-        print("\n  WARNING: Production push failed or was skipped.")
-        print("  You can retry: python scripts/push_to_production.py")
-
-    # Step 9: Clear staging
-    step_clear_staging(interactive)
-
-    # Summary
-    print_summary(before_ids, before_photos, photo_count, backups or {})
-
+        parser.error(f"Missing environment variables: {', '.join(missing)}")
+    result = run_script(["scripts/download_staged.py", "--dry-run"], "List staged jobs")
+    sys.exit(result.returncode)
 
 if __name__ == "__main__":
     main()

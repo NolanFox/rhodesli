@@ -37,35 +37,24 @@ def annotations_file(tmp_path):
 class TestAnnotationSubmit:
     """Tests for POST /api/annotations/submit."""
 
-    def test_annotation_submit_anonymous_saves_directly(self, client, tmp_path):
-        """Anonymous users save directly as pending_unverified (no modal)."""
+    def test_annotation_submit_anonymous_preserves_existing_queue(self, client, auth_enabled, no_user, annotations_file, tmp_path):
         from app.main import _invalidate_annotations_cache
 
-        ann_path = tmp_path / "annotations.json"
-        ann_path.write_text(json.dumps({"schema_version": 1, "annotations": {}}))
-
-        with (
-            patch("app.main.is_auth_enabled", return_value=True),
-            patch("app.main.get_current_user", return_value=None),
-            patch("app.main.data_path", tmp_path),
-        ):
+        before = annotations_file.read_bytes()
+        with patch("app.main.data_path", tmp_path):
             _invalidate_annotations_cache()
             response = client.post(
                 "/api/annotations/submit",
                 data={
-                    "target_type": "identity",
-                    "target_id": "test-id",
-                    "annotation_type": "name_suggestion",
-                    "value": "Leon Capeluto",
+                    "target_type": "identity", "target_id": "test-id",
+                    "annotation_type": "name_suggestion", "value": "Example Name",
                 },
             )
-            assert response.status_code == 200
-            assert "thanks" in response.text.lower()
-            # No modal shown
-            assert "guest-or-login-modal" not in response.text
+        assert response.status_code == 401
+        assert annotations_file.read_bytes() == before
 
     def test_annotation_submit_creates_record(self, client, tmp_path):
-        """Logged-in user can submit a name suggestion."""
+        """An administrator can submit a name suggestion for review."""
         from app.main import _save_annotations, _invalidate_annotations_cache
 
         ann_path = tmp_path / "annotations.json"
@@ -73,12 +62,11 @@ class TestAnnotationSubmit:
 
         mock_user = MagicMock()
         mock_user.email = "test@example.com"
-        mock_user.is_admin = False
+        mock_user.is_admin = True
 
         with (
             patch("app.main.is_auth_enabled", return_value=True),
             patch("app.main.get_current_user", return_value=mock_user),
-            patch("app.main._check_login", return_value=None),
             patch("app.main.data_path", tmp_path),
         ):
             _invalidate_annotations_cache()
@@ -529,7 +517,7 @@ class TestAnnotationDedup:
         ann_path = tmp_path / "annotations.json"
         ann_path.write_text(json.dumps(ann_data))
 
-        mock_user = MagicMock()
+        mock_user = MagicMock(is_admin=True)
         mock_user.email = "user2@test.com"  # Different user
 
         with (
@@ -584,7 +572,7 @@ class TestAnnotationDedup:
         ann_path = tmp_path / "annotations.json"
         ann_path.write_text(json.dumps(ann_data))
 
-        mock_user = MagicMock()
+        mock_user = MagicMock(is_admin=True)
         mock_user.email = "user1@test.com"  # Same user as original submitter
 
         with (
@@ -637,7 +625,7 @@ class TestAnnotationDedup:
         ann_path = tmp_path / "annotations.json"
         ann_path.write_text(json.dumps(ann_data))
 
-        mock_user = MagicMock()
+        mock_user = MagicMock(is_admin=True)
         mock_user.email = "user2@test.com"
 
         with (

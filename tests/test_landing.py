@@ -22,9 +22,9 @@ class TestPlatformRootBasics:
         response = client.get("/")
         assert 'href="/c/rhodes/"' in response.text
 
-    def test_contains_global_tools(self, client):
+    def test_contains_about_and_omits_upload_compare(self, client):
         response = client.get("/")
-        assert 'href="/tools/compare"' in response.text
+        assert 'href="/tools/compare"' not in response.text
         assert 'href="/tools/estimate"' in response.text
         assert 'href="/about"' in response.text
 
@@ -40,13 +40,10 @@ class TestPlatformRootAuthStates:
         response = client.get("/")
         assert "Sign In" in response.text
 
-    def test_logged_in_sees_dashboard(self, client, auth_enabled, regular_user):
+    def test_registered_viewer_sees_public_archive(self, client, auth_enabled, regular_user):
         response = client.get("/")
-        assert (
-            "sidebar" in response.text.lower()
-            or "to_review" in response.text.lower()
-            or "Rhodesli Identity System" in response.text
-        )
+        assert 'data-testid="platform-root"' in response.text
+        assert "to_review" not in response.text
 
 
 class TestExplicitArchiveEntry:

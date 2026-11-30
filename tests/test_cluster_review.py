@@ -388,13 +388,12 @@ class TestUploadReviewPage:
         assert "Recent Queue Labels" in html
 
     def test_page_requires_admin(self):
+        from starlette.responses import Response
+
         client = _get_test_client()
-        with patch(
-            "app.cluster_review_routes._main_mod._check_admin",
-            return_value=MagicMock(status_code=403),
-        ):
+        with patch("app.cluster_review_routes._main_mod._check_admin", return_value=Response(status_code=403)):
             resp = client.get("/admin/upload-review")
-        assert resp.status_code == 200  # FastHTML wraps the response
+        assert resp.status_code == 403
 
     def test_empty_proposals_shows_message(self):
         client = _get_test_client()

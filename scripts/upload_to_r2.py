@@ -90,9 +90,13 @@ def list_files_to_upload(directory: Path, prefix: str) -> list[tuple[Path, str]]
         print(f"WARNING: Directory does not exist: {directory}")
         return []
 
+    image_suffixes = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
     files = []
     for filepath in directory.glob("**/*"):
-        if filepath.is_file() and not filepath.name.startswith("."):
+        relative = filepath.relative_to(directory)
+        if any(part == "pending" or part.startswith((".", "_")) for part in relative.parts[:-1]):
+            continue
+        if filepath.is_file() and not filepath.name.startswith(".") and filepath.suffix.lower() in image_suffixes:
             # R2 key is prefix + filename (flat structure)
             r2_key = f"{prefix}/{filepath.name}"
             files.append((filepath, r2_key))
@@ -230,10 +234,12 @@ def main():
         print(f"UPLOAD COMPLETE: {success_count} succeeded, {error_count} failed")
         if error_count == 0:
             r2_public_url = os.getenv("R2_PUBLIC_URL", "https://pub-xxx.r2.dev")
-            print(f"\nPhotos should now be accessible at:")
+            print("\nPhotos should now be accessible at:")
             print(f"  {r2_public_url}/raw_photos/<filename>")
             print(f"  {r2_public_url}/crops/<filename>")
     print("=" * 60)
+    if error_count:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

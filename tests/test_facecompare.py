@@ -495,8 +495,8 @@ class TestFaceCompareSelector:
 # ============================================================================
 
 
-class TestFaceCompareNoLoginRequired:
-    """Verify the facecompare redirects work without authentication."""
+class TestFaceCompareAccess:
+    """Keep visitor result redirects while closing anonymous upload."""
 
     def test_landing_no_auth(self, client):
         """Landing page redirect works with auth enabled but no user."""
@@ -507,11 +507,19 @@ class TestFaceCompareNoLoginRequired:
             resp = client.get("/facecompare")
             assert resp.status_code == 301
 
-    def test_upload_no_auth(self, following_client):
-        """Upload endpoint works without auth."""
-        with patch("app.main.is_auth_enabled", return_value=True):
-            resp = following_client.post("/api/facecompare/upload")
-            assert resp.status_code == 200
+    def test_upload_requires_authentication(self, following_client, auth_enabled, no_user, tmp_path):
+        """An anonymous request cannot stage even a valid multipart upload."""
+        from PIL import Image
+
+        fixture = io.BytesIO()
+        Image.new("RGB", (8, 8), "blue").save(fixture, format="JPEG")
+        with patch("app.main.data_path", tmp_path):
+            response = following_client.post(
+                "/api/facecompare/upload",
+                files={"photo": ("fixture.jpg", fixture.getvalue(), "image/jpeg")},
+            )
+        assert response.status_code == 401
+        assert not list(tmp_path.iterdir())
 
     def test_shareable_no_auth(self, client):
         """Shareable URLs redirect without auth."""

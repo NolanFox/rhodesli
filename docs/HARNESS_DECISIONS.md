@@ -726,3 +726,7 @@ This means:
 - `scripts/simulate_ci_data.py` — ML-4 data-subtraction check (runs a test selection in a HEAD git worktree = CI's git-tracked-only data view; catches the Lesson-211 "local crops hide a CI failure" class). Complements the existing `scripts/check_ml_suite_ci_safe.py` (dep-subtraction).
 
 **Breadcrumbs:** skill at `~/.claude/skills/multimodel-sprint/`; meta-lessons `docs/session_context/session-168-meta-lessons.md`; harness Lessons 212–218 (ML-1…7); `ai-tool-audit.md` (audit provenance logging); `worktree-enforcement.md` (parallel-coder isolation). Follow-up (top of path-forward): extend `simulate_ci_data.py` toward a full `simulate-ci.sh` (deps + data + invalid-creds in one pass) and a coder wall-clock watchdog.
+
+## HD-037: Rehearse the full upload handoff (controlled archive recovery, 2026-11-30)
+
+Use the repository controlled-archive-recovery skill for route, browser, storage and Postgres evidence. The former health-only check missed both an intentional upload pause and the offline flattening and cleanup problem. Milestone receipts identify the exercised environment, exact artifact and any unverified publication step.

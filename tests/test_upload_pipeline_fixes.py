@@ -2,13 +2,14 @@
 
 Issue 1: Compare uploads record logged-in user's email (not "anonymous")
 Issue 2: Pending page thumbnails are clickable (wrapped in <a> tag)
-Issue 3: Rejection preserves metadata via Supabase sync before file deletion
-Issue 4: sync_pending_upload handles missing 'data' column gracefully
+Issue 3: Rejection preserves metadata and the staged original
+Issue 4: pending-upload sync uses the live row shape and a stable retry ID
 Issue 5: Rejecting a duplicate pending entry doesn't affect already-processed photos
 """
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,15 +19,15 @@ import pytest
 
 
 def test_compare_upload_records_user_email(client, tmp_path, monkeypatch):
-    """Non-admin compare upload should record user email, not 'anonymous'."""
+    """Administrator compare upload should record the user's email."""
     import app.main as main_mod
     from app.auth import User
 
     monkeypatch.setattr(main_mod, "data_path", tmp_path)
-    monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
+    monkeypatch.setattr("app.compare_routes.PROCESSING_ENABLED", False)
     (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
 
-    user = User(id="test-user-1", email="claude.benatar@example.com", is_admin=False)
+    user = User(id="test-user-1", email="claude.benatar@example.com", is_admin=True)
     with (
         patch("app.main.is_auth_enabled", return_value=True),
         patch("app.main.get_current_user", return_value=user),
@@ -41,13 +42,10 @@ def test_compare_upload_records_user_email(client, tmp_path, monkeypatch):
         assert response.status_code == 200
 
         # Verify pending upload was saved with user's email
-        if mock_save.called:
-            saved = mock_save.call_args[0][0]
-            uploads = saved["uploads"]
-            assert len(uploads) == 1
-            entry = list(uploads.values())[0]
-            assert entry["uploader_email"] == "claude.benatar@example.com"
-            assert entry["uploader_email"] != "anonymous"
+        mock_save.assert_called_once()
+        entry, = mock_save.call_args.args[0]["uploads"].values()
+        assert entry["uploader_email"] == user.email
+        assert entry["status"] == "staged"
 
 
 def test_compare_contribute_records_user_email(client, monkeypatch):
@@ -55,7 +53,7 @@ def test_compare_contribute_records_user_email(client, monkeypatch):
     import app.main as main_mod
     from app.auth import User
 
-    user = User(id="test-user-1", email="claude.benatar@example.com", is_admin=False)
+    user = User(id="test-user-1", email="claude.benatar@example.com", is_admin=True)
 
     mock_meta = {"original_filename": "test.jpg", "faces_detected": 2}
     with (
@@ -135,16 +133,16 @@ def test_pending_thumbnails_wrapped_in_link(client, tmp_path, monkeypatch):
         assert 'data-testid="pending-thumb-abc123"' in html
 
 
-# ── Issue 3: Rejection syncs to Supabase before file deletion ──
+# ── Issue 3: Rejection syncs to Supabase and retains staged bytes ──
 
 
 def test_rejection_syncs_to_supabase(client, tmp_path, monkeypatch):
-    """Rejecting an upload should sync to Supabase BEFORE deleting staging files."""
+    """Rejecting an upload records review status while retaining the staged original."""
     import app.main as main_mod
 
     monkeypatch.setattr(main_mod, "data_path", tmp_path)
 
-    # Create staging directory to verify deletion happens
+    # Create a staged original that must survive rejection.
     staging_dir = tmp_path / "staging" / "job123"
     staging_dir.mkdir(parents=True)
     (staging_dir / "photo.jpg").write_bytes(b"fake")
@@ -163,13 +161,7 @@ def test_rejection_syncs_to_supabase(client, tmp_path, monkeypatch):
         }
     }
 
-    call_order = []
-
-    def mock_sync(job_id, data):
-        # Record that sync was called and staging dir still exists
-        call_order.append(("sync", staging_dir.exists()))
-
-    original_rmtree = None
+    sync = MagicMock()
 
     with (
         patch("app.main._check_admin", return_value=None),
@@ -177,15 +169,17 @@ def test_rejection_syncs_to_supabase(client, tmp_path, monkeypatch):
         patch("app.main._load_pending_uploads", return_value=pending_data),
         patch("app.main._save_pending_uploads"),
         patch("app.main.log_user_action"),
-        patch("app.supabase_data.sync_pending_upload", mock_sync),
+        patch("app.supabase_data.sync_pending_upload", sync),
     ):
         response = client.post("/admin/pending/job123/reject")
         assert response.status_code == 200
         assert "Rejected" in response.text
 
-    # Verify sync was called while staging dir still existed
-    assert len(call_order) == 1
-    assert call_order[0] == ("sync", True), "Supabase sync must happen BEFORE staging file deletion"
+    sync.assert_called_once()
+    job_id, record = sync.call_args.args
+    assert job_id == "job123"
+    assert record["status"] == "rejected"
+    assert (staging_dir / "photo.jpg").read_bytes() == b"fake"
 
 
 def test_rejection_preserves_metadata_in_json(client, tmp_path, monkeypatch):
@@ -230,82 +224,121 @@ def test_rejection_preserves_metadata_in_json(client, tmp_path, monkeypatch):
     assert saved_data["uploads"]["job456"]["uploader_email"] == "user@example.com"
 
 
-# ── Issue 4: sync_pending_upload handles missing 'data' column ──
+# ── Issue 4: Pending-upload catalog contract ──
 
 
-def test_sync_pending_upload_retries_without_data_column():
-    """sync_pending_upload should retry without 'data' if column doesn't exist."""
+def test_sync_pending_upload_uses_live_columns_and_preserves_intake():
     from app.supabase_data import sync_pending_upload
 
-    mock_client = MagicMock()
-    mock_table = MagicMock()
-    mock_client.table.return_value = mock_table
+    client = MagicMock()
+    table = client.table.return_value
+    table.upsert.return_value.execute.return_value = SimpleNamespace(data=[{}])
+    intake = {
+        "status": "staged",
+        "uploader_email": "reviewer@example.com",
+        "source": "Fixture album",
+        "collection": "Fixture collection",
+        "files": ["photo.jpg"],
+        "manifest": [{"filename": "photo.jpg", "sha256": "a" * 64}],
+    }
 
-    # First call raises schema error about 'data' column
-    import httpx
+    with patch("app.supabase_data.get_supabase_client", return_value=client):
+        assert sync_pending_upload("fixture-job", intake) is True
 
-    schema_error = httpx.HTTPStatusError(
-        "Could not find the 'data' column of 'pending_uploads' in the schema cache",
-        request=MagicMock(),
-        response=MagicMock(status_code=400),
-    )
-    # First upsert fails, second succeeds
-    mock_upsert = MagicMock()
-    mock_upsert.execute.side_effect = [schema_error, MagicMock()]
-    mock_table.upsert.return_value = mock_upsert
-
-    with patch("app.supabase_data.get_supabase_client", return_value=mock_client):
-        sync_pending_upload(
-            "job789",
-            {
-                "status": "pending",
-                "uploader_email": "user@example.com",
-                "files": ["photo.jpg"],
-            },
-        )
-
-    # Should have been called twice: once with data, once without
-    assert mock_table.upsert.call_count == 2
-    first_row = mock_table.upsert.call_args_list[0][0][0]
-    second_row = mock_table.upsert.call_args_list[1][0][0]
-    assert "data" in first_row
-    assert "data" not in second_row
+    client.table.assert_called_with("pending_uploads")
+    table.upsert.assert_called_once()
+    row = table.upsert.call_args.args[0]
+    assert set(row) <= {
+        "id", "job_id", "filename", "uploaded_by", "status", "source", "collection",
+        "processing_result", "processed_at",
+    }
+    assert -(2**63) <= row["id"] < 0
+    assert row["job_id"] == "fixture-job"
+    assert row["filename"] == "photo.jpg"
+    assert row["uploaded_by"] == intake["uploader_email"]
+    assert row["status"] == intake["status"]
+    assert row["source"] == intake["source"]
+    assert row["collection"] == intake["collection"]
+    assert row["processing_result"]["intake"] == {**intake, "job_id": "fixture-job"}
+    assert table.upsert.call_args.kwargs == {"on_conflict": "id", "ignore_duplicates": True}
 
 
-def test_sync_pending_upload_derives_uploader_email():
-    """sync_pending_upload should derive uploader from multiple possible keys."""
+def test_sync_pending_upload_retries_same_job_with_scoped_update():
     from app.supabase_data import sync_pending_upload
 
-    mock_client = MagicMock()
-    mock_table = MagicMock()
-    mock_client.table.return_value = mock_table
-    mock_table.upsert.return_value.execute.return_value = MagicMock()
+    client = MagicMock()
+    table = client.table.return_value
+    table.upsert.return_value.execute.side_effect = [
+        SimpleNamespace(data=[{}]),
+        SimpleNamespace(data=[]),
+    ]
+    updates = table.update.return_value
+    updates.eq.return_value = updates
+    updates.execute.return_value = SimpleNamespace(data=[{}])
+    intake = {"status": "staged", "submitted_by": "reviewer@example.com", "files": ["photo.jpg"]}
+    reviewed = {**intake, "status": "rejected", "rejection_reason": "Duplicate"}
 
-    with patch("app.supabase_data.get_supabase_client", return_value=mock_client):
-        # Test uploader_email key
-        sync_pending_upload("job1", {"uploader_email": "a@b.com", "status": "pending"})
-        row = mock_table.upsert.call_args[0][0]
-        assert row["user_id"] == "a@b.com"
+    with patch("app.supabase_data.get_supabase_client", return_value=client):
+        assert sync_pending_upload("fixture-job", intake) is True
+        assert sync_pending_upload("fixture-job", reviewed) is True
 
-        # Test submitted_by fallback
-        sync_pending_upload("job2", {"submitted_by": "c@d.com", "status": "pending"})
-        row = mock_table.upsert.call_args[0][0]
-        assert row["user_id"] == "c@d.com"
+    first, second = [entry.args[0] for entry in table.upsert.call_args_list]
+    assert first["id"] == second["id"]
+    assert first["uploaded_by"] == "reviewer@example.com"
+    table.update.assert_called_once()
+    changed = table.update.call_args.args[0]
+    assert changed["status"] == "rejected"
+    assert changed["processing_result"]["intake"]["rejection_reason"] == "Duplicate"
+    assert [(call.args[0], call.args[1]) for call in updates.eq.call_args_list] == [
+        ("id", first["id"]), ("job_id", "fixture-job"),
+    ]
+
+
+def test_sync_pending_upload_does_not_acknowledge_unmatched_update():
+    from app.supabase_data import sync_pending_upload
+
+    client = MagicMock()
+    table = client.table.return_value
+    table.upsert.return_value.execute.return_value = SimpleNamespace(data=[])
+    updates = table.update.return_value
+    updates.eq.return_value = updates
+    updates.execute.return_value = SimpleNamespace(data=[])
+
+    with patch("app.supabase_data.get_supabase_client", return_value=client):
+        assert sync_pending_upload("fixture-job", {"status": "staged", "files": ["photo.jpg"]}) is False
+    table.update.assert_called_once()
+
+
+def test_load_pending_upload_receipts_keeps_coherent_intake_only():
+    from app.supabase_data import load_pending_upload_receipts
+
+    client = MagicMock()
+    query = client.table.return_value.select.return_value
+    query.lt.return_value = query
+    query.order.return_value = query
+    accepted = {"job_id": "fixture-job", "status": "staged", "files": ["photo.jpg"]}
+    query.execute.return_value = SimpleNamespace(data=[
+        {"job_id": "fixture-job", "processing_result": {"intake": accepted}},
+        {"job_id": "mismatch", "processing_result": {"intake": accepted}},
+        {"job_id": "no-intake", "processing_result": {}},
+    ])
+
+    with patch("app.supabase_data.get_supabase_client", return_value=client):
+        assert load_pending_upload_receipts() == {"fixture-job": accepted}
+    query.lt.assert_called_once_with("id", 0)
 
 
 def test_sync_pending_upload_derives_filename_from_files_list():
-    """sync_pending_upload should use files[0] as filename fallback."""
     from app.supabase_data import sync_pending_upload
 
-    mock_client = MagicMock()
-    mock_table = MagicMock()
-    mock_client.table.return_value = mock_table
-    mock_table.upsert.return_value.execute.return_value = MagicMock()
+    client = MagicMock()
+    table = client.table.return_value
+    table.upsert.return_value.execute.return_value = SimpleNamespace(data=[{}])
 
-    with patch("app.supabase_data.get_supabase_client", return_value=mock_client):
-        sync_pending_upload("job3", {"files": ["photo.jpg"], "status": "pending"})
-        row = mock_table.upsert.call_args[0][0]
-        assert row["filename"] == "photo.jpg"
+    with patch("app.supabase_data.get_supabase_client", return_value=client):
+        assert sync_pending_upload("job3", {"files": ["photo.jpg"], "status": "pending"}) is True
+    row = table.upsert.call_args.args[0]
+    assert row["filename"] == "photo.jpg"
 
 
 # ── Issue 5: Duplicate rejection safety ──
@@ -314,8 +347,7 @@ def test_sync_pending_upload_derives_filename_from_files_list():
 def test_reject_duplicate_does_not_affect_processed_upload(client, tmp_path, monkeypatch):
     """Rejecting a duplicate pending entry must not affect already-processed photos.
 
-    Verifies that rejection only touches data/staging/{job_id}/, not data/uploads/
-    or identity/photo registries.
+    Verifies that rejection keeps both the staged duplicate and processed original.
     """
     import app.main as main_mod
 
@@ -357,8 +389,7 @@ def test_reject_duplicate_does_not_affect_processed_upload(client, tmp_path, mon
         response = client.post("/admin/pending/efea638c/reject")
         assert response.status_code == 200
 
-    # Staging dir should be deleted
-    assert not dup_staging.exists()
+    assert (dup_staging / "unknown_1.jpg").read_bytes() == b"duplicate staging data"
     # Already-processed file must be untouched
     assert processed_file.exists()
     assert processed_file.read_bytes() == b"processed photo data"

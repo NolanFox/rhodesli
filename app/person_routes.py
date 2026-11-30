@@ -196,7 +196,7 @@ def _person_comments_section(person_id: str, is_admin: bool = False):
             )
         )
 
-    # Comment form (no login required)
+    # Archive comments remain readable after contribution closes.
     form = Form(
         Input(type="hidden", name="person_id", value=person_id),
         Div(
@@ -232,10 +232,10 @@ def _person_comments_section(person_id: str, is_admin: bool = False):
         Div(*comment_items, id="person-comments-list")
         if comment_items
         else Div(
-            P("No comments yet. Be the first to share a memory!", cls="text-sm text-slate-500 italic"),
+            P("No comments yet.", cls="text-sm text-slate-500 italic"),
             id="person-comments-list",
         ),
-        Div(form, cls="mt-6"),
+        Div(form, cls="mt-6") if is_admin else None,
         cls="mt-10 pt-8 border-t border-slate-800",
         data_testid="comments-section",
     )
@@ -2290,7 +2290,7 @@ _comment_rate_limit: dict = {}
 
 @rt("/api/person/{person_id}/comment")
 def post(person_id: str, author: str = "", text: str = "", sess=None, request=None):
-    """Submit a comment on a person page. No login required. Rate limited."""
+    """Submit an administrator comment on a person page. Rate limited."""
     if not text.strip():
         return Div(P("Please enter a comment.", cls="text-amber-400 text-sm py-2"))
 

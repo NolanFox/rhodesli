@@ -369,10 +369,11 @@ class TestSyncPendingUpload:
         assert row["job_id"] == "job1"
         assert row["status"] == "pending"
         assert row["filename"] == "photo.jpg"
+        assert row["processing_result"]["intake"]["filename"] == "photo.jpg"
 
     def test_no_client_safe(self):
         with patch("app.supabase_data.get_supabase_client", return_value=None):
-            sync_pending_upload("job1", {"status": "pending"})
+            assert sync_pending_upload("job1", {"status": "pending"}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -648,7 +649,7 @@ class TestErrorResilience:
     def test_pending_upload_error(self, mock_sb_client):
         mock_sb_client.table.return_value.upsert.return_value.execute.side_effect = ConnectionError("boom")
         with patch("app.supabase_data.get_supabase_client", return_value=mock_sb_client):
-            sync_pending_upload("job1", {"status": "pending"})
+            assert sync_pending_upload("job1", {"status": "pending", "filename": "photo.jpg"}) is False
 
     def test_comparison_result_error(self, mock_sb_client):
         mock_sb_client.table.return_value.upsert.return_value.execute.side_effect = ConnectionError("boom")

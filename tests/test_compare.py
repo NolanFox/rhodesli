@@ -270,43 +270,14 @@ def test_compare_upload_stages_file(tmp_path, monkeypatch):
     assert (job_dir / "_metadata.json").exists()
 
 
-def test_compare_upload_nonadmin_queued(tmp_path, monkeypatch):
-    """Non-admin logged-in compare upload is auto-approved (Session 104 change)."""
-    import json
-    import app.main as main_mod
+def test_compare_upload_rejects_viewer(client, auth_enabled, regular_user, tmp_path, monkeypatch):
+    from app import main as main_mod
 
     monkeypatch.setattr(main_mod, "data_path", tmp_path)
-    monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
-    # Make auth enabled + non-admin
-    monkeypatch.setattr(main_mod, "is_auth_enabled", lambda: True)
-    monkeypatch.setattr(
-        main_mod, "get_current_user", lambda sess: type("U", (), {"email": "user@test.com", "is_admin": False})()
-    )
-    (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "inbox").mkdir(parents=True, exist_ok=True)
-    from starlette.testclient import TestClient
-
-    tc = TestClient(main_mod.app)
-
-    with patch("app.main.log_user_action"), patch("threading.Thread") as mock_thread:
-        mock_thread.return_value.start = lambda: None
-        response = tc.post(
-            "/api/compare/upload",
-            files={"photo": ("test.jpg", b"fake", "image/jpeg")},
-        )
-    assert response.status_code == 200
-    # Logged-in contributors are now auto-approved
-    assert "uploaded" in response.text.lower() or "accepted" in response.text.lower()
-    # Check pending_uploads.json
-    pending_path = tmp_path / "pending_uploads.json"
-    assert pending_path.exists()
-    data = json.loads(pending_path.read_text())
-    uploads = data.get("uploads", {})
-    assert len(uploads) == 1
-    entry = list(uploads.values())[0]
-    assert entry["status"] == "approved"
-    assert entry.get("compare_mode") is True
-    assert entry.get("auto_approved") is True
+    response = client.post("/api/compare/upload", files={"photo": ("test.jpg", b"fixture", "image/jpeg")})
+    assert response.status_code == 403
+    assert not (tmp_path / "staging").exists()
+    assert not (tmp_path / "pending_uploads.json").exists()
 
 
 def test_compare_status_starting(tmp_path, monkeypatch, client):

@@ -381,30 +381,17 @@ class TestApiCompare:
 
 
 class TestCompareNavigation:
-    """Tests that /compare link appears in all main navigation."""
+    """Public archive navigation omits the compare upload tool."""
 
-    @pytest.fixture(autouse=True)
-    def setup_client(self):
-        from starlette.testclient import TestClient
-        from app.main import app
-        self.client = TestClient(app)
+    @pytest.mark.parametrize("path", ["/", "/photos", "/people", "/timeline"])
+    def test_public_page_omits_compare_link(self, client, auth_enabled, no_user, path):
+        response = client.get(path)
 
-    def test_landing_page_has_compare_link(self):
-        """Landing page includes Compare link."""
-        resp = self.client.get("/")
-        assert "/compare" in resp.text
+        assert response.status_code == 200
+        assert 'href="/tools/compare"' not in response.text
+        assert 'href="/compare"' not in response.text
 
-    def test_photos_page_has_compare_link(self):
-        """/photos page includes Compare link."""
-        resp = self.client.get("/photos")
-        assert "/compare" in resp.text
-
-    def test_people_page_has_compare_link(self):
-        """/people page includes Compare link."""
-        resp = self.client.get("/people")
-        assert "/compare" in resp.text
-
-    def test_timeline_page_has_compare_link(self):
-        """/timeline page includes Compare link."""
-        resp = self.client.get("/timeline")
-        assert "/compare" in resp.text
+    def test_admin_navigation_has_compare_link(self, client, auth_enabled, admin_user):
+        response = client.get("/photos")
+        assert response.status_code == 200
+        assert 'href="/tools/compare"' in response.text

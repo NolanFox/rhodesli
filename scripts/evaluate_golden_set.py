@@ -104,6 +104,8 @@ def evaluate_at_threshold(
         "recall": round(recall, 4),
         "f1": round(f1, 4),
         "accuracy": round(accuracy, 4),
+        "false_accept_rate": round(fp / (fp + tn), 4) if fp + tn else None,
+        "false_reject_rate": round(fn / (fn + tp), 4) if fn + tp else None,
     }
 
 
@@ -134,9 +136,17 @@ def main():
         default=None,
         help="Sample N random different-identity pairs (for large datasets)",
     )
+    parser.add_argument("--data-dir", type=Path, default=project_root / "data")
+    parser.add_argument(
+        "--aggregate-only", action="store_true", help="Exclude individual face and identity diagnostics."
+    )
+    parser.add_argument(
+        "--human-verified-only", action="store_true", help="Require explicit human_verified labels."
+    )
     args = parser.parse_args()
 
-    data_path = project_root / "data"
+    data_path = args.data_dir
+    args.aggregate_only = args.aggregate_only or args.human_verified_only
     golden_set_path = args.golden_set or (data_path / "golden_set.json")
 
     print("=" * 60)
@@ -153,10 +163,15 @@ def main():
         golden_set = json.load(f)
 
     mappings = golden_set["mappings"]
-    stats = golden_set["stats"]
-
-    print(f"Golden set: {stats['total_mappings']} mappings, "
-          f"{stats['unique_identities']} identities")
+    if args.human_verified_only:
+        mappings = [row for row in mappings if row.get("source") == "human_verified"]
+    if not mappings:
+        print("No labels meet the requested provenance requirement.")
+        sys.exit(2)
+    print(f"Golden set: {len(mappings)} mappings, "
+          f"{len({row['identity_id'] for row in mappings})} identities")
+    if not args.human_verified_only:
+        print("Legacy diagnostic. The input can include unreviewed candidate labels.")
     print()
 
     # Load face data
@@ -168,7 +183,11 @@ def main():
     # Build face_id -> identity_id mapping
     face_to_identity = {}
     for mapping in mappings:
-        face_to_identity[mapping["face_id"]] = mapping["identity_id"]
+        face_id, identity_id = mapping["face_id"], mapping["identity_id"]
+        prior = face_to_identity.setdefault(face_id, identity_id)
+        if prior != identity_id:
+            print("Conflicting identity labels for a benchmark region.")
+            sys.exit(2)
 
     # Filter to faces that have embeddings
     valid_faces = [fid for fid in face_to_identity if fid in face_data]
@@ -176,10 +195,11 @@ def main():
 
     if missing_faces:
         print(f"WARNING: {len(missing_faces)} faces in golden set have no embeddings:")
-        for fid in missing_faces[:10]:
-            print(f"  - {fid}")
-        if len(missing_faces) > 10:
-            print(f"  ... and {len(missing_faces) - 10} more")
+        if not args.aggregate_only:
+            for fid in missing_faces[:10]:
+                print(f"  - {fid}")
+            if len(missing_faces) > 10:
+                print(f"  ... and {len(missing_faces) - 10} more")
         print()
 
     if len(valid_faces) < 2:
@@ -210,6 +230,10 @@ def main():
         else:
             diff_identity_count += 1
 
+    if args.human_verified_only and not (same_identity_count and diff_identity_count):
+        print("The verified set needs positive and negative pairs with embeddings.")
+        sys.exit(2)
+
     print(f"Total pairs: {len(pairs)}")
     print(f"  Same identity: {same_identity_count}")
     print(f"  Different identity: {diff_identity_count}")
@@ -221,7 +245,7 @@ def main():
 
         same_pairs = [p for p in pairs if p["same_identity"]]
         diff_pairs = [p for p in pairs if not p["same_identity"]]
-        sampled_diff = random.sample(diff_pairs, args.sample)
+        sampled_diff = random.Random(42).sample(diff_pairs, args.sample)
         pairs = same_pairs + sampled_diff
         print(f"Sampled {args.sample} different-identity pairs "
               f"(kept all {len(same_pairs)} same-identity pairs)")
@@ -268,6 +292,7 @@ def main():
         print(f"  Recall:    {result['recall']:.4f}")
         print(f"  F1:        {result['f1']:.4f}")
         print(f"  Accuracy:  {result['accuracy']:.4f}")
+        print(f"  False accept/reject rates: {result['false_accept_rate']} / {result['false_reject_rate']}")
         print(f"  TP={result['tp']}  FP={result['fp']}  "
               f"TN={result['tn']}  FN={result['fn']}")
 
@@ -299,6 +324,9 @@ def main():
         print()
         print(f"Optimal threshold (max F1): {best_threshold:.2f} "
               f"(F1={best_f1:.4f})")
+
+    if args.aggregate_only:
+        return
 
     # Show misclassified pairs at the primary threshold
     primary_threshold = args.threshold or MATCH_THRESHOLD_MEDIUM

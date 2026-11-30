@@ -8,17 +8,22 @@ import io
 import json
 import logging
 import os
+import re
+from shutil import disk_usage
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fasthtml.common import *
+from fasthtml.svg import Path as SvgPath
 from starlette.datastructures import UploadFile
 from starlette.responses import Response
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
+from app.upload_staging import InvalidUpload, prepare_uploads
 
 # All other main.py functions accessed via module reference
 # so that test patches on app.main.X work correctly
@@ -91,10 +96,13 @@ def upload_area(
     upload_script = Script("""
     (function() {
         var selectedFiles = [];
+        var retryId = '';
 
         document.addEventListener('change', function(e) {
             if (e.target && e.target.id === 'upload-file-input') {
-                selectedFiles = Array.from(e.target.files);
+                selectedFiles = selectedFiles.concat(Array.from(e.target.files));
+                e.target.value = '';
+                retryId = '';
                 renderFileList();
             }
         });
@@ -121,6 +129,7 @@ def upload_area(
                 var dt = e.dataTransfer;
                 if (dt && dt.files.length) {
                     selectedFiles = selectedFiles.concat(Array.from(dt.files));
+                    retryId = '';
                     renderFileList();
                 }
             }
@@ -159,12 +168,16 @@ def upload_area(
             html += '<div class="max-h-48 overflow-y-auto space-y-1">';
             for (var i = 0; i < selectedFiles.length; i++) {
                 var f = selectedFiles[i];
-                html += '<div class="flex items-center justify-between py-1.5 px-2 bg-slate-700/50 rounded text-sm">' +
-                    '<span class="text-slate-300 truncate mr-2" style="max-width:70%">' + f.name + '</span>' +
+                var fileName = f.name.replace(/[&<>"']/g, function(c) {
+                    return {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c];
+                });
+                html += '<div class="flex items-center justify-between px-2 bg-slate-700/50 rounded text-sm">' +
+                    '<span class="min-w-0 truncate mr-2 text-slate-200">' + fileName + '</span>' +
                     '<div class="flex items-center gap-2 shrink-0">' +
-                    '<span class="text-xs text-slate-500">' + formatSize(f.size) + '</span>' +
-                    '<button type="button" data-action="remove-upload-file" data-index="' + i + '" ' +
-                    'class="text-slate-500 hover:text-red-400 text-xs px-1">&times;</button>' +
+                    '<span class="text-xs text-slate-400">' + formatSize(f.size) + '</span>' +
+                    '<button type="button" data-action="remove-upload-file" data-index="' + i +
+                    '" aria-label="Remove ' + fileName + '" ' +
+                    'class="min-h-[44px] min-w-[44px] rounded px-2 text-xs text-slate-200 hover:text-red-400 focus-visible:ring-2 focus-visible:ring-indigo-400">Remove</button>' +
                     '</div></div>';
             }
             html += '</div>';
@@ -179,6 +192,7 @@ def upload_area(
             if (btn) {
                 var idx = parseInt(btn.getAttribute('data-index'));
                 selectedFiles.splice(idx, 1);
+                retryId = '';
                 renderFileList();
             }
         });
@@ -186,9 +200,11 @@ def upload_area(
         // Upload button click — build FormData and submit via HTMX-compatible fetch
         document.addEventListener('click', function(e) {
             var btn = e.target.closest('[data-action="upload-submit"]');
-            if (!btn || selectedFiles.length === 0) return;
+            if (!btn || btn.disabled || selectedFiles.length === 0) return;
 
             var fd = new FormData();
+            retryId = retryId || window.crypto.randomUUID().replaceAll('-', '');
+            fd.append('request_id', retryId);
             for (var i = 0; i < selectedFiles.length; i++) {
                 fd.append('files', selectedFiles[i]);
             }
@@ -200,23 +216,32 @@ def upload_area(
             if (col) fd.append('collection', col.value);
             if (url) fd.append('source_url', url.value);
             if (uc) fd.append('upload_community', uc.value);
+            var inbox = document.querySelector('[name=rhodes_inbox_slug]');
+            if (inbox) fd.append('rhodes_inbox_slug', inbox.value);
 
             var status = document.getElementById('upload-status');
             if (status) status.innerHTML = '<div class="flex items-center gap-2 py-3"><div class="animate-spin h-5 w-5 border-2 border-indigo-400 border-t-transparent rounded-full"></div><span class="text-sm text-slate-300">Uploading ' + selectedFiles.length + ' file' + (selectedFiles.length !== 1 ? 's' : '') + '...</span></div>';
             btn.disabled = true;
             btn.textContent = 'Uploading...';
 
-            fetch('/upload', {
+            fetch(btn.dataset.uploadUrl, {
                 method: 'POST',
                 body: fd,
                 credentials: 'same-origin'
-            }).then(function(r) { return r.text(); })
-            .then(function(html) {
+            }).then(async function(r) {
+                if (r.status === 401) throw new Error('Sign in as an administrator and retry.');
+                if (r.status === 403) throw new Error('Administrator access is required.');
+                if (r.status === 507) throw new Error('The staging volume is full. Your selection is still here.');
+                if (r.status >= 500) throw new Error('Upload unavailable. Your selection is still here.');
+                return {ok: r.ok, html: await r.text()};
+            }).then(function(result) {
                 if (status) {
-                    status.innerHTML = html;
+                    status.innerHTML = result.html;
                     // CRITICAL: Tell HTMX to process new content (enables polling attributes)
                     if (window.htmx) htmx.process(status);
                 }
+                if (!result.ok) return;
+                retryId = '';
                 selectedFiles = [];
                 renderFileList();
                 btn.disabled = false;
@@ -225,7 +250,8 @@ def upload_area(
                 var inp = document.getElementById('upload-file-input');
                 if (inp) inp.value = '';
             }).catch(function(err) {
-                if (status) status.innerHTML = '<div class="p-2 text-red-400 text-sm">Upload failed: ' + err.message + '</div>';
+                if (status) status.textContent = err.message;
+            }).finally(function() {
                 btn.disabled = false;
                 btn.textContent = 'Upload Files';
             });
@@ -248,7 +274,7 @@ def upload_area(
             P("Categorize your photos (optional — you can do this later)", cls="text-sm text-slate-400 mb-3"),
             # Collection field
             Div(
-                Label("Collection", cls="block text-xs font-medium text-slate-400 mb-1"),
+                Label("Collection", fr="upload-collection", cls="block text-xs font-medium text-slate-400 mb-1"),
                 Input(
                     type="text",
                     name="collection",
@@ -263,12 +289,12 @@ def upload_area(
                 Datalist(*[Option(value=c) for c in existing_collections], id="collection-suggestions")
                 if existing_collections
                 else None,
-                P("How you want to organize these in the archive", cls="text-xs text-slate-500 mt-0.5"),
+                P("How you want to organize these in the archive", cls="text-xs text-slate-400 mt-0.5"),
                 cls="mb-3",
             ),
             # Source field
             Div(
-                Label("Source", cls="block text-xs font-medium text-slate-400 mb-1"),
+                Label("Source", fr="upload-source", cls="block text-xs font-medium text-slate-400 mb-1"),
                 Input(
                     type="text",
                     name="source",
@@ -283,12 +309,12 @@ def upload_area(
                 Datalist(*[Option(value=s) for s in existing_sources], id="source-suggestions")
                 if existing_sources
                 else None,
-                P("Where did these photos come from?", cls="text-xs text-slate-500 mt-0.5"),
+                P("Where did these photos come from?", cls="text-xs text-slate-400 mt-0.5"),
                 cls="mb-3",
             ),
             # Source URL field
             Div(
-                Label("Source URL", cls="block text-xs font-medium text-slate-400 mb-1"),
+                Label("Source URL", fr="upload-source-url", cls="block text-xs font-medium text-slate-400 mb-1"),
                 Input(
                     type="url",
                     name="source_url",
@@ -299,7 +325,7 @@ def upload_area(
                     "text-white placeholder-slate-400 text-sm focus:ring-2 focus:ring-indigo-500 "
                     "focus:border-transparent",
                 ),
-                P("Link to the original (for citation)", cls="text-xs text-slate-500 mt-0.5"),
+                P("Link to the original (for citation)", cls="text-xs text-slate-400 mt-0.5"),
                 cls="mb-3",
             ),
             # Hidden field: explicit community slug so uploads go to the right community
@@ -313,20 +339,20 @@ def upload_area(
         Div(
             # Drop zone prompt (hidden after files selected)
             Div(
-                Span("\u2191", cls="text-4xl text-slate-500"),
+                Input(
+                    type="file",
+                    name="files",
+                    id="upload-file-input",
+                    accept="image/*,.zip",
+                    multiple=True,
+                    aria_label="Choose photos",
+                    cls="absolute inset-0 w-full h-full opacity-0 cursor-pointer",
+                ),
+                Span("\u2191", cls="text-4xl text-slate-400", aria_hidden="true"),
                 P("Drop photos here or click to select", cls="text-slate-300 mt-2 font-medium"),
-                P("Multiple files allowed \u2022 JPG, PNG, or ZIP", cls="text-xs text-slate-500 mt-1"),
+                P("Multiple files allowed \u2022 JPG, PNG, or ZIP", cls="text-xs text-slate-400 mt-1"),
                 id="upload-drop-prompt",
-                cls="text-center py-8",
-            ),
-            # Hidden file input
-            Input(
-                type="file",
-                name="files",
-                id="upload-file-input",
-                accept="image/*,.zip",
-                multiple=True,
-                cls="absolute inset-0 opacity-0 cursor-pointer",
+                cls="relative rounded text-center py-8 focus-within:ring-2 focus-within:ring-indigo-400",
             ),
             # File preview list (populated by JS)
             Div(id="upload-file-preview", cls="hidden px-2 py-3"),
@@ -339,20 +365,23 @@ def upload_area(
                 "+ Add more files",
                 type="button",
                 data_action="upload-add-more",
-                cls="px-3 py-1.5 text-xs text-slate-400 border border-slate-600 rounded hover:text-slate-200 hover:border-slate-500 hidden",
+                cls="hidden min-h-[44px] px-3 text-sm text-slate-200 border border-slate-600 rounded "
+                "hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-indigo-400",
                 id="upload-add-more-btn",
             ),
             Button(
                 "Upload Files",
                 type="button",
                 data_action="upload-submit",
+                    data_upload_url=f"{_main_mod.community_url_prefix(community_slug)}/upload",
                 id="upload-submit-btn",
-                cls="hidden px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg "
-                "hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
+                cls="hidden min-h-[44px] px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg "
+                "hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors "
+                "focus-visible:ring-2 focus-visible:ring-indigo-400",
             ),
-            cls="flex items-center justify-between mt-3",
+            cls="flex items-center flex-wrap gap-2 justify-between mt-3",
         ),
-        Div(id="upload-status", cls="mt-2"),
+        Div(id="upload-status", cls="mt-2", role="status", aria_live="polite"),
         cls="border-2 border-dashed border-slate-600 rounded-lg p-4 hover:border-slate-500 hover:bg-slate-800/50 transition-colors mb-4",
     )
 
@@ -365,8 +394,7 @@ def upload_area(
 @rt("/upload")
 def get(sess=None, request=None):
     """
-    Render the upload page. Requires login when auth is enabled.
-    Non-admin uploads go through the moderation queue (pending_uploads.json).
+    Render the archive upload page for an administrator.
 
     Session 161: accepts `?prefill=<slug>` query param to pre-populate
     collection / source / source_url from a rhodes-wiki inbox
@@ -376,7 +404,7 @@ def get(sess=None, request=None):
     """
     if os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").lower() == "true":
         return Response("Photo uploads are temporarily paused. Existing archive photos remain available.", status_code=503)
-    denied = _main_mod._check_login(sess)
+    denied = _main_mod._check_admin(sess)
     if denied:
         return denied
     user = _main_mod.get_current_user(sess or {})
@@ -421,12 +449,12 @@ def get(sess=None, request=None):
         /* Mobile responsive layout */
         @media (max-width: 767px) {
             .mobile-header { display: flex !important; }
-            .main-content { margin-left: 0 !important; padding-top: 3.5rem; }
+            .main-content { margin-left: 0 !important; }
             .main-content .main-inner { padding: 1rem; }
         }
         @media (min-width: 768px) and (max-width: 1023px) {
             .mobile-header { display: flex !important; }
-            .main-content { margin-left: 0 !important; padding-top: 3.5rem; }
+            .main-content { margin-left: 0 !important; }
             .main-content .main-inner { padding: 1.5rem; }
         }
         @media (min-width: 1024px) {
@@ -471,29 +499,34 @@ def get(sess=None, request=None):
         .sidebar-container.collapsed .sidebar-chevron { transform: rotate(180deg); }
         .sidebar-container.collapsed .sidebar-collapse-btn { margin: 0 auto; }
         .sidebar-search-results:not(:empty) { position: absolute; left: 0.75rem; right: 0.75rem; top: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 0.5rem; max-height: 300px; overflow-y: auto; z-index: 50; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
-        @media (max-width: 767px) {
+        @media (max-width: 1023px) {
             #sidebar { width: 15rem !important; transform: translateX(-100%); transition: transform 0.3s ease; }
             #sidebar.open { transform: translateX(0); }
             #sidebar .sidebar-label { display: inline !important; }
             #sidebar .sidebar-search { display: block !important; }
             .main-content { margin-left: 0 !important; }
         }
-        @media (min-width: 768px) { #sidebar { transform: translateX(0); } }
+        @media (min-width: 1024px) { #sidebar { transform: translateX(0); } }
         @media (min-width: 1024px) { .main-content { margin-left: 15rem; transition: margin-left 0.2s ease; } .main-content.sidebar-collapsed { margin-left: 3.5rem; } }
     """)
     mobile_header = Div(
         Button(
             Svg(
-                Path(stroke_linecap="round", stroke_linejoin="round", stroke_width="2", d="M4 6h16M4 12h16M4 18h16"),
+                SvgPath(
+                    stroke_linecap="round", stroke_linejoin="round", stroke_width="2", d="M4 6h16M4 12h16M4 18h16"
+                ),
                 cls="w-6 h-6",
                 fill="none",
                 stroke="currentColor",
                 viewBox="0 0 24 24",
+                aria_hidden="true",
             ),
             onclick="toggleSidebar()",
+            type="button",
+            aria_label="Toggle sidebar menu",
             cls="p-2 text-slate-300 hover:text-white min-h-[44px] min-w-[44px] flex items-center justify-center",
         ),
-        Span("Upload Photos", cls="text-lg font-bold text-white"),
+        Span("Rhodesli", cls="text-lg font-bold text-white"),
         cls="mobile-header lg:hidden flex items-center gap-3 px-4 py-3 bg-slate-800 border-b border-slate-700 sticky top-0 z-30",
     )
     sidebar_overlay = Div(
@@ -556,7 +589,7 @@ def get(sess=None, request=None):
                     # Header
                     Div(
                         H2("Upload Photos", cls="text-2xl font-bold text-white"),
-                        P("Add new photos for identity analysis", cls="text-sm text-slate-400 mt-1"),
+                        P("Add approved photos and record their source.", cls="text-sm text-slate-400 mt-1"),
                         cls="mb-6",
                     ),
                     # Upload form
@@ -588,309 +621,111 @@ async def post(
     source_url: str = "",
     upload_community: str = "",
     rhodes_inbox_slug: str = "",
+    request_id: str = "",
     sess=None,
     request=None,
 ):
-    """
-    Accept file upload(s) and optionally spawn subprocess for processing.
-    Requires login. Non-admin uploads go to moderation queue.
-
-    Handles multiple files (images and/or ZIPs) in a single batch job.
-    All files are saved to a job directory.
-
-    All uploads go to data/staging/{job_id}/.
-
-    Admin flow:
-        When PROCESSING_ENABLED=True (default, local + Railway):
-            - Subprocess spawned to run core/ingest_inbox.py
-            - Real-time status polling
-            - R2 upload of photos + crops on completion (if R2 configured)
-        When PROCESSING_ENABLED=False:
-            - No subprocess spawned
-            - Shows "staged for local processing" message
-
-    Non-admin flow:
-        - Pending upload record created in pending_uploads.json
-        - Admin email notification sent (if RESEND_API_KEY configured)
-        - Shows "submitted for review" message
-
-    Args:
-        files: Uploaded image files or ZIPs
-        source: Provenance/origin label (e.g., "Newspapers.com")
-        collection: Classification label (e.g., "Immigration Records")
-        source_url: Citation URL (e.g., "https://newspapers.com/article/123")
-
-    Returns HTML partial with upload status.
-    """
+    """Stage archive originals or process them in local development."""
     if os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").lower() == "true":
         return Response("Photo uploads are temporarily paused. Existing archive photos remain available.", status_code=503)
-    denied = _main_mod._check_login(sess)
+    denied = _main_mod._check_admin(sess)
     if denied:
         return denied
 
-    # Community context — prefer explicit form field over middleware default
-    # Session 107b fix: middleware defaults to Rhodes for /api/ routes, which caused
-    # 7 community scoping bugs. The upload_community hidden field is the source of truth.
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     community = getattr(request.state, "community", None) if request else None
+    if upload_community and upload_community != community_slug:
+        return Response("The upload must use its archive URL.", status_code=400)
+    if not community or not _main_mod.community_is_public(community):
+        return Response("Archive unavailable for shared uploads.", status_code=503)
+    upload_community_id = community.get("id", "")
 
-    # Override with explicit form field if provided — ADMIN ONLY (Codex audit Session 118)
-    # Non-admin users must use the community from the URL prefix to prevent
-    # cross-community writes via hidden field tampering.
-    user = _main_mod.get_current_user(sess or {}) if sess else None
-    is_admin = user and user.is_admin if user else False
-    if upload_community and upload_community != community_slug and is_admin:
-        from app.supabase_data import get_community_by_slug
-
-        explicit_community = get_community_by_slug(upload_community)
-        if explicit_community:
-            community_slug = upload_community
-            community = explicit_community
-            logger.info(
-                "Upload community override (admin): middleware=%s, form=%s",
-                getattr(request.state, "community_slug", "rhodes") if request else "rhodes",
-                upload_community,
-            )
-    elif upload_community and upload_community != community_slug and not is_admin:
-        logger.warning(
-            "Non-admin attempted upload community override: user=%s, attempted=%s, forced=%s",
-            user.email if user else "unknown",
-            upload_community,
-            community_slug,
-        )
-    elif _main_mod.is_community_explicit(request):
-        pass  # Middleware set it from /c/{slug}/ prefix — good
-    else:
-        # Neither form field nor URL prefix — log for debugging
-        logger.debug("Upload using default community: %s (no explicit override)", community_slug)
-
-    # Capture community_id for background thread (avoids request state access after response)
-    upload_community_id = None
-    if community and community.get("id"):
-        upload_community_id = community["id"]
-
-    import uuid
-
-    # Filter out empty uploads
-    valid_files = [f for f in files if f and f.filename]
-
-    if not valid_files:
-        return Div(P("No files selected.", cls="text-red-600 text-sm"), cls="p-2")
-
-    # --- Upload safety checks ---
-    MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB per file
-    MAX_BATCH_SIZE = 500 * 1024 * 1024  # 500 MB per batch
-    MAX_FILES_PER_UPLOAD = 200
-    ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".zip"}
-
-    if len(valid_files) > MAX_FILES_PER_UPLOAD:
-        return Div(
-            P(f"Too many files. Maximum {MAX_FILES_PER_UPLOAD} per upload.", cls="text-red-400 text-sm"), cls="p-2"
-        )
-
-    # Validate file extensions before reading content
-    for f in valid_files:
-        ext = Path(f.filename).suffix.lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            return Div(
-                P(f"File type '{ext}' not allowed. Accepted: images and .zip archives.", cls="text-red-400 text-sm"),
-                cls="p-2",
-            )
-
-    # Determine if current user is admin
     user = _main_mod.get_current_user(sess or {})
-    user_is_admin = user and user.is_admin if _main_mod.is_auth_enabled() else True
-    uploader_email = user.email if user else "unknown"
-
+    uploader_email = user.email if user else "local"
     data_path = _main_mod.data_path
-
-    # Generate unique job ID
-    job_id = str(uuid.uuid4())[:8]
-
-    # Session 161: log rhodes-wiki inbox provenance into the job dir so
-    # ingest can later link the resulting photo_id back to rhodes_inbox_entries.
-    # We do this BEFORE processing so the slug is durable even if processing fails.
+    hosted = bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR"))
+    process_now = _main_mod.PROCESSING_ENABLED and not hosted
+    if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        return Response("Invalid upload reference.", status_code=400)
+    job_id = request_id or uuid.uuid4().hex[:8]
     if rhodes_inbox_slug:
+        from app.rhodes_inbox import _validate_slug
+
         try:
-            from app.rhodes_inbox import _validate_slug as _ri_validate  # noqa: PLC0415
-            _ri_validate(rhodes_inbox_slug)
-            # Store slug alongside the staging job — ingest can read it from here
-            # and call rhodes_inbox.link_rhodesli_photo on completion.
-            logger.info(
-                "upload job %s carries rhodes_inbox_slug=%s",
-                job_id, rhodes_inbox_slug,
+            _validate_slug(rhodes_inbox_slug)
+        except ValueError:
+            return Response("Invalid archive inbox reference.", status_code=400)
+
+    staging = data_path / "staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    job_dir = staging / job_id
+    valid_files = [file for file in files if file and file.filename]
+    try:
+        needed = sum(file.size or 0 for file in valid_files) + 16 * 1024 * 1024
+        if hosted and disk_usage(data_path).free < needed:
+            return Response("The staging volume has insufficient free space.", status_code=507)
+        with tempfile.TemporaryDirectory(prefix=".upload-", dir=data_path) as temp:
+            draft = Path(temp)
+            manifest = await prepare_uploads(
+                valid_files, draft, job_id, unique_names=not process_now
             )
-        except (ValueError, ImportError):
-            rhodes_inbox_slug = ""  # invalid; treat as no slug
-
-    # All uploads go to staging first (processing or moderation)
-    job_dir = data_path / "staging" / job_id
-
-    job_dir.mkdir(parents=True, exist_ok=True)
-    if rhodes_inbox_slug:
-        # Drop a marker file so the ingest pipeline (or admin) can pick up
-        # the slug-to-photo linkage after photo_id is assigned.
-        (job_dir / "rhodes_inbox_slug.txt").write_text(rhodes_inbox_slug, encoding="utf-8")
-
-    # Save all files to job directory with size checks
-    saved_files = []
-    total_size = 0
-    for f in valid_files:
-        # Sanitize filename — strip path components, handle traversal
-        safe_filename = Path(f.filename).name.replace(" ", "_").replace("/", "_").replace("\\", "_")
-        if not safe_filename or safe_filename.startswith("."):
-            safe_filename = f"upload_{uuid.uuid4().hex[:8]}.jpg"
-        upload_path = job_dir / safe_filename
-
-        # Read and check file size
-        content = await f.read()
-        file_size = len(content)
-
-        if file_size > MAX_FILE_SIZE:
-            # Clean up job dir on failure
-            import shutil
-
-            shutil.rmtree(job_dir, ignore_errors=True)
-            mb = file_size / (1024 * 1024)
-            return Div(
-                P(
-                    f"File '{safe_filename}' is too large ({mb:.1f} MB). Maximum is 50 MB per file.",
-                    cls="text-red-400 text-sm",
-                ),
-                cls="p-2",
-            )
-
-        total_size += file_size
-        if total_size > MAX_BATCH_SIZE:
-            import shutil
-
-            shutil.rmtree(job_dir, ignore_errors=True)
-            return Div(P("Total batch size exceeds 500 MB limit.", cls="text-red-400 text-sm"), cls="p-2")
-
-        # TIFF auto-conversion to JPEG (PRD-035)
-        if is_tiff(safe_filename, content):
+            saved_files = [item["filename"] for item in manifest]
+            metadata = {
+                "job_id": job_id,
+                "source": source or "Unknown",
+                "collection": collection,
+                "source_url": source_url,
+                "files": saved_files,
+                "manifest": manifest,
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+                "processing_enabled": process_now,
+                "uploader_email": uploader_email,
+                "community_id": upload_community_id,
+                "community_slug": community_slug,
+                "rhodes_inbox_slug": rhodes_inbox_slug,
+            }
+            if rhodes_inbox_slug:
+                (draft / "rhodes_inbox_slug.txt").write_text(rhodes_inbox_slug, encoding="utf-8")
+            (draft / "_metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            # Both names are on the same volume. Readers see the complete batch.
             try:
-                content = convert_tiff_to_jpg(content)
-                # Update filename to .jpg
-                safe_filename = safe_filename.rsplit(".", 1)[0] + ".jpg"
-                upload_path = job_dir / safe_filename
-                logger.info(f"Converted TIFF to JPEG: {f.filename} -> {safe_filename}")
-            except Exception as e:
-                logger.warning(f"TIFF conversion failed for {safe_filename}: {e}")
-                # Fall through and save as-is
-
-        with open(upload_path, "wb") as out:
-            out.write(content)
-        saved_files.append(safe_filename)
-
-    # Save metadata for staged uploads (helps admin know context)
-    metadata = {
-        "job_id": job_id,
-        "source": source or "Unknown",
-        "collection": collection or "",
-        "source_url": source_url or "",
-        "files": saved_files,
-        "uploaded_at": datetime.now(timezone.utc).isoformat(),
-        "processing_enabled": _main_mod.PROCESSING_ENABLED,
-        "uploader_email": uploader_email,
-        "community_id": upload_community_id or "",
-    }
-    metadata_path = job_dir / "_metadata.json"
-    with open(metadata_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-
-    # Track upload event
-    _main_mod.posthog_capture(
-        "photo_uploaded",
-        distinct_id=uploader_email or "anonymous",
-        properties={
-            "file_count": len(saved_files),
-            "source": source or "Unknown",
-            "collection": collection or "",
-            "is_admin": user_is_admin,
-        },
-    )
-
-    # Non-admin flow: create pending upload record and notify admin
-    if not user_is_admin:
-        # Upload to R2 for durability — staging alone is not safe (Session 100d audit)
-        try:
-            from core.storage import can_write_r2, upload_bytes_to_r2
-
-            if can_write_r2():
-                for fname in saved_files:
-                    fpath = job_dir / fname
-                    if fpath.exists():
-                        upload_bytes_to_r2(
-                            f"uploads/pending/{job_id}/{fname}",
-                            fpath.read_bytes(),
-                            content_type="image/jpeg",
-                        )
-        except Exception as e:
-            logger.warning(f"R2 backup of pending upload {job_id} failed: {e}")
-
-        pending = _main_mod._load_pending_uploads()
-        pending["uploads"][job_id] = {
-            "job_id": job_id,
-            "uploader_email": uploader_email,
-            "source": source or "Unknown",
-            "collection": collection or "",
-            "source_url": source_url or "",
-            "files": saved_files,
-            "file_count": len(saved_files),
-            "submitted_at": datetime.now(timezone.utc).isoformat(),
-            "status": "pending",
-        }
-        _main_mod._save_pending_uploads(pending)
-
-        # Dual-write to Supabase
-        from app.supabase_data import sync_pending_upload
-
-        sync_pending_upload(job_id, pending["uploads"][job_id])
-
-        # Fire-and-forget email notification to admin
-        try:
-            await _main_mod._notify_admin_upload(uploader_email, job_id, len(saved_files), source)
-        except Exception:
-            pass  # Email notification failure should never block upload
-
-        file_count = len(saved_files)
-        file_msg = "1 photo" if file_count == 1 else f"{file_count} photos"
-
-        return Div(
-            Div(
-                Span("\u2713", cls="text-green-400 text-lg"),
-                P(f"Submitted {file_msg} for review", cls="text-slate-200 font-medium"),
-                cls="flex items-center gap-2",
-            ),
-            P(
-                "Your upload has been submitted for admin review. "
-                "You'll see the photos once they are approved and processed.",
-                cls="text-slate-400 text-sm mt-1",
-            ),
-            P(f"Reference: {job_id}", cls="text-slate-500 text-xs mt-2 font-mono"),
-            cls="p-3 bg-green-900/20 border border-green-500/30 rounded",
-        )
+                draft.rename(job_dir)
+            except OSError:
+                if not (job_dir / "_metadata.json").is_file():
+                    raise
+                prior = json.loads((job_dir / "_metadata.json").read_text(encoding="utf-8"))
+                comparable = metadata.keys() - {"uploaded_at"}
+                if any(prior.get(key) != metadata[key] for key in comparable):
+                    return Response("This upload reference belongs to a different batch.", status_code=409)
+                metadata = prior
+                if process_now:
+                    return Response("Batch already received. Check its processing status.", status_code=409)
+    except InvalidUpload as exc:
+        return Response(to_xml(P(str(exc), cls="text-red-400 p-2")), status_code=422)
+    except OSError:
+        logger.exception("Unable to stage archive upload")
+        return Response("Unable to stage upload.", status_code=503)
 
     # Admin flow: If processing is disabled (production), stage for local processing
-    if not _main_mod.PROCESSING_ENABLED:
+    if not process_now:
         file_count = len(saved_files)
         file_msg = "1 photo" if file_count == 1 else f"{file_count} photos"
 
         # Create a pending upload record so it appears on the admin pending page
         pending = _main_mod._load_pending_uploads()
-        pending["uploads"][job_id] = {
-            "job_id": job_id,
-            "uploader_email": uploader_email,
-            "source": source or "Unknown",
-            "collection": collection or "",
-            "source_url": source_url or "",
-            "files": saved_files,
-            "file_count": file_count,
-            "submitted_at": datetime.now(timezone.utc).isoformat(),
-            "status": "staged",
-        }
-        _main_mod._save_pending_uploads(pending)
+        if job_id not in pending["uploads"]:
+            record = {
+                **metadata,
+                "file_count": file_count,
+                "submitted_at": metadata["uploaded_at"],
+                "status": "staged",
+            }
+            from app.supabase_data import sync_pending_upload
+
+            if not sync_pending_upload(job_id, record) and hosted:
+                return Response("Batch saved. Queue registration failed. Retry the same upload.", status_code=503)
+            pending["uploads"][job_id] = record
+            _main_mod._save_pending_uploads(pending)
 
         # Build metadata detail line
         detail_parts = []
@@ -903,12 +738,12 @@ async def post(
         return Div(
             Div(
                 Span("\u2713", cls="text-green-400 text-lg"),
-                P(f"{file_msg} uploaded successfully", cls="text-slate-200 font-medium"),
+                P(f"{file_msg} staged", cls="text-slate-200 font-medium"),
                 cls="flex items-center gap-2",
             ),
             P(detail_line, cls="text-slate-300 text-sm mt-1") if detail_line else None,
             P(
-                "Staged for processing. Run the local pipeline to detect faces and push to production.",
+                "Review this batch in Pending Uploads before processing.",
                 cls="text-slate-400 text-sm mt-1",
             ),
             A(

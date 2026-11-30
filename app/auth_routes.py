@@ -18,7 +18,6 @@ import app.main as _main_mod
 
 # Session 140 fix: auth functions are now re-exported from app.main
 # (they were removed during Session 90b extraction but auth_routes needs them via _main_mod)
-from app.supabase_data import create_personal_archive
 
 logger = logging.getLogger(__name__)
 
@@ -382,12 +381,6 @@ async def post(email: str, password: str, invite_code: str, sess, request=None):
         )
     sess["auth"] = user
 
-    # Create personal archive for the new user (non-blocking)
-    try:
-        create_personal_archive(user["id"], email)
-    except Exception:
-        logger.error("Failed to create personal archive for user %s", email, exc_info=True)
-
     return RedirectResponse("/", status_code=303)
 
 
@@ -701,8 +694,7 @@ async def post(access_token: str = "", request=None, sess=None):
     user, error = await _main_mod.get_user_from_token(access_token)
     if user:
         sess["auth"] = user
-        # Submit any pending annotation stashed before OAuth login
-        _main_mod._submit_pending_annotation(sess, user)
+        sess.pop("pending_annotation", None)
         # Redirect to saved return URL or default community
         return_to = sess.pop("login_return_to", "/c/rhodes/")
         return RedirectResponse(return_to, status_code=303)

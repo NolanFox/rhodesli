@@ -8,6 +8,7 @@ describe features that don't exist yet (SDD Phase 2 requirement).
 Selectors based on PRD 005 acceptance criteria.
 """
 
+import json
 import re
 
 import pytest
@@ -61,16 +62,15 @@ def test_date_badge_confidence_styling(app_server, page):
 
 # ---- TEST 3: Photo detail shows metadata panel ----
 
-def test_photo_detail_metadata_panel(app_server, page):
+def test_photo_detail_metadata_panel(app_server, browser_archive_data, page):
     """Visit /photo/{known_id} — page contains AI Analysis section with scene and tags."""
-    _goto(page, f"{app_server}/photos")
-
-    # Get the first photo link
-    first_link = page.locator("a[href^='/photo/']").first
-    href = first_link.get_attribute("href")
-    assert href, "No photo links found on /photos page"
-
-    _goto(page, f"{app_server}{href}")
+    labels = json.loads((browser_archive_data / "date_labels.json").read_text())["labels"]
+    photos = json.loads((browser_archive_data / "photo_index.json").read_text())["photos"]
+    photo_id = next(
+        label["photo_id"] for label in labels
+        if label["photo_id"] in photos and label.get("scene_description") and label.get("controlled_tags")
+    )
+    _goto(page, f"{app_server}/photo/{photo_id}")
 
     # Check for AI Analysis section
     ai_section = page.locator("[data-testid='ai-analysis']")
@@ -169,7 +169,7 @@ def test_search_and_decade_filter_combine(app_server, page):
 
 # ---- TEST 8: Correction flow updates source ----
 
-def test_correction_flow_updates_source(app_server, page):
+def test_correction_flow_updates_source_and_logs_decision(app_server, browser_archive_data, page):
     """Admin clicks pencil on date field, enters new year, submits — field shows 'Verified'."""
     _goto(page, f"{app_server}/photos")
 
@@ -198,27 +198,8 @@ def test_correction_flow_updates_source(app_server, page):
     # Field should now show verified styling
     verified = page.locator("[data-testid='verified-field']")
     assert verified.count() > 0, "Expected field to show 'Verified' styling after correction"
-
-
-# ---- TEST 9: Correction logged ----
-
-def test_correction_logged(app_server, page):
-    """After correction, corrections_log.json contains the entry."""
-    # This test depends on TEST 8 having run — skip if standalone
-    import json
-    from pathlib import Path
-
-    corrections_path = Path(__file__).resolve().parent.parent.parent / "data" / "corrections_log.json"
-
-    # Only check if file exists (it should after corrections are made)
-    if not corrections_path.exists():
-        pytest.skip("corrections_log.json does not exist yet — run correction flow first")
-
-    with open(corrections_path) as f:
-        data = json.load(f)
-
-    assert "corrections" in data, "Expected 'corrections' key in corrections_log.json"
-    # We don't assert a specific correction here since this test may run in isolation
+    corrections = json.loads((browser_archive_data / "corrections_log.json").read_text())
+    assert corrections["corrections"], "Expected a dated correction in the archive log"
 
 
 # ---- TEST 10: Provenance visual distinction ----

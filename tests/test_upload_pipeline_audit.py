@@ -230,7 +230,7 @@ class TestAttributionFix:
         monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
         (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
 
-        user = User(id="user-1", email="real.user@example.com", is_admin=False)
+        user = User(id="user-1", email="real.user@example.com", is_admin=True)
         with (
             patch("app.main.is_auth_enabled", return_value=True),
             patch("app.main.get_current_user", return_value=user),
@@ -247,12 +247,9 @@ class TestAttributionFix:
             )
             assert response.status_code == 200
 
-            if mock_save.called:
-                saved = mock_save.call_args[0][0]
-                entry = list(saved["uploads"].values())[0]
-                assert entry["uploader_email"] == "real.user@example.com", (
-                    f"Expected 'real.user@example.com' but got '{entry['uploader_email']}'"
-                )
+            paths = list((tmp_path / "staging").glob("*/_metadata.json"))
+            assert len(paths) == 1
+            assert json.loads(paths[0].read_text())["uploader_email"] == user.email
 
     def test_approval_passes_uploader_email_to_process(self, client, tmp_path, monkeypatch):
         """Approval handler must pass uploader_email to process_directory."""

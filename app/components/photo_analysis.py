@@ -245,7 +245,6 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
             "medium": "bg-amber-500/20 text-amber-400",
             "low": "bg-red-500/20 text-red-400",
         }.get(confidence, "bg-slate-500/20 text-slate-400")
-        # Correction pencil button (visible to all, triggers form or login prompt)
         pencil_btn = Button(
             "\u270f\ufe0f",
             cls="text-sm sm:text-xs text-slate-500 hover:text-white transition-colors ml-2 px-1",
@@ -333,7 +332,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
                     f"circa {best_year}" if best_year else f"{decade}s",
                     cls="text-xl sm:text-lg font-serif text-amber-200 mb-1 inline",
                 ),
-                pencil_btn,
+                pencil_btn if is_admin else None,
                 cls="flex items-center",
             ),
             Div(
@@ -343,7 +342,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
                 cls="flex items-center gap-2 flex-wrap",
             ),
             prob_bars_el,
-            correction_form,
+            correction_form if is_admin else None,
             id=f"date-section-{photo_id[:8]}",
         )
         sections.append(_field("Date Estimate", date_content, field_key="date", expanded=True))

@@ -11,16 +11,16 @@ class TestLandingCTAs:
         source = Path("app/page_routes.py").read_text()
         assert "visitor-cta-section" in source, "Landing page must have CTA section"
 
-    def test_help_identify_cta(self):
-        """Must have Help Identify CTA linking to /help."""
+    def test_collections_cta(self):
+        """Browse collections without offering public writes."""
         source = Path("app/page_routes.py").read_text()
-        assert "cta-help-identify" in source, "Must have Help Identify CTA"
+        assert "cta-collections" in source
 
-    def test_compare_face_cta(self):
-        """Must have Compare a Face CTA linking to /tools/compare."""
+    def test_timeline_cta(self):
+        """Show the public historical timeline."""
         source = Path("app/page_routes.py").read_text()
-        assert "cta-compare-face" in source, "Must have Compare Face CTA"
-        assert "/tools/compare" in source, "Compare CTA must link to /tools/compare"
+        assert "cta-timeline" in source
+        assert "cta-compare-face" not in source
 
     def test_explore_archive_cta(self):
         """Must have Explore the Archive CTA linking to /people."""

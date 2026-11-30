@@ -1,133 +1,23 @@
-# Upload Processing Pipeline
+# Archive upload processing
 
-**Last updated:** 2026-02-10
+The controlled-archive recovery workflow preserves staged originals. The former bulk command now inventories batches only. See the [recovery baseline and release checks](../session_context/controlled-archive-recovery-2026-11-30.md).
 
-The canonical way to process uploaded photos is:
+## Review a named batch
 
-```bash
-python scripts/process_uploads.py
+```sh
+python scripts/download_staged.py --dry-run
+python scripts/download_staged.py --job-id JOB_ID --dest PRIVATE_DOWNLOAD_ROOT
+python -m scripts.prepare_staged_upload PRIVATE_DOWNLOAD_ROOT/JOB_ID PRIVATE_REVIEW_ROOT/BUNDLE --execute
 ```
 
----
+Open the bundle's `review.html` and inspect its provenance and duplicate disposition in `receipt.json`. Retain originals while checking storage and Postgres publication in the authorized rehearsal environment. A staged or prepared job is still awaiting publication. Mark only the selected job processed after independently verifying its publication receipt.
 
-## Quick Start
+## Access and storage
 
-```bash
-# 1. Activate venv
-source venv/bin/activate
+The download command uses the existing `RHODESLI_SYNC_TOKEN`. Offline preparation uses local InsightFace model files. It does not require an R2 write key or a remote ML service. Use an approved restricted directory with enough free space for the compressed originals and expanded image bytes.
 
-# 2. Run the pipeline (interactive mode)
-python scripts/process_uploads.py
+A 401 at download means the operator token was not accepted. A 507 at hosted intake means the staging volume lacks space for the batch plus its operating reserve. Preserve staged originals and review backup coverage before reclaiming space.
 
-# 3. Or dry-run (download + ML + clustering preview, no upload/push)
-python scripts/process_uploads.py --dry-run
+## Recovery rehearsal
 
-# 4. Or auto mode (no prompts except clustering review)
-python scripts/process_uploads.py --auto
-```
-
----
-
-## Pipeline Steps
-
-| Step | What It Does | Script |
-|------|-------------|--------|
-| 1. Backup | Creates timestamped backups of identities.json and photo_index.json | (built-in) |
-| 2. Download | Fetches staged photos from production to `raw_photos/pending/` | `download_staged.py` |
-| 3. ML Processing | Runs face detection and embedding generation on new photos | `core.ingest_inbox` |
-| 4. Clustering | Finds matches against confirmed identities (always pauses for review) | `cluster_new_faces.py` |
-| 5. R2 Upload | Uploads new photos and face crops to Cloudflare R2 | `upload_to_r2.py` |
-| 6. Push Data | Commits data files and git pushes to trigger Railway redeploy | `push_to_production.py` |
-| 7. Clear Staging | Removes processed files from production staging area | `download_staged.py --clear-after` |
-
----
-
-## Modes
-
-- **Interactive** (default): Prompts for confirmation before upload, push, and clear steps
-- **`--auto`**: Skips prompts except at the clustering review step (step 4)
-- **`--dry-run`**: Runs steps 1-4 only; no upload, push, or staging clear
-
-The clustering step (step 4) **always** pauses for human review, even in `--auto` mode.
-
----
-
-## Manual Step-by-Step
-
-For debugging individual steps:
-
-```bash
-# Step 1: Backup
-cp data/identities.json data/backups/identities.json.manual.bak
-cp data/photo_index.json data/backups/photo_index.json.manual.bak
-
-# Step 2: Download staged photos
-python scripts/download_staged.py --dest raw_photos/pending/
-
-# Step 3: Face detection
-python -m core.ingest_inbox --directory raw_photos/pending/ \
-    --job-id staged-$(date +%Y%m%d) --source "Collection Name"
-
-# Step 4: Clustering preview
-python scripts/cluster_new_faces.py --dry-run
-
-# Step 5: Upload to R2
-python scripts/upload_to_r2.py --execute
-
-# Step 6: Push to production
-python scripts/push_to_production.py
-
-# Step 7: Clear staging
-python scripts/download_staged.py --clear-after
-```
-
----
-
-## Required Environment Variables
-
-Set in `.env` or export before running:
-
-| Variable | Required For | Description |
-|----------|-------------|-------------|
-| `RHODESLI_SYNC_TOKEN` | All steps | API auth token for production |
-| `R2_ACCOUNT_ID` | Step 5 (upload) | Cloudflare account ID |
-| `R2_ACCESS_KEY_ID` | Step 5 (upload) | R2 API access key |
-| `R2_SECRET_ACCESS_KEY` | Step 5 (upload) | R2 API secret |
-| `R2_BUCKET_NAME` | Step 5 (upload) | R2 bucket name |
-
-R2 variables are not needed for `--dry-run` mode.
-
----
-
-## Common Issues
-
-| Issue | Cause | Fix |
-|-------|-------|-----|
-| "No staged files" | Nothing uploaded on production | Upload photos via the web UI first |
-| "Unauthorized" at download | Wrong or missing sync token | Check `RHODESLI_SYNC_TOKEN` in `.env` |
-| R2 upload fails | Missing R2 credentials | Set all 4 `R2_*` variables in `.env` |
-| Push returns 404 | Push API not deployed | Deploy latest code to Railway first |
-| "0 candidates" in clustering | No INBOX/PROPOSED/SKIPPED faces | Check if faces were already processed |
-| SSL errors on macOS | Missing certificates | `pip install certifi` |
-
----
-
-## Restoring from Backup
-
-Backups are in `data/backups/` with timestamps:
-
-```bash
-# List backups
-ls -la data/backups/
-
-# Restore identities
-cp data/backups/identities.json.YYYYMMDD-HHMMSS.bak data/identities.json
-
-# Restore photo index
-cp data/backups/photo_index.json.YYYYMMDD-HHMMSS.bak data/photo_index.json
-
-# Push restored data to production
-python scripts/push_to_production.py
-```
-
-The preflight backup (`identities.json.preflight`) from the last stress test is also available as a secondary reference.
+Inventory the available backups and verify their source, date, and hashes in a separate workspace. Exercise restoration into an authorized reversible environment. Compare the restored Postgres rows, object bytes, and normal archive views before using a backup for a production change. A volume JSON copy does not establish that the live catalog or R2 originals can be restored.

@@ -1320,7 +1320,7 @@ async def post(photo: UploadFile = None, request=None):
 
     Runs InsightFace (detection + embeddings), CORAL (date estimation),
     and similarity search against the archive.
-    No login required.
+    Requires an archive administrator.
     """
     # Rate limiting
     client_ip = request.client.host if request and request.client else "unknown"

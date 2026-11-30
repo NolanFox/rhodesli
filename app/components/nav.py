@@ -8,10 +8,12 @@ and inbox badge. Functions that depend on main.py state use lazy imports.
 from fasthtml.common import (
     A,
     Button,
+    Details,
     Div,
     Nav,
     NotStr,
     Span,
+    Summary,
 )
 
 # Share icon SVG (three connected dots) -- used everywhere for consistency
@@ -155,34 +157,28 @@ def _public_nav_links(active: str = "", user=None, community_slug: str | None = 
 
     p = community_url_prefix(community_slug)
 
-    links = [
-        # Core Archive
-        A("Photos", href=f"{p}/photos", cls=_active if active == "photos" else _inactive),
-        A("Collections", href=f"{p}/collections", cls=_active if active == "collections" else _inactive),
-        A("People", href=f"{p}/people", cls=_active if active == "people" else _inactive),
-        A("Timeline", href=f"{p}/timeline", cls=_active if active == "timeline" else _inactive),
-        A("Map", href=f"{p}/map", cls=_active if active == "map" else _inactive),
-        # Visual separator for Tools
-        Span("|", cls="text-slate-500 hidden lg:inline"),
-        # Tools
-        A("Tree", href=f"{p}/tree", cls=_active if active == "tree" else _inactive),
-        A("Connect", href=f"{p}/connect", cls=_active if active == "connect" else _inactive),
-        A("Compare", href="/tools/compare", cls=_active if active == "compare" else _inactive),
-        A("Estimate", href="/tools/estimate", cls=_active if active == "estimate" else _inactive),
-    ]
-
-    # Help Identify CTA -- links to dedicated /help page
+    primary = [("Photos", "photos"), ("Collections", "collections"), ("People", "people")]
+    explore = [("Timeline", "timeline"), ("Map", "map"), ("Tree", "tree"), ("Connect", "connect")]
+    links = [A(label, href=f"{p}/{slug}", cls=_active if active == slug else _inactive) for label, slug in primary]
     links.append(
-        A(
-            "Help Identify",
-            href=f"{p}/help",
-            cls=(
-                "text-amber-400 font-medium text-sm border-b-2 border-amber-500 pb-1 ml-2"
-                if active == "help"
-                else "text-amber-400 hover:text-amber-300 font-medium text-sm transition-colors border border-amber-500/30 px-2 py-0.5 rounded ml-2"
+        Details(
+            Summary("Explore", cls=f"{_inactive} cursor-pointer"),
+            Div(
+                *[
+                    A(label, href=f"{p}/{slug}", cls=f"block px-3 py-2 {_inactive}")
+                    for label, slug in explore
+                ],
+                cls="absolute right-0 top-full mt-2 min-w-36 rounded-lg border border-slate-700 bg-slate-900 p-1",
             ),
+            cls="relative",
         )
     )
+    if user and user.is_admin:
+        links.extend((
+            A("Compare", href="/tools/compare", cls=_active if active == "compare" else _inactive),
+            A("Estimate", href="/tools/estimate", cls=_active if active == "estimate" else _inactive),
+            A("Review", href=f"{p}/help", cls=_active if active == "help" else _inactive),
+        ))
 
     # Lazy import to ensure test patches on app.main.is_auth_enabled work
     is_auth_enabled = _main_mod.is_auth_enabled
@@ -253,9 +249,17 @@ def _public_page_nav(
     hamburger_svg = '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>'
     close_svg = '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>'
 
+    right_items = list(extra_links or ())
+
     # Mobile menu overlay (hidden by default, shown via JS)
     mobile_menu_links = []
-    for link in nav_links:
+    mobile_links = []
+    for entry in [*nav_links, *right_items]:
+        if getattr(entry, "tag", None) == "details":
+            mobile_links.extend(entry.children[1].children)
+        else:
+            mobile_links.append(entry)
+    for link in mobile_links:
         # Skip non-link elements (e.g. Span separators)
         if not hasattr(link, "tag") or link.tag != "a":
             continue
@@ -269,7 +273,7 @@ def _public_page_nav(
                 str(text),
                 href=href,
                 cls="block px-4 py-3 text-slate-200 hover:bg-slate-700/50 hover:text-white text-base font-medium rounded-lg transition-colors",
-                onclick="document.getElementById('mobile-nav-overlay').classList.add('hidden');",
+                onclick="closeMobileNav();",
             )
         )
 
@@ -304,13 +308,11 @@ def _public_page_nav(
     # Hamburger button (visible below md/768px, hidden at md+)
     hamburger_btn = Button(
         NotStr(hamburger_svg),
-        cls="md:hidden text-white p-1 -ml-1",
+        cls="md:hidden text-white min-w-[44px] min-h-[44px] -ml-2",
         onclick="openMobileNav ? openMobileNav() : document.getElementById('mobile-nav-overlay').classList.remove('hidden');",
         type="button",
         aria_label="Open navigation menu",
     )
-
-    right_items = list(extra_links) if extra_links else []
 
     pos_cls = "sticky top-0" if sticky else ("fixed top-0 left-0 right-0" if fixed else "")
 
@@ -329,7 +331,7 @@ def _public_page_nav(
             cls=f"{max_w} mx-auto px-6 flex items-center justify-between h-16",
         ),
         mobile_overlay,
-        cls=f"bg-slate-900/80 backdrop-blur-md border-b border-slate-800 {pos_cls} z-50",
+        cls=f"bg-slate-900 md:bg-slate-900/80 md:backdrop-blur-md border-b border-slate-800 {pos_cls} z-50",
     )
 
     if include_admin_bar and user and getattr(user, "is_admin", False):

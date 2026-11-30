@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fasthtml.common import *
+from fasthtml.svg import Path as SvgPath
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from app.auth import get_current_user, _check_origin
@@ -561,19 +562,19 @@ def get(request, sess=None):
 
     # Load pending uploads (both contributor "pending" and admin "staged")
     # Session 121 (UX-207): Filter by community if in community context
-    pending = _main_mod._load_pending_uploads()
+    pending = _main_mod._load_pending_uploads(verify_remote=True)
     community_id = community.get("id") if community else None
     pending_items = [u for u in pending["uploads"].values() if u["status"] in ("pending", "staged")]
     if community_id:
         # Show uploads for this community + uploads with no community (pre-community data)
-        pending_items = [u for u in pending_items if not u.get("community") or u.get("community") == community_id]
+        pending_items = [u for u in pending_items if (u.get("community_id") or u.get("community")) in (None, "", community_id)]
     # Sort by submitted_at descending (newest first)
     pending_items.sort(key=lambda x: x.get("submitted_at", ""), reverse=True)
 
     # Also show recently reviewed items
     reviewed_items = [u for u in pending["uploads"].values() if u["status"] in ("approved", "rejected")]
     if community_id:
-        reviewed_items = [u for u in reviewed_items if not u.get("community") or u.get("community") == community_id]
+        reviewed_items = [u for u in reviewed_items if (u.get("community_id") or u.get("community")) in (None, "", community_id)]
     reviewed_items.sort(key=lambda x: x.get("reviewed_at", x.get("submitted_at", "")), reverse=True)
     reviewed_items = reviewed_items[:10]  # Show last 10
 
@@ -625,9 +626,10 @@ def get(request, sess=None):
                         hx_post=f"/admin/pending/{job_id}/mark-processed",
                         hx_target=f"#pending-card-{job_id}",
                         hx_swap="outerHTML",
-                        cls="px-3 py-1.5 bg-green-600 text-white text-xs font-medium rounded hover:bg-green-500 transition-colors",
+                        cls="min-h-[44px] px-3 bg-green-700 text-white text-xs font-medium rounded "
+                        "hover:bg-green-600 transition-colors",
                     ),
-                    cls="flex gap-2 items-start",
+                    cls="flex flex-wrap gap-2 items-center",
                 )
             else:
                 actions = Div(
@@ -637,7 +639,8 @@ def get(request, sess=None):
                         hx_target=f"#pending-card-{job_id}",
                         hx_swap="outerHTML",
                         hx_indicator=f"#approve-spinner-{job_id}",
-                        cls="px-3 py-1.5 bg-green-600 text-white text-xs font-medium rounded hover:bg-green-500 transition-colors",
+                        cls="min-h-[44px] px-3 bg-green-700 text-white text-xs font-medium rounded "
+                        "hover:bg-green-600 transition-colors",
                     ),
                     Span(
                         "…",
@@ -652,19 +655,21 @@ def get(request, sess=None):
                             Option("Poor quality", value="Poor quality"),
                             Option("Wrong archive", value="Wrong archive"),
                             name="rejection_reason",
-                            cls="text-xs bg-slate-800 border border-slate-600 rounded px-1 py-1 text-slate-300",
+                            aria_label="Rejection reason",
+                            cls="min-h-[44px] text-xs bg-slate-800 border border-slate-600 rounded px-1 text-slate-300",
                         ),
                         Button(
                             "Reject",
                             type="submit",
-                            cls="px-3 py-1.5 bg-red-600 text-white text-xs font-medium rounded hover:bg-red-500 transition-colors",
+                            cls="min-h-[44px] px-3 bg-red-700 text-white text-xs font-medium rounded "
+                            "hover:bg-red-600 transition-colors",
                         ),
                         hx_post=f"/admin/pending/{job_id}/reject",
                         hx_target=f"#pending-card-{job_id}",
                         hx_swap="outerHTML",
-                        cls="flex gap-1 items-center",
+                        cls="flex flex-wrap gap-1 items-center",
                     ),
-                    cls="flex gap-2 items-center",
+                    cls="flex flex-wrap gap-2 items-center",
                 )
 
             # Photo preview thumbnails (served via admin-authenticated endpoint)
@@ -733,25 +738,26 @@ def get(request, sess=None):
             )
 
             card_row = Div(
-                batch_checkbox if batch_checkbox else Div(cls="w-4"),
                 Div(
+                    batch_checkbox,
                     Div(
-                        P(item.get("uploader_email", "Unknown"), cls="text-slate-200 font-medium text-sm"),
-                        community_badge,
-                        cls="flex items-center gap-2",
-                    )
-                    if community_badge
-                    else P(item.get("uploader_email", "Unknown"), cls="text-slate-200 font-medium text-sm"),
-                    P(detail_line, cls="text-slate-400 text-xs"),
-                    P(
-                        f"Submitted: {item.get('submitted_at', 'Unknown')[:19].replace('T', ' ')}",
-                        cls="text-slate-500 text-xs mt-0.5",
+                        Div(
+                            P(item.get("uploader_email", "Unknown"), cls="break-all text-slate-200 font-medium text-sm"),
+                            community_badge,
+                            cls="flex flex-wrap items-center gap-2",
+                        ),
+                        P(detail_line, cls="break-words text-slate-400 text-xs"),
+                        P(
+                            f"Submitted: {item.get('submitted_at', 'Unknown')[:19].replace('T', ' ')}",
+                            cls="text-slate-400 text-xs mt-0.5",
+                        ),
+                        P(f"Job ID: {job_id}", cls="break-all text-slate-300 text-xs font-mono"),
+                        cls="min-w-0",
                     ),
-                    P(f"Job ID: {job_id}", cls="text-slate-600 text-xs font-mono"),
-                    cls="flex-1",
+                    cls="flex min-w-0 flex-1 items-start gap-3",
                 ),
                 actions,
-                cls="flex items-start gap-3 justify-between",
+                cls="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between",
             )
 
             pending_cards.append(
@@ -903,30 +909,34 @@ def get(request, sess=None):
         .sidebar-container.collapsed .sidebar-chevron { transform: rotate(180deg); }
         .sidebar-container.collapsed .sidebar-collapse-btn { margin: 0 auto; }
         .sidebar-search-results:not(:empty) { position: absolute; left: 0.75rem; right: 0.75rem; top: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 0.5rem; max-height: 300px; overflow-y: auto; z-index: 50; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
-        @media (max-width: 767px) {
-            #_main_mod.sidebar { width: 15rem !important; transform: translateX(-100%); transition: transform 0.3s ease; }
-            #_main_mod.sidebar.open { transform: translateX(0); }
-            #_main_mod.sidebar .sidebar-label { display: inline !important; }
-            #_main_mod.sidebar .sidebar-search { display: block !important; }
+        @media (max-width: 1023px) {
+            #sidebar { width: 15rem !important; transform: translateX(-100%); transition: transform 0.3s ease; }
+            #sidebar.open { transform: translateX(0); }
+            #sidebar .sidebar-label { display: inline !important; }
+            #sidebar .sidebar-search { display: block !important; }
             .main-content { margin-left: 0 !important; }
         }
-        @media (min-width: 768px) { #_main_mod.sidebar { transform: translateX(0); } }
+        @media (min-width: 1024px) { #sidebar { transform: translateX(0); } }
         @media (min-width: 1024px) { .main-content { margin-left: 15rem; transition: margin-left 0.2s ease; } .main-content.sidebar-collapsed { margin-left: 3.5rem; } }
     """)
-    _main_mod.mobile_header = Div(
+    mobile_header = Div(
         Button(
             Svg(
-                Path(stroke_linecap="round", stroke_linejoin="round", stroke_width="2", d="M4 6h16M4 12h16M4 18h16"),
+                SvgPath(
+                    stroke_linecap="round", stroke_linejoin="round", stroke_width="2", d="M4 6h16M4 12h16M4 18h16"
+                ),
                 cls="w-6 h-6",
                 fill="none",
                 stroke="currentColor",
                 viewBox="0 0 24 24",
+                aria_hidden="true",
             ),
             onclick="toggleSidebar()",
+            type="button",
             cls="p-2 text-slate-300 hover:text-white min-h-[44px] min-w-[44px] flex items-center justify-center",
             aria_label="Toggle sidebar menu",
         ),
-        Span("Pending Uploads", cls="text-lg font-bold text-white"),
+        Span("Rhodesli", cls="text-lg font-bold text-white"),
         cls="mobile-header lg:hidden flex items-center gap-3 px-4 py-3 bg-slate-800 border-b border-slate-700 sticky top-0 z-30",
     )
     sidebar_overlay = Div(
@@ -973,7 +983,7 @@ def get(request, sess=None):
         page_style,
         Div(
             _main_mod.toast_container(),
-            _main_mod.mobile_header,
+            mobile_header,
             sidebar_overlay,
             _main_mod.sidebar(counts, current_section="pending_uploads", user=user),
             Main(
@@ -1196,6 +1206,8 @@ def post(job_id: str, sess=None, request=None):
         )
 
     upload = pending["uploads"][job_id]
+    if upload.get("manifest"):
+        return Response("Use the offline review workflow for checksummed batches.", status_code=409)
     # Allow approving both "pending" (contributor) and "staged" (admin) uploads.
     # Already-approved/rejected/processed uploads cannot be re-approved.
     if upload["status"] in ("approved", "rejected", "processed"):
@@ -1398,7 +1410,7 @@ def post(job_id: str, rejection_reason: str = "", sess=None):
     if denied:
         return denied
 
-    pending = _main_mod._load_pending_uploads()
+    pending = _main_mod._load_pending_uploads(verify_remote=True)
     if job_id not in pending["uploads"]:
         return Div(
             P("Upload not found.", cls="text-red-400 text-sm"),
@@ -1422,6 +1434,12 @@ def post(job_id: str, rejection_reason: str = "", sess=None):
     upload["reviewed_by"] = user.email if user else "unknown"
     if rejection_reason:
         upload["rejection_reason"] = rejection_reason.strip()
+    from app.supabase_data import sync_pending_upload
+
+    if not sync_pending_upload(job_id, upload) and upload.get("manifest") and (
+        os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR")
+    ):
+        return Response("Unable to update the upload receipt. Retry.", status_code=503)
     _main_mod._save_pending_uploads(pending)
     _main_mod.log_user_action(
         "REJECT_UPLOAD",
@@ -1437,21 +1455,6 @@ def post(job_id: str, rejection_reason: str = "", sess=None):
         logger.info(
             f"Rejection cleanup: marked {len(orphaned_identity_ids)} orphaned identities as REJECTED for job {job_id}"
         )
-
-    # Sync rejection metadata to Supabase BEFORE deleting staging files
-    try:
-        from app.supabase_data import sync_pending_upload
-
-        sync_pending_upload(job_id, upload)
-    except Exception as e:
-        logger.warning(f"Supabase sync failed for rejected upload {job_id}: {e}")
-
-    # Clean up staging files (metadata preserved in JSON + Supabase)
-    import shutil
-
-    staging_dir = _main_mod.data_path / "staging" / job_id
-    if staging_dir.exists():
-        shutil.rmtree(staging_dir, ignore_errors=True)
 
     file_count = upload.get("file_count", len(upload.get("files", [])))
     reason_label = upload.get("rejection_reason", "")
@@ -1573,7 +1576,7 @@ def post(job_id: str, sess=None):
     if denied:
         return denied
 
-    pending = _main_mod._load_pending_uploads()
+    pending = _main_mod._load_pending_uploads(verify_remote=True)
     if job_id not in pending["uploads"]:
         return Div(
             P("Upload not found.", cls="text-red-400 text-sm"),
@@ -1591,6 +1594,11 @@ def post(job_id: str, sess=None):
     upload["processed_at"] = datetime.now(timezone.utc).isoformat()
     user = get_current_user(sess or {})
     upload["processed_by"] = user.email if user else "unknown"
+    if upload.get("manifest") and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR")):
+        from app.supabase_data import sync_pending_upload
+
+        if not sync_pending_upload(job_id, upload):
+            return Response("Unable to update the upload receipt. Retry.", status_code=503)
     _main_mod._save_pending_uploads(pending)
 
     file_count = upload.get("file_count", len(upload.get("files", [])))
@@ -1640,7 +1648,7 @@ async def post(request, sess=None):
             skipped_ids.append(job_id)
             continue
         upload = pending["uploads"][job_id]
-        if upload["status"] in ("approved", "rejected", "processed"):
+        if upload.get("manifest") or upload["status"] in ("approved", "rejected", "processed"):
             skipped_ids.append(job_id)
             continue
         upload["status"] = "approved"
@@ -1820,7 +1828,7 @@ async def admin_staging_preview(job_id: str, filename: str, sess=None):
     target = (staging_dir / job_id / filename).resolve()
 
     # Ensure resolved path is still inside staging dir
-    if not str(target).startswith(str(staging_dir.resolve())):
+    if not target.is_relative_to((staging_dir / job_id).resolve()):
         return Response("Invalid path", status_code=400)
 
     if not target.exists() or not target.is_file():
@@ -1831,7 +1839,7 @@ async def admin_staging_preview(job_id: str, filename: str, sess=None):
     content_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
     content_type = content_types.get(ext, "application/octet-stream")
 
-    return FileResponse(str(target), media_type=content_type)
+    return FileResponse(str(target), media_type=content_type, headers={"Cache-Control": "private, no-store"})
 
 
 # Move staging preview route before FastHTML's catch-all static route

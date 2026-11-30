@@ -4,9 +4,16 @@ Tests the async HTTP client that communicates with the standalone ML service.
 All tests use mocked httpx to avoid needing a running ML service.
 """
 
+import asyncio
 import os
+from concurrent.futures import ThreadPoolExecutor
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
+
+
+def _run_async_call(coroutine):
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        return worker.submit(asyncio.run, coroutine).result()
 
 
 class TestMLServiceClientConfig:
@@ -58,26 +65,24 @@ class TestMLServiceClientConfig:
 class TestMLServiceClientIsAvailable:
     """Test availability checking."""
 
-    def test_not_available_when_not_configured(self):
+    def test_not_available_when_not_configured(self, monkeypatch):
         from core.ml_client import MLServiceClient
-        import asyncio
 
+        monkeypatch.delenv("ML_SERVICE_URL", raising=False)
         client = MLServiceClient(base_url="")
-        result = asyncio.run(client.is_available())
-        assert result is False
+        assert _run_async_call(client.is_available()) is False
 
     def test_not_available_on_connection_error(self):
         from core.ml_client import MLServiceClient
-        import asyncio
 
-        async def _check():
-            client = MLServiceClient(base_url="http://127.0.0.1:59999")
-            result = await client.is_available()
-            await client.close()
-            return result
+        client = MLServiceClient(base_url="http://fixture.invalid")
+        transport = AsyncMock()
+        transport.is_closed = False
+        transport.get.side_effect = ConnectionError("fixture connection failure")
+        client._client = transport
 
-        result = asyncio.run(_check())
-        assert result is False
+        assert _run_async_call(client.is_available()) is False
+        transport.get.assert_awaited_once_with("/health")
 
 
 class TestMLServiceClientWarm:
@@ -85,7 +90,6 @@ class TestMLServiceClientWarm:
 
     def test_warm_calls_correct_endpoint(self):
         from core.ml_client import MLServiceClient
-        import asyncio
 
         client = MLServiceClient(base_url="http://ml-service:5002")
 
@@ -103,7 +107,7 @@ class TestMLServiceClientWarm:
         mock_http.get = AsyncMock(return_value=mock_response)
         client._client = mock_http
 
-        result = asyncio.run(client.warm())
+        result = _run_async_call(client.warm())
         mock_http.get.assert_called_once_with("/api/v1/warm")
         assert result["status"] == "warm"
         assert result["model"] == "buffalo_l"

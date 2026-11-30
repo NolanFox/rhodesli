@@ -145,7 +145,7 @@ async def download_staged_file(request, filepath: str):
     target = (staging_dir / filepath).resolve()
 
     # Ensure resolved path is still inside staging dir
-    if not str(target).startswith(str(staging_dir.resolve())):
+    if not target.is_relative_to(staging_dir.resolve()):
         return Response("Invalid path", status_code=400)
 
     if not target.exists() or not target.is_file():
@@ -155,6 +155,7 @@ async def download_staged_file(request, filepath: str):
         str(target),
         filename=target.name,
         media_type="application/octet-stream",
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -197,7 +198,7 @@ async def post(request):
             errors.append({"path": rel_path, "error": "invalid path"})
             continue
         target = (staging_dir / rel_path).resolve()
-        if not str(target).startswith(str(staging_dir.resolve())):
+        if not target.is_relative_to(staging_dir.resolve()):
             errors.append({"path": rel_path, "error": "invalid path"})
             continue
         if target.exists():
@@ -241,7 +242,7 @@ async def post(request):
     marked = []
     if body.get("all"):
         for job_id, upload in pending["uploads"].items():
-            if upload.get("status") == "staged":
+            if upload.get("status") == "staged" and not upload.get("manifest"):
                 upload["status"] = "processed"
                 upload["processed_at"] = datetime.now(timezone.utc).isoformat()
                 marked.append(job_id)
@@ -252,7 +253,7 @@ async def post(request):
         for job_id in job_ids:
             if job_id in pending["uploads"]:
                 upload = pending["uploads"][job_id]
-                if upload.get("status") in ("staged", "approved"):
+                if upload.get("status") in ("staged", "approved") and not upload.get("manifest"):
                     upload["status"] = "processed"
                     upload["processed_at"] = datetime.now(timezone.utc).isoformat()
                     marked.append(job_id)

@@ -78,25 +78,31 @@ class TestInlineFindSimilarEndpoint:
         if "similar-face-tile" in html:
             assert "Compare" in html or "Merge" in html or "Not Same" in html
 
-    def test_community_route_preserves_prefixed_links(self, client):
-        """Community-scoped inline similar panel should keep person/API links inside the community."""
-        from app.main import load_registry
-
-        registry = load_registry()
-        ids = list(registry._identities.keys())
-        if len(ids) < 2:
-            pytest.skip("Need at least 2 identities")
-
-        with patch(
-            "app.supabase_data.get_community_by_slug",
-            return_value={"slug": "fox-family", "name": "Fox Family Archive"},
+    def test_community_route_preserves_prefixed_links(self, client, auth_enabled, admin_user):
+        """A known neighbor renders community-scoped links and admin actions."""
+        identities = {
+            "source": {"name": "Fixture Source", "anchor_ids": ["source-face"]},
+            "neighbor": {"name": "Fixture Neighbor", "anchor_ids": ["neighbor-face"]},
+        }
+        registry = MagicMock()
+        registry.get_identity.side_effect = identities.__getitem__
+        with (
+            patch("app.supabase_data.get_community_by_slug", return_value={"slug": "fixture-archive", "name": "Fixture Archive"}),
+            patch("app.main.load_registry", return_value=registry),
+            patch("app.main.load_photo_registry"),
+            patch("app.main.get_face_data", return_value={}),
+            patch("app.main.get_crop_files", return_value=set()),
+            patch("app.main.get_best_face_id", side_effect=lambda faces: faces[0]),
+            patch("app.main.resolve_face_image_url", return_value="/crops/fixture.jpg"),
+            patch("core.neighbors.find_nearest_neighbors", return_value=[{"identity_id": "neighbor", "distance": 0.77}]),
         ):
-            response = client.get(f"/c/fox-family/api/find-similar/{ids[0]}")
+            response = client.get("/c/fixture-archive/api/find-similar/source")
 
-        html = response.text
-        assert f"/c/fox-family/person/{ids[0]}" in html
-        assert "/c/fox-family/person/" in html
-        assert f"/c/fox-family/api/identity/{ids[0]}/" in html
+        assert response.status_code == 200
+        assert "/c/fixture-archive/person/source" in response.text
+        assert "/c/fixture-archive/person/neighbor" in response.text
+        assert 'hx-get="/c/fixture-archive/api/identity/source/compare/neighbor"' in response.text
+        assert 'hx-post="/c/fixture-archive/api/identity/source/merge/neighbor"' in response.text
 
 
 class TestFullNeighborsSidebar:

@@ -115,15 +115,15 @@ class TestTiffConversion:
 class TestUploadCap:
     """Tests for upload file count limit."""
 
-    def test_max_files_per_upload_is_200(self):
-        """Verify the upload cap was raised from 50 to 200."""
-        import app.upload_routes as upload_mod
+    def test_max_files_per_upload_is_200(self, client, auth_enabled, admin_user, tmp_path, monkeypatch):
+        from app import main as main_mod
 
-        # Read the source to verify the constant
-        import inspect
-
-        source = inspect.getsource(upload_mod.post)
-        assert "MAX_FILES_PER_UPLOAD = 200" in source
+        monkeypatch.setattr(main_mod, "data_path", tmp_path)
+        files = [("files", (f"fixture-{index}.jpg", b"fixture", "image/jpeg")) for index in range(201)]
+        response = client.post("/upload", files=files)
+        assert response.status_code == 422
+        assert "200" in response.text
+        assert not list((tmp_path / "staging").glob("*"))
 
 
 # ============================================================================

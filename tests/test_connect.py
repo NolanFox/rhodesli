@@ -189,7 +189,7 @@ class TestConnectPage:
         assert 'href="/photos"' in resp.text
         assert 'href="/people"' in resp.text
         assert 'href="/timeline"' in resp.text
-        assert 'href="/tools/compare"' in resp.text
+        assert 'href="/tools/compare"' not in resp.text
 
     def test_community_connect_keeps_archive_prefixes(self, client):
         """Community-scoped connect paths should stay inside the archive."""

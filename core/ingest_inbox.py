@@ -397,31 +397,35 @@ def detect_faces(filepath: Path, prefer_hybrid: bool = False) -> tuple:
     """
     import numpy as np
 
-    from core.ml_client import get_ml_client
+    from core.ml_client import MLServiceClient
     from core.pfe import create_pfe
 
-    client = get_ml_client()
+    client = MLServiceClient()
 
     if client.is_configured:
         try:
             import asyncio
             import time
 
-            start = time.time()
-
-            # Run async client in sync context (background thread)
+            # Ingestion runs in a worker or CLI. In an already-running loop,
+            # use the local fallback without creating an unawaited coroutine.
             try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    # Already in async context — can't use run_until_complete
-                    # Fall back to local detection
-                    raise RuntimeError("Cannot call async from running loop")
-                result = loop.run_until_complete(client.detect_and_embed(str(filepath)))
+                asyncio.get_running_loop()
             except RuntimeError:
-                # No event loop or loop is running — create new one
-                result = asyncio.run(client.detect_and_embed(str(filepath)))
+                pass
+            else:
+                raise RuntimeError("Remote detection requires a synchronous worker")
 
-            elapsed_ms = int((time.time() - start) * 1000)
+            async def detect_once():
+                # The HTTP client belongs to this event loop.
+                try:
+                    return await client.detect_and_embed(str(filepath))
+                finally:
+                    await client.close()
+
+            start = time.perf_counter()
+            result = asyncio.run(detect_once())
+            elapsed_ms = int((time.perf_counter() - start) * 1000)
 
             # Transform ML service response to PFE format
             faces = []
@@ -695,7 +699,15 @@ def generate_crop(
         logger.warning(f"Could not read image for crop: {filepath}")
         return None
 
+    from math import isfinite
+
+    if len(bbox) != 4 or not all(isfinite(coord) for coord in bbox):
+        logger.warning("Ignoring an invalid face bounding box")
+        return None
     x1, y1, x2, y2 = add_padding(bbox, img.shape)
+    if x1 >= x2 or y1 >= y2:
+        logger.warning("Ignoring an empty face crop")
+        return None
     crop = img[y1:y2, x1:x2]
 
     crops_dir.mkdir(parents=True, exist_ok=True)
@@ -703,7 +715,9 @@ def generate_crop(
     crop_filename = f"{face_id}.jpg"
     crop_path = crops_dir / crop_filename
 
-    cv2.imwrite(str(crop_path), crop)
+    if not cv2.imwrite(str(crop_path), crop, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+        logger.warning("Could not write the face crop")
+        return None
     return crop_filename
 
 
@@ -727,6 +741,7 @@ def process_single_image(
     prefer_hybrid: bool = False,
     uploaded_by: str = "",
     upload_date: str = "",
+    detector=None,
 ) -> dict:
     """
     Process a single image file (internal helper).
@@ -781,7 +796,7 @@ def process_single_image(
             }
 
     # Extract faces — tries ML service first, falls back to local (Session 117)
-    result = detect_faces(filepath, prefer_hybrid=prefer_hybrid)
+    result = (detector or detect_faces)(filepath, prefer_hybrid=prefer_hybrid)
     if isinstance(result, tuple):
         faces, image_width, image_height = result
     else:
@@ -1249,6 +1264,7 @@ def process_directory(
     prefer_hybrid: bool = False,
     uploaded_by: str = "",
     upload_date: str = "",
+    detector=None,
 ) -> dict:
     """
     Process a directory of uploaded files (images and/or ZIPs).
@@ -1287,7 +1303,7 @@ def process_directory(
     files_to_process = []
     zip_files = []
 
-    for item in directory.iterdir():
+    for item in sorted(directory.iterdir()):
         if item.is_file():
             if item.suffix.lower() == ".zip":
                 zip_files.append(item)
@@ -1370,6 +1386,7 @@ def process_directory(
                 prefer_hybrid=prefer_hybrid,
                 uploaded_by=uploaded_by,
                 upload_date=upload_date,
+                detector=detector,
             )
 
             total_faces += result["faces_extracted"]
@@ -1439,6 +1456,7 @@ def process_directory(
                                 prefer_hybrid=prefer_hybrid,
                                 uploaded_by=uploaded_by,
                                 upload_date=upload_date,
+                                detector=detector,
                             )
 
                             total_faces += result["faces_extracted"]

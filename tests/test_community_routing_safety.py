@@ -81,13 +81,10 @@ class TestIsCommunityExplicit:
 class TestUploadCommunityAssignment:
     """Verify uploads are assigned to the correct community."""
 
-    def test_upload_requires_login(self, upload_module):
-        """POST /upload must require authentication."""
-        # The upload handler calls _check_login — verify it's in the code
+    def test_upload_requires_admin(self, upload_module):
         import inspect
 
-        source = inspect.getsource(upload_module.post)
-        assert "_check_login" in source, "Upload POST handler must call _check_login to require authentication"
+        assert "_check_admin" in inspect.getsource(upload_module.post)
 
     def test_upload_form_carries_community(self, upload_module):
         """Upload form includes hidden community field."""
@@ -96,15 +93,12 @@ class TestUploadCommunityAssignment:
         source = inspect.getsource(upload_module.upload_area)
         assert "upload-community" in source, "Upload form must include hidden upload-community field"
 
-    def test_upload_handler_checks_community_sources(self, upload_module):
-        """Upload handler considers form field, URL prefix, and default."""
+    def test_upload_handler_uses_effective_request_community(self, upload_module):
         import inspect
 
         source = inspect.getsource(upload_module.post)
-        # Must check form field override
-        assert "upload_community" in source, "Upload handler must accept upload_community form field"
-        # Must check is_community_explicit
-        assert "is_community_explicit" in source, "Upload handler must check is_community_explicit for URL prefix"
+        assert 'getattr(request.state, "community_slug"' in source
+        assert "upload_community != community_slug" in source
 
     def test_upload_captures_community_id_for_background(self, upload_module):
         """Upload handler captures community_id before spawning background thread."""
@@ -454,25 +448,26 @@ class TestUploadCommunityOverrideSafety:
     upload_community form field.
     """
 
-    def test_upload_handler_has_admin_guard_on_override(self):
-        """The upload community override code path must check is_admin."""
-        import inspect
-        import app.upload_routes as upload_mod
+    def test_admin_cannot_override_upload_community(self, client, auth_enabled, admin_user, tmp_path, monkeypatch):
+        from app import main as main_mod
 
-        source = inspect.getsource(upload_mod)
-        # The override block must include an admin check
-        assert "is_admin" in source, (
-            "Upload handler community override must check is_admin. "
-            "Non-admin users must not be able to override the community "
-            "via the upload_community hidden field."
+        monkeypatch.setattr(main_mod, "data_path", tmp_path)
+        response = client.post(
+            "/upload",
+            data={"upload_community": "other"},
+            files={"files": ("fixture.jpg", b"fixture", "image/jpeg")},
         )
+        assert response.status_code == 400
+        assert not (tmp_path / "staging").exists()
 
-    def test_upload_handler_logs_non_admin_override_attempt(self):
-        """Non-admin override attempts must be logged as warnings."""
-        import inspect
-        import app.upload_routes as upload_mod
+    def test_viewer_cannot_override_upload_community(self, client, auth_enabled, regular_user, tmp_path, monkeypatch):
+        from app import main as main_mod
 
-        source = inspect.getsource(upload_mod)
-        assert "Non-admin attempted upload community override" in source, (
-            "Upload handler must log non-admin community override attempts."
+        monkeypatch.setattr(main_mod, "data_path", tmp_path)
+        response = client.post(
+            "/upload",
+            data={"upload_community": "other"},
+            files={"files": ("fixture.jpg", b"fixture", "image/jpeg")},
         )
+        assert response.status_code == 403
+        assert not (tmp_path / "staging").exists()

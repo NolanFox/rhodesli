@@ -302,6 +302,8 @@ def get(sess=None):
     user = _main_mod.get_current_user(sess or {}) if auth_on else None
     if auth_on and not user:
         return _archive_page_body(_sign_in_panel())
+    if auth_on and not user.is_admin:
+        return _archive_page_body(P("Archive creation requires administrator access."))
 
     return _archive_page_body(_create_archive_form())
 
@@ -310,12 +312,7 @@ def get(sess=None):
 def post(sess=None, name: str = "", description: str = "", contact: str = "", request=None):
     """Handle archive creation.
 
-    Validation happens unconditionally; the actual Supabase WRITE is gated by
-    BOTH login (when auth is enabled) AND the SELF_SERVICE_ARCHIVE_ENABLED flag.
-    The permission MODEL (who may create) is Nolan's decision — see
-    docs/feedback/session-167-track-c-decisions.md. This handler ships a conservative default (logged-in
-    users only, behind a default-OFF flag) so nothing changes in production
-    until that decision is made.
+    Archive creation requires administrator access and the opt-in feature flag.
     """
     # --- Feature-flag gate FIRST (defers the permission decision to Nolan) -
     if not _self_service_enabled():
@@ -324,9 +321,9 @@ def post(sess=None, name: str = "", description: str = "", contact: str = "", re
     auth_on = _main_mod.is_auth_enabled()
     user = _main_mod.get_current_user(sess or {}) if auth_on else None
 
-    # --- Auth gate (when auth is enabled) ---------------------------------
-    if auth_on and not user:
-        return _archive_page_body(_sign_in_panel())
+    denied = _main_mod._check_admin(sess)
+    if denied:
+        return denied
 
     # --- IP throttle (defense in depth; Codex P2) -------------------------
     client_ip = getattr(getattr(request, "client", None), "host", None) if request else None
@@ -418,10 +415,5 @@ def post(sess=None, name: str = "", description: str = "", contact: str = "", re
             "We couldn't create your archive right now. Please try again in a moment."
         )
 
-    # Trust our locally-validated slug for the redirect; only use the returned
-    # slug if it also matches the slug shape (Codex P2 — avoid an unroutable
-    # redirect from an unexpected DB-returned value).
-    created_slug = created.get("slug")
-    redirect_slug = created_slug if (created_slug and _SLUG_RE.match(created_slug)) else slug
-    # Redirect to the new (empty) archive dashboard — the first-upload entrypoint.
-    return RedirectResponse(f"/c/{redirect_slug}/", status_code=303)
+    # New archives start unlisted. Return to the administrator directory.
+    return RedirectResponse("/admin/communities", status_code=303)

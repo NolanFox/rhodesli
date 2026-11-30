@@ -2,7 +2,7 @@
 
 Tests cover:
 - Pending uploads helper functions (_load, _save, _count)
-- POST /upload creates pending record for non-admin users
+- POST /upload rejects non-admin users
 - POST /upload follows existing flow for admin users
 - GET /admin/pending requires admin
 - POST /admin/pending/{id}/approve requires admin and updates status
@@ -14,8 +14,23 @@ import io
 import pytest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+from zipfile import ZipFile
 
 from app.auth import User
+from PIL import Image
+
+
+def _jpeg_fixture():
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(image, format="JPEG")
+    return image.getvalue()
+
+
+def _zip_fixture():
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as output:
+        output.writestr("fixture.jpg", _jpeg_fixture())
+    return archive.getvalue()
 
 
 class TestPendingUploadsHelpers:
@@ -93,41 +108,17 @@ class TestPendingUploadsHelpers:
             assert (tmp_path / "pending_uploads.json").exists()
 
 
-class TestNonAdminUploadCreatesPending:
-    """Non-admin uploads create a pending record in pending_uploads.json."""
+class TestUploadQueuePermissions:
+    """Only administrators can stage new archive uploads."""
 
-    def test_non_admin_upload_creates_pending_record(self, client, auth_enabled, regular_user, tmp_path):
-        """POST /upload by non-admin creates a pending upload record."""
-        with patch("app.main.data_path", tmp_path), patch("app.main._notify_admin_upload", return_value=None):
-            # Create staging dir
-            (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-
-            # Upload a file
-            file_content = b"fake image data"
+    def test_non_admin_upload_cannot_stage_or_create_pending_record(self, client, auth_enabled, regular_user, tmp_path):
+        with patch("app.main.data_path", tmp_path):
             response = client.post(
-                "/upload",
-                files={"files": ("test_photo.jpg", io.BytesIO(file_content), "image/jpeg")},
-                data={"source": "Test Collection"},
+                "/upload", files={"files": ("fixture.jpg", _jpeg_fixture(), "image/jpeg")}
             )
-            assert response.status_code == 200
-
-            # Verify response mentions submission for review
-            assert "submitted" in response.text.lower() or "review" in response.text.lower()
-
-            # Verify pending_uploads.json was created
-            pending_path = tmp_path / "pending_uploads.json"
-            assert pending_path.exists()
-
-            with open(pending_path) as f:
-                pending = json.load(f)
-
-            # Should have exactly one pending upload
-            assert len(pending["uploads"]) == 1
-            upload = list(pending["uploads"].values())[0]
-            assert upload["status"] == "pending"
-            assert upload["uploader_email"] == "user@example.com"
-            assert upload["source"] == "Test Collection"
-            assert upload["file_count"] == 1
+        assert response.status_code == 403
+        assert not (tmp_path / "pending_uploads.json").exists()
+        assert not (tmp_path / "staging").exists()
 
     def test_admin_upload_creates_staged_record(self, client, auth_enabled, admin_user, tmp_path):
         """POST /upload by admin on production creates a 'staged' pending record."""
@@ -136,7 +127,7 @@ class TestNonAdminUploadCreatesPending:
             (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
 
             # Upload a file as admin
-            file_content = b"fake image data"
+            file_content = _jpeg_fixture()
             response = client.post(
                 "/upload",
                 files={"files": ("test_photo.jpg", io.BytesIO(file_content), "image/jpeg")},
@@ -145,7 +136,7 @@ class TestNonAdminUploadCreatesPending:
             assert response.status_code == 200
 
             # Response should show success message with collection/source info
-            assert "uploaded successfully" in response.text.lower()
+            assert "1 photo staged" in response.text.lower()
             assert "Nace Capeluto Tampa Collection" in response.text
             assert "Pending Uploads" in response.text  # link to pending page
 
@@ -312,8 +303,8 @@ class TestRejectPendingUpload:
                 data = json.load(f)
             assert data["uploads"]["job1"]["status"] == "rejected"
 
-            # Verify staging files were cleaned up
-            assert not staging_dir.exists()
+            # Review status changes without destroying the staged original.
+            assert (staging_dir / "photo1.jpg").read_bytes() == b"fake"
 
     def test_reject_nonexistent_upload(self, client, auth_enabled, admin_user, tmp_path):
         """POST /admin/pending/{id}/reject for missing upload returns error."""
@@ -540,22 +531,17 @@ class TestUploadSafetyChecks:
                 files={"files": ("malware.exe", io.BytesIO(b"fake"), "application/octet-stream")},
                 data={"source": "Test"},
             )
-            assert response.status_code == 200
+            assert response.status_code == 422
             assert "not allowed" in response.text.lower()
 
-    def test_rejects_oversized_file(self, client, auth_enabled, admin_user, tmp_path):
-        """Upload rejects files exceeding 50 MB."""
+    def test_rejects_oversized_file(self, client, auth_enabled, admin_user, tmp_path, monkeypatch):
+        image = _jpeg_fixture()
+        monkeypatch.setattr("app.upload_staging.FILE_LIMIT", len(image) - 1)
         with patch("app.main.data_path", tmp_path):
-            (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-            # Create a 51 MB file
-            big_content = b"x" * (51 * 1024 * 1024)
-            response = client.post(
-                "/upload",
-                files={"files": ("huge.jpg", io.BytesIO(big_content), "image/jpeg")},
-                data={"source": "Test"},
-            )
-            assert response.status_code == 200
-            assert "too large" in response.text.lower()
+            response = client.post("/upload", files={"files": ("fixture.jpg", image, "image/jpeg")})
+        assert response.status_code == 422
+        assert "size limit" in response.text.lower()
+        assert not list((tmp_path / "staging").glob("*"))
 
     def test_rejects_too_many_files(self, client, auth_enabled, admin_user, tmp_path):
         """Upload rejects batches with more than 200 files."""
@@ -563,8 +549,8 @@ class TestUploadSafetyChecks:
             (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
             files = [("files", (f"photo_{i}.jpg", io.BytesIO(b"x"), "image/jpeg")) for i in range(201)]
             response = client.post("/upload", files=files, data={"source": "Test"})
-            assert response.status_code == 200
-            assert "too many" in response.text.lower()
+            assert response.status_code == 422
+            assert "200" in response.text
 
     def test_accepts_valid_image_upload(self, client, auth_enabled, admin_user, tmp_path):
         """Upload accepts valid image files within limits."""
@@ -572,7 +558,7 @@ class TestUploadSafetyChecks:
             (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
             response = client.post(
                 "/upload",
-                files={"files": ("photo.jpg", io.BytesIO(b"fake image"), "image/jpeg")},
+                files={"files": ("photo.jpg", io.BytesIO(_jpeg_fixture()), "image/jpeg")},
                 data={"source": "Test"},
             )
             assert response.status_code == 200
@@ -585,23 +571,21 @@ class TestUploadSafetyChecks:
             (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
             response = client.post(
                 "/upload",
-                files={"files": ("photos.zip", io.BytesIO(b"PK\x03\x04"), "application/zip")},
+                files={"files": ("photos.zip", io.BytesIO(_zip_fixture()), "application/zip")},
                 data={"source": "Test"},
             )
             assert response.status_code == 200
             assert "not allowed" not in response.text.lower()
 
-    def test_rejects_batch_exceeding_total_size(self, client, auth_enabled, admin_user, tmp_path):
-        """Upload rejects batch when total size exceeds 500 MB."""
+    def test_rejects_batch_exceeding_total_size(self, client, auth_enabled, admin_user, tmp_path, monkeypatch):
+        image = _jpeg_fixture()
+        monkeypatch.setattr("app.upload_staging.BATCH_LIMIT", 2 * len(image) - 1)
+        files = [("files", (f"fixture-{i}.jpg", image, "image/jpeg")) for i in range(2)]
         with patch("app.main.data_path", tmp_path):
-            (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-            # 11 files x 49 MB each = 539 MB > 500 MB limit
-            files = [
-                ("files", (f"photo_{i}.jpg", io.BytesIO(b"x" * (49 * 1024 * 1024)), "image/jpeg")) for i in range(11)
-            ]
-            response = client.post("/upload", files=files, data={"source": "Test"})
-            assert response.status_code == 200
-            assert "500 mb" in response.text.lower() or "too large" in response.text.lower()
+            response = client.post("/upload", files=files)
+        assert response.status_code == 422
+        assert "size limit" in response.text.lower()
+        assert not list((tmp_path / "staging").glob("*"))
 
 
 class TestPendingUploadsPhotoPreview:

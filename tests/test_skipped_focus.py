@@ -56,6 +56,38 @@ def _render_skipped_focus_html() -> str:
     return _render_path("/?section=skipped&view=focus")
 
 
+@pytest.fixture
+def skipped_focus_with_identity(client, auth_enabled, admin_user):
+    """Give the focus route one eligible identity without relying on live archive membership."""
+    from core.registry import IdentityRegistry
+
+    registry = IdentityRegistry()
+    registry._identities = {
+        "fixture-skipped": {
+            "identity_id": "fixture-skipped",
+            "name": "Unidentified Fixture",
+            "state": "SKIPPED",
+            "anchor_ids": ["fixture-face"],
+            "candidate_ids": [],
+            "negative_ids": [],
+        }
+    }
+
+    with (
+        patch("app.main.load_registry", return_value=registry),
+        patch("app.main._get_community_identity_ids", return_value={"fixture-skipped"}),
+        patch("app.main._get_identities_with_proposals", return_value=set()),
+        patch("app.main._get_best_proposal_for_identity", return_value=None),
+        patch("app.main._compute_top_neighbors", return_value=[]),
+        patch("app.main.get_crop_files", return_value=set()),
+        patch("app.main.resolve_face_image_url", return_value="/crops/fixture.jpg"),
+        patch("app.main.get_photo_id_for_face", return_value=None),
+    ):
+        response = client.get("/?section=skipped&view=focus")
+    assert response.status_code == 200
+    return response.text
+
+
 class TestSkippedFocusModeRendering:
     """Verify the Focus Mode renders correctly for Help Identify section."""
 
@@ -69,20 +101,19 @@ class TestSkippedFocusModeRendering:
         html = _render_path("/?section=skipped&view=focus")
         assert 'id="skipped-focus-container"' in html
 
-    def test_focus_mode_has_this_person_label(self, client):
-        """Shows 'Who is this?' label above the face crop."""
-        html = _render_path("/?section=skipped&view=focus")
-        assert "Who is this?" in html
+    def test_focus_mode_has_this_person_label(self, skipped_focus_with_identity):
+        """Shows 'Who is this?' for an eligible identity."""
+        assert "Who is this?" in skipped_focus_with_identity
+        assert "Unidentified Fixture" in skipped_focus_with_identity
 
-    def test_focus_mode_has_best_match(self, client):
-        """Shows 'Best Match' section (with or without suggestions)."""
-        html = _render_path("/?section=skipped&view=focus")
-        assert "Best Match" in html
+    def test_focus_mode_has_best_match(self, skipped_focus_with_identity):
+        """Keeps the Best Match section when no suggestion is available."""
+        assert "Best Match" in skipped_focus_with_identity
+        assert "No ML suggestions yet" in skipped_focus_with_identity
 
-    def test_focus_mode_has_i_know_them_button(self, client):
-        """Shows 'I Know Them' button."""
-        html = _render_path("/?section=skipped&view=focus")
-        assert "I Know Them" in html
+    def test_focus_mode_has_i_know_them_button(self, skipped_focus_with_identity):
+        """The administrator can name the eligible identity inline."""
+        assert "I Know Them" in skipped_focus_with_identity
 
 
 class TestSkippedFocusModeViewToggle:

@@ -360,18 +360,17 @@ class TestDebugEndpointRemoved:
 class TestIngestCommunityFlag:
     """Verify the CLI ingest --community flag is available."""
 
-    def test_community_flag_exists_in_parser(self):
-        """The --community argument is accepted by the CLI parser."""
-        import argparse
+    def test_community_flag_exists_in_parser(self, monkeypatch, capsys):
+        """The CLI advertises the --community argument."""
+        import sys
 
         from core.ingest_inbox import main
 
-        # We can't easily test main() directly, but we can verify
-        # the module defines the arg by checking the source
-        import inspect
-
-        source = inspect.getsource(main)
-        assert "--community" in source
+        monkeypatch.setattr(sys, "argv", ["core.ingest_inbox", "--help"])
+        with pytest.raises(SystemExit) as result:
+            main()
+        assert result.value.code == 0
+        assert "--community" in capsys.readouterr().out
 
     def test_community_assignment_after_ingest(self):
         """When --community is provided, photos get tagged to the community."""

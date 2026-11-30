@@ -790,16 +790,17 @@ class TestBuildAiAnalysisSection:
         main_module._date_labels_cache = None
         main_module._search_index_cache = None
 
-    def test_correction_pencil_button_present(self, sample_date_labels, sample_search_index):
-        """Section includes the correction pencil button."""
+    def test_correction_pencil_only_for_admins(self, sample_date_labels, sample_search_index):
+        """Viewers see the date and administrators can edit it."""
         import app.main as main_module
         from fasthtml.common import to_xml
 
         main_module._date_labels_cache = sample_date_labels
         main_module._search_index_cache = sample_search_index
-        section = main_module._build_ai_analysis_section("abc123")
-        html = to_xml(section)
-        assert 'data-testid="correct-date"' in html
+        viewer_html = to_xml(main_module._build_ai_analysis_section("abc123"))
+        admin_html = to_xml(main_module._build_ai_analysis_section("abc123", is_admin=True))
+        assert 'data-testid="correct-date"' not in viewer_html
+        assert 'data-testid="correct-date"' in admin_html
         main_module._date_labels_cache = None
         main_module._search_index_cache = None
 
@@ -810,7 +811,7 @@ class TestBuildAiAnalysisSection:
 
         main_module._date_labels_cache = sample_date_labels
         main_module._search_index_cache = sample_search_index
-        section = main_module._build_ai_analysis_section("abc123")
+        section = main_module._build_ai_analysis_section("abc123", is_admin=True)
         html = to_xml(section)
 
         assert 'method="post"' in html
@@ -1009,24 +1010,15 @@ class TestCorrectDateEndpoint:
         response = client.post("/api/photo/abc123/correct-date", data={"correction_year": 1938})
         assert response.status_code == 401
 
-    def test_correct_date_regular_user_succeeds(self, client, regular_user, sample_date_labels):
-        """Logged-in non-admin user can submit corrections."""
+    def test_correct_date_regular_user_is_rejected(self, client, regular_user, sample_date_labels):
+        """Signed-in viewers cannot write photo-date corrections."""
         import app.main as main_module
 
         main_module._date_labels_cache = sample_date_labels.copy()
-        mock_save = MagicMock()
-        with (
-            patch.object(main_module, "_load_corrections_log", return_value={"schema_version": 1, "corrections": []}),
-            patch.object(main_module, "_save_corrections_log", mock_save),
-        ):
+        with patch.object(main_module, "_save_corrections_log") as save:
             response = client.post("/api/photo/abc123/correct-date", data={"correction_year": 1938})
-        assert response.status_code == 200
-        mock_save.assert_called_once()
-        # Verify the logged correction has 'registered' contributor type
-        saved_data = mock_save.call_args[0][0]
-        correction = saved_data["corrections"][0]
-        assert correction["contributor_type"] == "registered"
-        assert correction["contributor_email"] == "user@example.com"
+        assert response.status_code == 403
+        save.assert_not_called()
         main_module._date_labels_cache = None
 
     def test_correct_date_invalid_year_rejected(self, client, auth_disabled, sample_date_labels):

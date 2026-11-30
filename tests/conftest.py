@@ -262,6 +262,13 @@ def reset_rate_limits():
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def archive_uploads_available(monkeypatch):
+    """Exercise the intake code independently of the production maintenance switch."""
+    monkeypatch.setenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "false")
+    monkeypatch.setenv("RHODESLI_PENDING_RECEIPTS_PRIVATE", "true")
+
+
 @pytest.fixture
 def client():
     """Create a fresh test client for the FastHTML app."""

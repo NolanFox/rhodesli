@@ -142,7 +142,7 @@ def test_post_happy_path_creates_and_redirects(client, flag_on):
             follow_redirects=False,
         )
     assert resp.status_code == 303
-    assert resp.headers["location"] == "/c/cohen-family/"
+    assert resp.headers["location"] == "/admin/communities"
     mock_create.assert_called_once()
     payload = mock_create.call_args.args[0]
     assert payload["slug"] == "cohen-family"
@@ -269,7 +269,7 @@ def test_get_flag_off_with_auth_shows_coming_soon_not_signin(client, flag_off):
 # ---------------------------------------------------------------------------
 
 def test_post_rate_limit_blocks_fourth_archive(client, flag_on):
-    user = SimpleNamespace(id="user-1", email="owner@example.com", is_admin=False)
+    user = SimpleNamespace(id="user-1", email="owner@example.com", is_admin=True)
     owned = [
         {"slug": f"a{i}", "owner_id": "user-1", "is_personal": False} for i in range(3)
     ]
@@ -285,7 +285,7 @@ def test_post_rate_limit_blocks_fourth_archive(client, flag_on):
 
 
 def test_post_authenticated_sets_owner_and_admin_emails(client, flag_on):
-    user = SimpleNamespace(id="user-1", email="owner@example.com", is_admin=False)
+    user = SimpleNamespace(id="user-1", email="owner@example.com", is_admin=True)
     captured = {}
 
     def _fake_create(payload):
@@ -308,13 +308,12 @@ def test_post_authenticated_sets_owner_and_admin_emails(client, flag_on):
     assert "cousin@example.com" in captured["admin_emails"]
 
 
-def test_post_auth_enabled_anonymous_gets_signin(client, flag_on):
+def test_post_auth_enabled_anonymous_is_denied(client, flag_on):
     with patch("app.main.is_auth_enabled", return_value=True), patch(
         "app.main.get_current_user", return_value=None
     ), patch("app.supabase_data.create_community") as mock_create:
         resp = client.post("/create-archive", data={"name": "Cohen Family"})
-    assert resp.status_code == 200
-    assert "create-archive-auth-required" in resp.text
+    assert resp.status_code == 401
     mock_create.assert_not_called()
 
 

@@ -221,7 +221,7 @@ class TestRestoreRoute:
             client = TestClient(main_mod.app)
             response = client.post(
                 "/api/identity/nonexistent-id/restore",
-                headers={"Origin": "http://testserver"},
+                headers={"Origin": "http://localhost"},
             )
 
         assert response.status_code == 404

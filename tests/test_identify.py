@@ -117,16 +117,16 @@ class TestIdentifyPage:
         assert "og:image" in resp.text
         assert "Can you identify this person?" in resp.text
 
-    def test_has_response_form(self, client):
-        """Page has a name/relationship/email form."""
+    def test_public_profile_has_no_response_form(self, client):
+        """Visitors can browse the profile without contribution controls."""
         with ExitStack() as stack:
             for p in _patch_data():
                 stack.enter_context(p)
             resp = client.get("/identify/unknown-1")
-        assert 'name="name"' in resp.text
-        assert 'name="relationship"' in resp.text
-        assert 'name="email"' in resp.text
-        assert "Yes, I know this person!" in resp.text
+        assert 'name="name"' not in resp.text
+        assert 'name="relationship"' not in resp.text
+        assert 'name="email"' not in resp.text
+        assert "Yes, I know this person!" not in resp.text
 
     def test_redirects_for_identified_person(self, client):
         """GET /identify/{id} redirects to /person/{id} for confirmed identity."""
@@ -156,20 +156,21 @@ class TestIdentifyPage:
         assert "Share to help identify" in resp.text
 
     def test_community_identify_page_preserves_prefix_and_copy(self, client):
-        """Community-scoped identify pages keep community prefix in form actions and copy."""
+        """Community-scoped public identify pages retain navigation and archive context."""
         with ExitStack() as stack:
             for p in _patch_data():
                 stack.enter_context(p)
             stack.enter_context(
                 patch(
                     "app.supabase_data.get_community_by_slug",
-                    return_value={"slug": "fox-family", "name": "Fox Family Archive"},
+                    return_value={"slug": "synthetic-archive", "name": "Synthetic Archive"},
                 )
             )
-            resp = client.get("/c/fox-family/identify/unknown-1")
+            resp = client.get("/c/synthetic-archive/identify/unknown-1")
         assert resp.status_code == 200
-        assert 'hx-post="/c/fox-family/api/identify/unknown-1/respond"' in resp.text
-        assert "Fox Family Archive" in resp.text
+        assert 'href="/c/synthetic-archive/photos"' in resp.text
+        assert "/api/identify/unknown-1/respond" not in resp.text
+        assert "Synthetic Archive" in resp.text
 
 
 class TestIdentifyResponse:
@@ -273,15 +274,15 @@ class TestIdentifyResponse:
             stack.enter_context(
                 patch(
                     "app.supabase_data.get_community_by_slug",
-                    return_value={"slug": "fox-family", "name": "Fox Family Archive"},
+                    return_value={"slug": "synthetic-archive", "name": "Synthetic Archive"},
                 )
             )
             resp = client.post(
-                "/c/fox-family/api/identify/unknown-1/respond",
+                "/c/synthetic-archive/api/identify/unknown-1/respond",
                 data={"name": "Sarah Capeluto", "relationship": "My grandmother", "email": "test@example.com"},
             )
         assert resp.status_code == 200
-        assert "/c/fox-family/identify/unknown-1?submitted=true" in resp.text
+        assert "/c/synthetic-archive/identify/unknown-1?submitted=true" in resp.text
 
     def test_community_admin_apply_links_back_to_same_archive(self, client):
         """Admin apply flow keeps the person link inside the current community."""
@@ -300,15 +301,15 @@ class TestIdentifyResponse:
             stack.enter_context(
                 patch(
                     "app.supabase_data.get_community_by_slug",
-                    return_value={"slug": "fox-family", "name": "Fox Family Archive"},
+                    return_value={"slug": "synthetic-archive", "name": "Synthetic Archive"},
                 )
             )
             resp = client.post(
-                "/c/fox-family/api/identify/unknown-1/respond",
+                "/c/synthetic-archive/api/identify/unknown-1/respond",
                 data={"name": "Isaac Cohen"},
             )
         assert resp.status_code == 200
-        assert '/c/fox-family/person/unknown-1' in resp.text
+        assert '/c/synthetic-archive/person/unknown-1' in resp.text
 
 
 class TestMatchConfirmation:
@@ -552,15 +553,15 @@ class TestMatchConfirmation:
             stack.enter_context(
                 patch(
                     "app.supabase_data.get_community_by_slug",
-                    return_value={"slug": "fox-family", "name": "Fox Family Archive"},
+                    return_value={"slug": "synthetic-archive", "name": "Synthetic Archive"},
                 )
             )
-            resp = client.get("/c/fox-family/identify/unknown-1/match/unknown-2")
+            resp = client.get("/c/synthetic-archive/identify/unknown-1/match/unknown-2")
         html = resp.text
-        assert "/c/fox-family/people" in html
-        assert "/c/fox-family/timeline" in html
-        assert "/c/fox-family/collection/test-collection" in html
-        assert "/c/fox-family/" in html
+        assert "/c/synthetic-archive/people" in html
+        assert "/c/synthetic-archive/timeline" in html
+        assert "/c/synthetic-archive/collection/test-collection" in html
+        assert "/c/synthetic-archive/" in html
 
     def test_face_crops_are_clickable_links(self, client):
         """Face crops must be wrapped in <a> tags linking to person/identify pages."""

@@ -936,7 +936,7 @@ class TestContributeEndpoint:
             resp = client.post("/api/compare/contribute?upload_id=abc123", headers={"HX-Request": "true"})
             assert resp.status_code == 401
 
-    def test_contribute_creates_pending_upload(self):
+    def test_admin_contribute_creates_pending_upload(self):
         """Contribute creates entry in pending_uploads.json."""
         from starlette.testclient import TestClient
         from app.main import app
@@ -944,7 +944,7 @@ class TestContributeEndpoint:
 
         client = TestClient(app)
 
-        mock_user = User(id="test-id", email="test@example.com", is_admin=False)
+        mock_user = User(id="test-id", email="test@example.com", is_admin=True)
         mock_meta = {
             "upload_id": "test123",
             "original_filename": "photo.jpg",
@@ -974,14 +974,14 @@ class TestContributeEndpoint:
             assert entry["source"] == "compare_upload"
             assert entry["submitted_by"] == "test@example.com"
 
-    def test_contribute_missing_upload_id(self):
+    def test_admin_contribute_missing_upload_id(self):
         """POST /api/compare/contribute without upload_id returns error."""
         from starlette.testclient import TestClient
         from app.main import app
         from app.auth import User
 
         client = TestClient(app)
-        mock_user = User(id="test-id", email="test@example.com", is_admin=False)
+        mock_user = User(id="test-id", email="test@example.com", is_admin=True)
         with (
             patch("app.main.is_auth_enabled", return_value=True),
             patch("app.main.get_current_user", return_value=mock_user),
@@ -989,6 +989,13 @@ class TestContributeEndpoint:
             resp = client.post("/api/compare/contribute?upload_id=")
             assert resp.status_code == 200
             assert "Missing upload ID" in resp.text
+
+
+    def test_viewer_cannot_submit_compare_upload(self, client, auth_enabled, regular_user):
+        with patch("app.main._save_pending_uploads") as save:
+            response = client.post("/api/compare/contribute?upload_id=fixture")
+        assert response.status_code == 403
+        save.assert_not_called()
 
 
 # ---- Upload Saved Pending (Production) ----

@@ -141,21 +141,15 @@ class TestAdminRoutesAdminUser:
 
 
 class TestUploadRoutePermissions:
-    """Upload route requires login (any user can upload).
-
-    Non-admin uploads go to the moderation queue (pending_uploads.json).
-    Admin uploads follow the existing direct processing flow.
-    """
+    """Upload intake requires an administrator when auth is enabled."""
 
     def test_upload_get_returns_401_when_anonymous(self, client, auth_enabled, no_user):
         """GET /upload returns 401 when not authenticated."""
         response = client.get("/upload", follow_redirects=False)
         assert response.status_code == 401
 
-    def test_upload_get_accessible_for_non_admin(self, client, auth_enabled, regular_user):
-        """GET /upload is accessible for non-admin users (moderation queue handles safety)."""
-        response = client.get("/upload", follow_redirects=False)
-        assert response.status_code == 200
+    def test_upload_get_forbidden_for_non_admin(self, client, auth_enabled, regular_user):
+        assert client.get("/upload", follow_redirects=False).status_code == 403
 
     def test_upload_get_accessible_when_auth_disabled(self, client, auth_disabled):
         """GET /upload is accessible when auth is disabled."""
@@ -168,15 +162,8 @@ class TestUploadRoutePermissions:
         assert response.status_code == 200
 
     def test_upload_post_rejects_anonymous_users(self, client, auth_enabled, no_user):
-        """POST /upload rejects anonymous users.
-
-        FastHTML validates required params (files) before calling the handler,
-        so a bare POST returns 400. With proper multipart data, the handler
-        returns 401 via _check_login. Either way, the upload is blocked.
-        """
-        response = client.post("/upload", follow_redirects=False)
-        assert response.status_code in (400, 401), \
-            f"Expected 400 or 401, got {response.status_code}"
+        """The auth guard runs before multipart parsing."""
+        assert client.post("/upload", follow_redirects=False).status_code == 401
 
 
 class TestAdminPendingRoutePermissions:

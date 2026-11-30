@@ -197,17 +197,11 @@ def test_timeline_share_button(app_server, page):
 # ---- TEST 11: Timeline link in navigation ----
 
 def test_timeline_in_navigation(app_server, page):
-    """Archive surfaces should expose a Timeline link into the public timeline page."""
+    """The desktop Explore menu should link to the public timeline."""
     _goto(page, f"{app_server}/photos")
 
-    # Root "/" is now the neutral platform shell; verify Timeline from a stable public archive surface.
-    timeline_link = page.locator("a:has-text('Timeline')")
-    assert timeline_link.count() > 0, "Expected Timeline link in navigation"
-
-    # Click it and verify we land on timeline
-    timeline_link.first.click()
-    page.wait_for_timeout(SETTLE_MS)
-
-    # Should now be on timeline page
-    timeline = page.locator("[data-testid='timeline-container']")
-    assert timeline.count() > 0, "Clicking Timeline link should navigate to timeline page"
+    explore = page.get_by_role("navigation").locator("details").filter(has_text="Explore")
+    explore.locator("summary").click()
+    explore.get_by_role("link", name="Timeline", exact=True).click()
+    page.wait_for_url("**/timeline")
+    assert page.get_by_test_id("timeline-container").is_visible()

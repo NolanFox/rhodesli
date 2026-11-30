@@ -610,14 +610,14 @@ def get(
                             Div(
                                 H3("No photos yet", cls="text-xl font-serif text-amber-200 mb-2"),
                                 P(
-                                    "Upload your first photos to start building this archive.",
+                                    "Photographs will appear after archive review.",
                                     cls="text-slate-400 mb-4",
                                 ),
                                 A(
                                     "Upload Photos",
                                     href=f"{_main_mod.community_url_prefix(community_slug)}/upload",
                                     cls="inline-block px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition-colors",
-                                ),
+                                ) if _is_admin else None,
                                 cls="text-center py-16",
                             ),
                             cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8 mt-8",

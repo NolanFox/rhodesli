@@ -1,7 +1,7 @@
 """Tests for upload rejection: metadata preservation and orphaned identity cleanup.
 
 Covers:
-- A. Supabase sync_pending_upload includes rejection metadata fields
+- A. Supabase intake receipt preserves rejection metadata
 - B. Orphaned identities (only faces from rejected upload) are marked REJECTED
 - B. Identities with faces from OTHER photos are NOT touched
 - B. CONFIRMED identities are never touched (Gatekeeper invariant)
@@ -74,12 +74,12 @@ def _make_photo_registry_mock(photo_map: dict):
 
 
 # ---------------------------------------------------------------------------
-# A. sync_pending_upload — rejection metadata fields
+# A. sync_pending_upload — intake rejection receipt
 # ---------------------------------------------------------------------------
 
 
 class TestSyncPendingUploadRejectionFields:
-    """sync_pending_upload must include reviewed_at, reviewed_by, rejection_reason."""
+    """Review metadata survives in the intake receipt on the live catalog schema."""
 
     def test_sync_includes_reviewed_at(self):
         upload = {
@@ -100,8 +100,9 @@ class TestSyncPendingUploadRejectionFields:
             sync_pending_upload("job1", upload)
 
         upsert_call = mock_table.upsert.call_args[0][0]
-        assert upsert_call["reviewed_at"] == "2026-03-13T12:00:00+00:00"
-        assert upsert_call["reviewed_by"] == "admin@rhodesli.test"
+        record = upsert_call["processing_result"]["intake"]
+        assert record["reviewed_at"] == "2026-03-13T12:00:00+00:00"
+        assert record["reviewed_by"] == "admin@rhodesli.test"
 
     def test_sync_includes_rejection_reason(self):
         upload = {
@@ -123,10 +124,10 @@ class TestSyncPendingUploadRejectionFields:
             sync_pending_upload("job2", upload)
 
         upsert_call = mock_table.upsert.call_args[0][0]
-        assert upsert_call["rejection_reason"] == "Duplicate"
+        assert upsert_call["processing_result"]["intake"]["rejection_reason"] == "Duplicate"
 
     def test_sync_omits_none_rejection_fields_for_pending(self):
-        """Pending uploads must NOT include None rejection columns — avoids schema errors."""
+        """Review keys remain absent when the pending upload has not been reviewed."""
         upload = {
             "status": "pending",
             "uploader_email": "user@example.com",
@@ -143,9 +144,10 @@ class TestSyncPendingUploadRejectionFields:
             sync_pending_upload("job3", upload)
 
         upsert_call = mock_table.upsert.call_args[0][0]
-        assert "reviewed_at" not in upsert_call
-        assert "reviewed_by" not in upsert_call
-        assert "rejection_reason" not in upsert_call
+        record = upsert_call["processing_result"]["intake"]
+        assert "reviewed_at" not in record
+        assert "reviewed_by" not in record
+        assert "rejection_reason" not in record
 
 
 # ---------------------------------------------------------------------------

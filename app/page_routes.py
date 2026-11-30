@@ -593,21 +593,12 @@ def _community_landing_page(community: dict, slug: str):
     # Get community-specific stats using photo-derived identity set (AD-216)
     photo_count = 0
     identity_count = 0
-    help_count = 0
     community_photo_ids = _main_mod._get_community_photo_ids(community)
     community_identity_ids = _main_mod._get_community_identity_ids(community)
     if community_photo_ids is not None:
         photo_count = len(community_photo_ids)
     if community_identity_ids is not None:
         identity_count = len(community_identity_ids)
-        registry = _main_mod.load_registry()
-        help_count = sum(
-            1
-            for ident in registry.list_identities()
-            if ident.get("identity_id") in community_identity_ids
-            and not ident.get("merged_into")
-            and ident.get("state") in ("INBOX", "PROPOSED", "SKIPPED")
-        )
 
     has_content = photo_count > 0
 
@@ -657,8 +648,7 @@ def _community_landing_page(community: dict, slug: str):
         if description
         else Div(
             P(
-                "A community photo archive for preserving and identifying heritage photographs. "
-                "Upload photos, identify faces, and connect with your community's history.",
+                "A community archive of historical photographs.",
                 cls="text-slate-400 max-w-2xl mx-auto text-center mb-8",
                 data_testid="community-description",
             ),
@@ -682,35 +672,7 @@ def _community_landing_page(community: dict, slug: str):
                     "Photos will appear here as they are uploaded and processed.",
                     cls="text-slate-400 max-w-md mx-auto mb-6",
                 ),
-                # Upload CTA for admins (visible to all, auth checked on click)
-                A(
-                    "Upload Photos",
-                    href=f"{nav_prefix}/upload",
-                    cls="inline-block px-6 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg "
-                    "font-medium transition-all active:scale-95 mr-3",
-                    data_testid="upload-cta",
-                ),
                 cls="text-center py-12",
-            ),
-            # Tools section — always available regardless of archive content
-            Div(
-                P("While this archive grows, try our ML-powered tools:", cls="text-slate-400 mb-4"),
-                Div(
-                    A(
-                        "Date & Location Estimator",
-                        href="/tools/estimate",
-                        cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
-                        "rounded-lg text-sm transition-colors",
-                    ),
-                    A(
-                        "Face Compare",
-                        href="/tools/compare",
-                        cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
-                        "rounded-lg text-sm transition-colors",
-                    ),
-                    cls="flex gap-3 justify-center",
-                ),
-                cls="text-center pt-6 border-t border-slate-700/50",
             ),
             cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8",
         )
@@ -720,48 +682,26 @@ def _community_landing_page(community: dict, slug: str):
 
     content_section = (
         Div(
-            Div(
-                P("How you can help", cls="text-sm sm:text-xs uppercase tracking-[0.28em] text-amber-300/70 mb-3"),
-                H3(
-                    "Start with the archive, not a dead end",
-                    cls="text-2xl md:text-3xl font-display text-white mb-3",
-                ),
-                P(
-                    (
-                        f"{help_count} people still need names in this archive. "
-                        "Browse the photos, identify faces, or contribute more family history."
-                    )
-                    if help_count
-                    else "Browse the photos, explore the people already identified, or contribute more family history.",
-                    cls="text-slate-300 max-w-2xl mx-auto mb-6",
-                ),
-                Div(
-                    A(
-                        "Do you recognize anyone?",
-                        href=f"{nav_prefix}/help",
-                        cls="inline-flex items-center justify-center px-6 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-semibold transition-all shadow-[0_0_15px_rgba(245,158,11,0.4)] hover:scale-105 active:scale-95",
-                    ),
-                    A(
-                        "Browse Photos",
-                        href=f"{nav_prefix}/photos",
-                        cls="inline-flex items-center justify-center px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition-all active:scale-95",
-                    ),
-                    A(
-                        "People",
-                        href=f"{nav_prefix}/people",
-                        cls="inline-flex items-center justify-center px-6 py-3 bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg font-medium transition-colors border border-slate-700",
-                    ),
-                    A(
-                        "Share or Upload Photos",
-                        href=f"{nav_prefix}/upload",
-                        cls="inline-flex items-center justify-center px-6 py-3 bg-transparent hover:bg-slate-800/60 text-slate-200 rounded-lg font-medium transition-colors border border-slate-700",
-                    ),
-                    cls="flex flex-wrap justify-center gap-3",
-                ),
-                cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8 mt-8",
-                data_testid="community-contribution-widget",
+            A(
+                "Browse Photos",
+                href=f"{nav_prefix}/photos",
+                cls="inline-flex items-center justify-center px-6 py-3 bg-amber-500 hover:bg-amber-400 "
+                "text-slate-950 rounded-lg font-semibold transition-colors",
             ),
-            cls="text-center mt-6",
+            A(
+                "Collections",
+                href=f"{nav_prefix}/collections",
+                cls="inline-flex items-center justify-center px-6 py-3 bg-slate-800 hover:bg-slate-700 "
+                "text-slate-100 rounded-lg border border-slate-700",
+            ),
+            A(
+                "People",
+                href=f"{nav_prefix}/people",
+                cls="inline-flex items-center justify-center px-6 py-3 bg-slate-800 hover:bg-slate-700 "
+                "text-slate-100 rounded-lg border border-slate-700",
+            ),
+            cls="flex flex-wrap justify-center gap-3 mt-6",
+            data_testid="community-browse-actions",
         )
         if has_content
         else None
@@ -775,12 +715,15 @@ def _community_landing_page(community: dict, slug: str):
             image_url=og_image_url,
             canonical_url=f"/c/{slug}/",
         ),
+        _main_mod._public_page_nav(
+            _main_mod._public_nav_links(community_slug=slug), community_slug=slug
+        ),
         Div(
             # Hero section
             Div(
                 H1(title, cls="text-4xl md:text-5xl font-serif font-bold text-amber-100 mb-4"),
                 P(
-                    f"We need your help identifying faces in the {community_name}.",
+                    subtitle,
                     cls="text-xl md:text-2xl text-amber-100/90 font-medium max-w-3xl mx-auto mb-10",
                 ),
                 description_section,
@@ -801,10 +744,12 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
     from app.supabase_data import get_community_by_slug, load_communities
 
     communities = load_communities() or []
-    by_slug = {c.get("slug"): c for c in communities if c.get("slug")}
+    by_slug = {
+        c["slug"]: c for c in communities if c.get("slug") and _main_mod.community_is_public(c)
+    }
     if "rhodes" not in by_slug:
         rhodes = get_community_by_slug("rhodes")
-        if rhodes:
+        if rhodes and _main_mod.community_is_public(rhodes):
             by_slug["rhodes"] = rhodes
 
     ordered = sorted(
@@ -822,7 +767,6 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
             continue
         archive_href = f"/c/{slug}/"
         browse_href = f"/c/{slug}/photos"
-        help_href = f"/c/{slug}/help"
         photo_ids = _main_mod._get_community_photo_ids(community)
         identity_ids = _main_mod._get_community_identity_ids(community)
         photo_count = len(photo_ids) if photo_ids is not None else 0
@@ -871,11 +815,6 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
                         cls="inline-flex items-center justify-center px-5 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-semibold transition-colors",
                     ),
                     A(
-                        "Do you recognize anyone?",
-                        href=help_href,
-                        cls="inline-flex items-center justify-center px-5 py-3 bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg border border-slate-700 font-medium transition-colors",
-                    ),
-                    A(
                         "Browse Photos",
                         href=browse_href,
                         cls="inline-flex items-center justify-center px-5 py-3 bg-transparent hover:bg-slate-800/60 text-slate-200 rounded-lg border border-slate-700 font-medium transition-colors",
@@ -906,12 +845,10 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
         )
 
     description = (
-        "Rhodesli is the platform shell for archive-specific heritage photographs and family photo collections. "
-        "Choose an archive explicitly, then browse, identify faces, and contribute history without losing context."
+        "Browse historical photographs, collections and people in the Rhodesli archive."
     )
 
     nav_items = [
-        A("Compare", href="/tools/compare", cls="text-slate-200 hover:text-white transition-colors"),
         A("Estimate", href="/tools/estimate", cls="text-slate-200 hover:text-white transition-colors"),
         A("About", href="/about", cls="text-slate-200 hover:text-white transition-colors"),
     ]
@@ -1117,32 +1054,11 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
             )
         )
 
-    # Navigation bar
-    _nav_cls = "text-amber-100/70 hover:text-amber-50 transition-colors font-serif tracking-wide text-sm md:text-base ui99-landing-nav"
-    nav_items = [
-        A("Photos", href=f"{nav_prefix}/photos", cls=_nav_cls),
-        A("Collections", href=f"{nav_prefix}/collections", cls=_nav_cls),
-        A("People", href=f"{nav_prefix}/people", cls=_nav_cls),
-        A("Map", href=f"{nav_prefix}/map", cls=_nav_cls),
-        A("Timeline", href=f"{nav_prefix}/timeline", cls=_nav_cls),
-        Span("|", cls="text-amber-900/40 hidden md:inline"),
-        A("Tree", href=f"{nav_prefix}/tree", cls=_nav_cls),
-        A("Compare", href="/tools/compare", cls=_nav_cls),
-        A("About", href="/about", cls=_nav_cls),
-        A(
-            "Recognize Anyone?",
-            href=f"{nav_prefix}/help",
-            cls="text-amber-400 hover:text-amber-300 font-serif font-medium text-sm md:text-base transition-colors border border-amber-800/50 hover:bg-amber-900/20 px-3 py-1 rounded-sm ml-2",
-        ),
-    ]
-    if auth_enabled:
-        nav_items.append(
-            A(
-                "Sign In",
-                href="/login",
-                cls="text-amber-500 hover:text-amber-400 font-serif transition-colors text-sm md:text-base ml-2",
-            )
-        )
+    navigation = _main_mod._public_page_nav(
+        _main_mod._public_nav_links(community_slug="rhodes"),
+        community_slug="rhodes",
+        extra_links=[A("About", href="/about", cls="text-amber-200/80 text-sm")],
+    )
 
     # Named people for the ticker / display
     named_people = stats.get("named_people", [])
@@ -1592,25 +1508,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
         landing_style,
         landing_script,
         Div(
-            # Navigation
-            Nav(
-                Div(
-                    Div(
-                        Span(
-                            "Rhodesli",
-                            cls="text-xl md:text-2xl font-bold text-amber-50 tracking-wide font-display ui99-title",
-                        ),
-                        Span(
-                            "Heritage Archive",
-                            cls="text-sm sm:text-xs text-amber-500/80 ml-2 hidden md:inline tracking-[0.2em] uppercase font-mono",
-                        ),
-                        cls="flex items-baseline",
-                    ),
-                    Div(*nav_items, cls="hidden sm:flex items-center gap-4 md:gap-6"),
-                    cls="max-w-6xl mx-auto px-4 md:px-6 py-5 flex items-center justify-between flex-wrap gap-3",
-                ),
-                cls="border-b border-amber-900/20 bg-[#16120e]/95 backdrop-blur-md sticky top-0 z-50",
-            ),
+            navigation,
             # Hero section
             Section(
                 Div(
@@ -1626,14 +1524,14 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                             P(
                                 "For over 450 years, a Sephardic community thrived on the island of Rhodes \u2014 speaking Ladino, "
                                 "preserving ancient traditions, and filling the Juderia with life. In July 1944, nearly all were "
-                                "deported to Auschwitz. Only 151 survived. This archive uses face recognition to reconnect their "
-                                "descendants with the faces and stories that remain.",
+                                "deported to Auschwitz. Only 151 survived. These photographs preserve a record of the community "
+                                "and the lives of its members.",
                                 cls="text-xl sm:text-lg md:text-xl text-amber-100/70 mt-8 max-w-3xl mx-auto leading-relaxed font-serif ui99-landing-body",
                             ),
                             # CTA buttons
                             Div(
-                                A("Start Exploring", href="/photos", cls="btn-ui99-primary"),
-                                A("Do you recognize anyone?", href="/help", cls="btn-ui99-secondary"),
+                                A("Browse Photos", href=f"{nav_prefix}/photos", cls="btn-ui99-primary"),
+                                A("Browse Collections", href=f"{nav_prefix}/collections", cls="btn-ui99-secondary"),
                                 cls="mt-10 flex flex-col sm:flex-row flex-wrap gap-4 sm:gap-5 justify-center items-center",
                             ),
                             cls="text-center animate-fade-in-up",
@@ -1680,43 +1578,6 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
             )
             if named_people
             else None,
-            # Progress dashboard (FE-053) — prominent identification progress
-            Section(
-                Div(
-                    # Progress headline
-                    Div(
-                        H2(
-                            Span(str(stats["named_count"]), cls="text-amber-200"),
-                            " of ",
-                            Span(str(stats["total_faces"]), cls="text-amber-100/80"),
-                            " faces identified",
-                            cls="text-xl md:text-2xl font-bold text-amber-50 text-center",
-                        ),
-                        P(
-                            "Help us name the rest \u2014 every identification preserves irreplaceable history.",
-                            cls="text-amber-100/40 text-center text-sm mt-2",
-                        ),
-                        cls="mb-6",
-                    ),
-                    # Progress bar
-                    Div(
-                        Div(
-                            cls="h-full bg-gradient-to-r from-amber-600 to-amber-400 rounded-full transition-all duration-1000",
-                            style=f"width: {min(100, int(stats['named_count'] / max(1, stats['total_faces']) * 100))}%",
-                        ),
-                        cls="w-full max-w-lg mx-auto h-3 bg-amber-900/30 rounded-full overflow-hidden border border-amber-900/40",
-                    ),
-                    Div(
-                        Span(
-                            f"{min(100, int(stats['named_count'] / max(1, stats['total_faces']) * 100))}% complete",
-                            cls="text-amber-400/60 text-sm sm:text-xs",
-                        ),
-                        cls="text-center mt-2",
-                    ),
-                    cls="max-w-4xl mx-auto animate-fade-in-up",
-                ),
-                cls="py-8 md:py-10 px-4 md:px-6",
-            ),
             # Stats section
             Section(
                 Div(
@@ -1752,39 +1613,39 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
             Section(
                 Div(
                     Div(cls="ornament mb-6"),
-                    H2("Get Involved", cls="text-2xl md:text-3xl font-bold text-amber-50 text-center mb-8"),
+                    H2("Browse the Archive", cls="text-2xl md:text-3xl font-bold text-amber-50 text-center mb-8"),
                     Div(
                         A(
                             Div(
-                                Div("Do you recognize anyone?", cls="text-xl sm:text-lg font-semibold font-serif"),
+                                Div("Collections", cls="text-xl sm:text-lg font-semibold font-serif"),
                                 P(
-                                    "Your knowledge preserves irreplaceable history.",
+                                    "Browse photographs grouped by collection.",
                                     cls="text-sm text-amber-200/60 mt-2 leading-relaxed",
                                 ),
                                 cls="text-center",
                             ),
-                            href=f"{nav_prefix}/help",
+                            href=f"{nav_prefix}/collections",
                             cls="block px-8 py-6 bg-gradient-to-br from-amber-700/40 to-amber-900/30 hover:from-amber-700/60 hover:to-amber-800/40 text-amber-50 rounded-xl text-center transition-all duration-300 border border-amber-700/30 hover:border-amber-500/50 hover:shadow-lg hover:shadow-amber-900/20 hover:-translate-y-0.5",
-                            data_testid="cta-help-identify",
+                            data_testid="cta-collections",
                         ),
                         A(
                             Div(
-                                Div("Compare a Face", cls="text-xl sm:text-lg font-semibold font-serif"),
+                                Div("Timeline", cls="text-xl sm:text-lg font-semibold font-serif"),
                                 P(
-                                    "Upload a photo and let AI find matches across the archive.",
+                                    "Browse photographs in chronological order.",
                                     cls="text-sm text-amber-200/60 mt-2 leading-relaxed",
                                 ),
                                 cls="text-center",
                             ),
-                            href="/tools/compare",
+                            href=f"{nav_prefix}/timeline",
                             cls="block px-8 py-6 bg-gradient-to-br from-amber-700/40 to-amber-900/30 hover:from-amber-700/60 hover:to-amber-800/40 text-amber-50 rounded-xl text-center transition-all duration-300 border border-amber-700/30 hover:border-amber-500/50 hover:shadow-lg hover:shadow-amber-900/20 hover:-translate-y-0.5",
-                            data_testid="cta-compare-face",
+                            data_testid="cta-timeline",
                         ),
                         A(
                             Div(
-                                Div("Explore the Archive", cls="text-xl sm:text-lg font-semibold font-serif"),
+                                Div("People", cls="text-xl sm:text-lg font-semibold font-serif"),
                                 P(
-                                    "Browse photos, people, and collections from over nine decades.",
+                                    "Explore profiles and photographs of identified people.",
                                     cls="text-sm text-amber-200/60 mt-2 leading-relaxed",
                                 ),
                                 cls="text-center",
@@ -1878,11 +1739,11 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 NotStr(
                                     '<svg xmlns="http://www.w3.org/2000/svg" class="w-8 h-8 text-amber-400 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/></svg>'
                                 ),
-                                H3("Compare", cls="text-base font-semibold text-amber-100 mb-1"),
-                                P("Upload a photo, find matches", cls="text-amber-100/40 text-sm sm:text-xs"),
+                                H3("Map", cls="text-base font-semibold text-amber-100 mb-1"),
+                                P("Explore places in the archive", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/tools/compare",
+                            href=f"{nav_prefix}/map",
                             cls="block",
                         ),
                         cls="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4",
@@ -1898,12 +1759,11 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                 Div(
                     Div(
                         H2(
-                            "Can you identify these faces?",
+                            "Unidentified people in the archive",
                             cls="text-2xl md:text-3xl font-bold text-amber-50 text-center mb-3",
                         ),
                         P(
-                            "Our AI has detected these faces across the archive, but we do not know who they are. "
-                            "If you recognize anyone, your knowledge is priceless.",
+                            "Browse photographs with people whose identities remain unresolved.",
                             cls="text-amber-100/50 text-center max-w-xl mx-auto text-sm md:text-base",
                         ),
                         cls="mb-8",
@@ -1916,7 +1776,6 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                     if mystery_faces
                     else None,
                     Div(
-                        A("Do you recognize anyone?", href="/help", cls="btn-ui99-primary mt-8 inline-block"),
                         A(
                             f"See all {stats['needs_help']} →",
                             href="/help",
@@ -1961,8 +1820,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                             Div(Span("03", cls="text-3xl font-bold text-amber-500/30"), cls="mb-3"),
                             H3("Name & Preserve", cls="text-xl sm:text-lg font-semibold text-amber-100 mb-2"),
                             P(
-                                "Community members who recognize a face can name them, adding irreplaceable human knowledge. "
-                                "Every identification is preserved for future generations.",
+                                "Archive reviewers record identifications with the source and context that support them.",
                                 cls="text-amber-100/50 text-sm leading-relaxed",
                             ),
                             cls="p-6 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-700/30 transition-colors",
@@ -2031,8 +1889,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                         cls="text-amber-100/50 text-center mb-8 max-w-lg mx-auto",
                     ),
                     Div(
-                        A("Start Exploring", href=f"{nav_prefix}/?section=photos", cls="btn-ui99-primary"),
-                        A("Browse People", href=f"{nav_prefix}/?section=confirmed", cls="btn-ui99-secondary"),
+                        A("Browse Photos", href=f"{nav_prefix}/photos", cls="btn-ui99-primary"),
+                        A("Browse People", href=f"{nav_prefix}/people", cls="btn-ui99-secondary"),
                         cls="flex flex-col sm:flex-row flex-wrap gap-4 justify-center items-center",
                     ),
                     cls="max-w-3xl mx-auto text-center",
@@ -2326,7 +2184,7 @@ def get(request=None):
                     Div(
                         H3("How can I contribute photos?", cls="text-slate-200 font-medium faq-q mb-1"),
                         P(
-                            "Sign up with an invite code, then use the Upload page to add photographs. "
+                            "The archive reviews sources and permissions before adding photographs. "
                             "All uploads are reviewed before being added to the archive.",
                             cls="text-slate-400 text-sm mb-4",
                         ),
@@ -2484,7 +2342,7 @@ def get(
                     )
                 return _community_landing_page(community, community_slug)
 
-        if user is not None:
+        if user and user.is_admin:
             # Smart redirect: skip empty inbox, go to Needs Help
             registry_check = _main_mod.load_registry()
             inbox_count = len(registry_check.list_identities(state=_main_mod.IdentityState.INBOX))
@@ -3186,14 +3044,15 @@ def get(
                 // Photo modal prev/next (Photos grid browsing)
                 if (action === 'photo-nav-prev' || action === 'photo-nav-next') {
                     e.preventDefault();
+                    var idx = parseInt(btn.getAttribute('data-nav-idx'), 10);
+                    var galleryPhotoId = btn.getAttribute('data-gallery-photo-id');
                     var navUrl = btn.getAttribute('data-nav-url');
-                    if (navUrl) {
+                    // Gallery ordering lives in the page. Rebuild both neighbors for every swap.
+                    if (galleryPhotoId && typeof photoNavTo === 'function' &&
+                        (window._photoNavIds || [])[idx] === galleryPhotoId) {
+                        photoNavTo(idx);
+                    } else if (navUrl) {
                         htmx.ajax('GET', navUrl, {target:'#photo-modal-content', swap:'innerHTML'});
-                    } else {
-                        var idx = parseInt(btn.getAttribute('data-nav-idx'), 10);
-                        if (typeof photoNavTo === 'function' && !isNaN(idx)) {
-                            photoNavTo(idx);
-                        }
                     }
                     return;
                 }
@@ -4288,6 +4147,7 @@ def photo_view_content(
     nav_keyboard_script = None
 
     if prev_id or next_id or (nav_total > 0):
+        use_gallery_order = not (context_identity_id or seq_mode or from_compare)
         # Build navigation buttons with data-action attributes for event delegation.
         # The global delegation handler (in the page layout) reads data-action,
         # data-nav-idx, and data-nav-url to dispatch navigation. This pattern
@@ -4306,8 +4166,10 @@ def photo_view_content(
                 "w-12 h-12 rounded-full flex items-center justify-center transition-colors z-10",
                 type="button",
                 title="Previous photo",
+                aria_label="Previous photo",
                 id="photo-nav-prev",
                 data_action="photo-nav-prev",
+                data_gallery_photo_id=prev_id if use_gallery_order else None,
                 data_nav_idx=str(nav_idx - 1),
                 data_nav_url=prev_url,
             )
@@ -4324,8 +4186,10 @@ def photo_view_content(
                 "w-12 h-12 rounded-full flex items-center justify-center transition-colors z-10",
                 type="button",
                 title="Next photo",
+                aria_label="Next photo",
                 id="photo-nav-next",
                 data_action="photo-nav-next",
+                data_gallery_photo_id=next_id if use_gallery_order else None,
                 data_nav_idx=str(nav_idx + 1),
                 data_nav_url=next_url,
             )
@@ -5473,7 +5337,7 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
                     else None,
                     photos_section,
                     matches_section,
-                    form_section,
+                    form_section if is_admin else None,
                     admin_enrichment,
                     Div(share_btn, cls="flex justify-center mt-10 mb-6"),
                     explore_section,

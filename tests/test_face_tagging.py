@@ -321,9 +321,9 @@ class TestTagMergeEndpoint:
 
 
 class TestSuggestButtonSubmission:
-    """Tests that non-admin suggest buttons actually submit and produce visible feedback."""
+    """Tests the permission boundary and authorized face annotation workflow."""
 
-    def test_suggest_new_name_saves_annotation(self, client, auth_enabled, regular_user, tmp_path):
+    def test_admin_can_submit_new_name_annotation(self, client, auth_enabled, admin_user, tmp_path):
         """Clicking 'Suggest <name>' saves an annotation and returns a toast."""
         import json
         from app.main import _invalidate_annotations_cache
@@ -356,9 +356,9 @@ class TestSuggestButtonSubmission:
         ann = list(saved["annotations"].values())[0]
         assert ann["value"] == "Sarina Benatar Saragossi"
         assert ann["status"] == "pending"
-        assert ann["submitted_by"] == "user@example.com"
+        assert ann["submitted_by"] == admin_user.email
 
-    def test_suggest_match_saves_annotation(self, client, auth_enabled, regular_user, tmp_path):
+    def test_admin_can_submit_match_annotation(self, client, auth_enabled, admin_user, tmp_path):
         """Clicking 'Suggest match' for an existing identity saves an annotation."""
         import json
         from app.main import _invalidate_annotations_cache
@@ -389,37 +389,23 @@ class TestSuggestButtonSubmission:
         assert ann["value"] == "Mary Maria Capelouto Hassid"
         assert ann["reason"] == "face_tag:face-1:matched_to:target-id-789"
 
-    def test_anonymous_suggest_saves_directly(self, client, auth_enabled, no_user, tmp_path):
-        """Anonymous user suggestion saves directly as pending_unverified (no modal)."""
-        import json
-        from app.main import _invalidate_annotations_cache
-
-        ann_path = tmp_path / "annotations.json"
-        ann_path.write_text(json.dumps({"schema_version": 1, "annotations": {}}))
-
-        with patch("app.main.data_path", tmp_path):
-            _invalidate_annotations_cache()
+    @pytest.mark.parametrize(("which_user", "status"), [("no_user", 401), ("regular_user", 403)])
+    def test_untrusted_face_annotation_does_not_write(
+        self, client, auth_enabled, request, tmp_path, which_user, status
+    ):
+        request.getfixturevalue(which_user)
+        with patch("app.main.data_path", tmp_path), patch("app.main._save_annotations") as save:
             resp = client.post(
                 "/api/annotations/submit",
                 data={
-                    "target_type": "identity",
-                    "target_id": "source-id-123",
-                    "annotation_type": "name_suggestion",
-                    "value": "Sarina Benatar Saragossi",
-                    "confidence": "likely",
+                    "target_type": "identity", "target_id": "source-id-123",
+                    "annotation_type": "name_suggestion", "value": "Example Name",
                     "reason": "face_tag:face-1:new_name",
                 },
             )
-        assert resp.status_code == 200
-        assert "thanks" in resp.text.lower()
-        # No modal — direct submission
-        assert "Continue as guest" not in resp.text
-        # Annotation saved as anonymous
-        saved = json.loads(ann_path.read_text())
-        assert len(saved["annotations"]) == 1
-        ann = list(saved["annotations"].values())[0]
-        assert ann["submitted_by"] == "anonymous"
-        assert ann["status"] == "pending_unverified"
+        assert resp.status_code == status
+        save.assert_not_called()
+        assert not (tmp_path / "annotations.json").exists()
 
     def test_toast_z_index_above_photo_modal(self, client):
         """Toast container must have higher z-index than the photo modal."""
@@ -450,7 +436,7 @@ class TestSuggestButtonSubmission:
             assert 'hx-target="#tag-results-test-face"' in html
             assert 'hx-post="/api/annotations/submit"' in html
 
-    def test_face_tag_submission_shows_inline_confirmation(self, client, tmp_path):
+    def test_face_tag_submission_shows_inline_confirmation(self, client, auth_enabled, admin_user, tmp_path):
         """Submitting from face tag dropdown returns 'You suggested' inline UI."""
         import json
         from app.main import _invalidate_annotations_cache

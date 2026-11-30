@@ -12,8 +12,8 @@ import pytest
 class TestStartupDiskCleanup:
     """Test _startup_disk_cleanup removes stale temp files."""
 
-    def test_removes_stale_staging_dirs(self, tmp_path):
-        """Staging directories older than 1 hour are removed at startup (if no pending upload)."""
+    def test_preserves_stale_unrecorded_staging(self, tmp_path):
+        """An unrecorded staging job may contain bytes saved before a failed queue write."""
         from app.main import _startup_disk_cleanup
 
         staging = tmp_path / "staging"
@@ -25,11 +25,11 @@ class TestStartupDiskCleanup:
         old_time = time.time() - 7200
         os.utime(old_job, (old_time, old_time))
 
-        # No pending uploads → safe to clean
+        # The intake can leave a staged copy when queue registration fails.
         with patch("app.main._load_pending_uploads", return_value={"uploads": {}}):
             _startup_disk_cleanup(tmp_path)
 
-        assert not old_job.exists()
+        assert (old_job / "photo.jpg").read_bytes() == b"fake"
 
     def test_preserves_stale_staging_dirs_with_pending_upload(self, tmp_path):
         """Staging directories for pending uploads are preserved even if old."""
@@ -174,25 +174,22 @@ class TestHealthDiskInfo:
         assert result["disk"]["free_mb"] > 0
 
 
-class TestUploadCleanupInFinally:
-    """Test that upload processing cleans up staging directory."""
+class TestRejectedUploadRetention:
+    """Startup retention does not depend on a job remaining pending."""
 
-    def test_staging_dir_cleaned_after_processing(self, tmp_path):
-        """After _background_ingest runs, staging job_dir is removed."""
-        # This tests the finally block behavior by creating a mock scenario
-        import shutil
+    def test_staged_original_survives_repeated_cleanup_after_rejection(self, tmp_path):
+        from app.main import _startup_disk_cleanup
 
-        job_dir = tmp_path / "staging" / "test-job"
-        job_dir.mkdir(parents=True)
-        (job_dir / "test.jpg").write_bytes(b"fake image")
+        job = tmp_path / "staging" / "rejected-job"
+        job.mkdir(parents=True)
+        original = job / "fixture.jpg"
+        original.write_bytes(b"original scan")
+        old_time = time.time() - 20 * 86400
+        os.utime(job, (old_time, old_time))
+        rejected = {"uploads": {"rejected-job": {"status": "rejected", "files": ["fixture.jpg"]}}}
 
-        # Simulate the finally block
-        try:
-            raise RuntimeError("simulated processing error")
-        except Exception:
-            pass
-        finally:
-            if job_dir.exists():
-                shutil.rmtree(job_dir, ignore_errors=True)
+        with patch("app.main._load_pending_uploads", return_value=rejected):
+            _startup_disk_cleanup(tmp_path)
+            _startup_disk_cleanup(tmp_path)
 
-        assert not job_dir.exists()
+        assert original.read_bytes() == b"original scan"

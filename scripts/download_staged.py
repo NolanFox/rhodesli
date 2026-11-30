@@ -3,17 +3,11 @@
 Download staged uploads from production for local ML processing.
 
 Usage:
-    # Download all staged photos to raw_photos/pending/
-    python scripts/download_staged.py
-
-    # Dry run — list what's staged without downloading
+    # List what's staged without downloading
     python scripts/download_staged.py --dry-run
 
-    # Download and clear staging after (only do this after processing)
-    python scripts/download_staged.py --clear-after
-
-    # Custom destination
-    python scripts/download_staged.py --dest raw_photos/new_uploads/
+    # Copy one exact batch, preserving staged originals
+    python scripts/download_staged.py --job-id JOB_ID --dest /path/to/restricted/workspace
 
 Requires RHODESLI_SYNC_TOKEN in environment or .env file.
 """
@@ -21,7 +15,9 @@ Requires RHODESLI_SYNC_TOKEN in environment or .env file.
 import argparse
 import json
 import os
+import re
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 # Load .env if it exists
@@ -39,7 +35,6 @@ if env_path.exists():
 SITE_URL = os.environ.get("RHODESLI_SITE_URL", "https://rhodesli.nolanandrewfox.com")
 SYNC_TOKEN = os.environ.get("RHODESLI_SYNC_TOKEN", "")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DEST = PROJECT_ROOT / "raw_photos" / "pending"
 
 
 def _get_ssl_context():
@@ -81,7 +76,7 @@ def fetch_json(endpoint: str) -> dict:
         sys.exit(1)
 
 
-def download_file(rel_path: str, dest_dir: Path) -> bool:
+def download_file(rel_path: str, dest_dir: Path, expected_bytes: int | None = None) -> bool:
     """Download a single file from staging. Returns True on success."""
     import urllib.request
     import urllib.error
@@ -104,7 +99,10 @@ def download_file(rel_path: str, dest_dir: Path) -> bool:
 
     try:
         with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as resp:
-            content = resp.read()
+            content = resp.read() if expected_bytes is None else resp.read(expected_bytes + 1)
+        if expected_bytes is not None and len(content) != expected_bytes:
+            print(f"  ERROR downloading {rel_path}: incomplete response")
+            return False
         dest_dir.mkdir(parents=True, exist_ok=True)
         with open(local_path, "wb") as f:
             f.write(content)
@@ -119,58 +117,24 @@ def download_file(rel_path: str, dest_dir: Path) -> bool:
         return False
 
 
-def clear_staged(file_paths: list[str] | None = None):
-    """Clear staged files on production after successful download."""
-    import urllib.request
-    import urllib.error
-
-    url = f"{SITE_URL}/api/sync/staged/clear"
-    if file_paths:
-        body = json.dumps({"files": file_paths}).encode()
-    else:
-        body = json.dumps({"all": True}).encode()
-
-    req = urllib.request.Request(url, data=body, method="POST")
-    req.add_header("Authorization", f"Bearer {SYNC_TOKEN}")
-    req.add_header("Content-Type", "application/json")
-    ssl_ctx = _get_ssl_context()
-
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=ssl_ctx) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-        print(f"\n  Cleared {result.get('count', 0)} items from staging.")
-        if result.get("errors"):
-            for err in result["errors"]:
-                print(f"    Warning: {err['path']}: {err['error']}")
-        return True
-    except Exception as e:
-        print(f"\n  ERROR clearing staging: {e}")
-        return False
-
-
-def mark_jobs_processed():
-    """Mark all staged jobs as processed in pending_uploads.json on production."""
-    import urllib.request
-    import urllib.error
-
-    url = f"{SITE_URL}/api/sync/staged/mark-processed"
-    body = json.dumps({"all": True}).encode()
-
-    req = urllib.request.Request(url, data=body, method="POST")
-    req.add_header("Authorization", f"Bearer {SYNC_TOKEN}")
-    req.add_header("Content-Type", "application/json")
-    ssl_ctx = _get_ssl_context()
-
-    try:
-        with urllib.request.urlopen(req, timeout=15, context=ssl_ctx) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-        count = result.get("count", 0)
-        if count > 0:
-            print(f"  Marked {count} job(s) as processed in Pending Uploads.")
-        return True
-    except Exception as e:
-        print(f"  WARNING: Could not mark jobs as processed: {e}")
-        return False
+def download_job(job_id: str, destination: Path, files: list[dict]) -> Path:
+    """Download a complete named batch without flattening or changing remote state."""
+    if not re.fullmatch(r"[0-9a-f]{8}|[0-9a-f]{32}", job_id):
+        raise ValueError("Invalid job ID.")
+    batch = destination / job_id
+    if batch.exists():
+        raise FileExistsError(f"Batch already exists: {batch}")
+    selected = [entry for entry in files if Path(entry["path"]).parent == Path(job_id)]
+    if not any(entry["path"] == f"{job_id}/_metadata.json" for entry in selected):
+        raise ValueError("No staged manifest found for this job.")
+    destination.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".download-", dir=destination) as temp:
+        draft = Path(temp)
+        for entry in selected:
+            if not download_file(entry["path"], draft, entry["size_bytes"]):
+                raise ValueError("Batch download incomplete; no local batch was accepted.")
+        draft.rename(batch)
+    return batch
 
 
 def main():
@@ -181,11 +145,11 @@ def main():
     )
     parser.add_argument("--dry-run", action="store_true",
                         help="List staged files without downloading")
-    parser.add_argument("--clear-after", action="store_true",
-                        help="Clear staging on production after successful download")
-    parser.add_argument("--dest", type=Path, default=DEFAULT_DEST,
-                        help=f"Download destination (default: {DEFAULT_DEST.relative_to(PROJECT_ROOT)})")
+    parser.add_argument("--dest", type=Path, help="Restricted local parent directory for the batch.")
+    parser.add_argument("--job-id", help="Download one exact batch into DEST/JOB_ID.")
     args = parser.parse_args()
+    if not args.dry_run and not (args.job_id and args.dest):
+        parser.error("Use --dry-run to list jobs or specify both --job-id and --dest.")
 
     if not SYNC_TOKEN:
         print("ERROR: RHODESLI_SYNC_TOKEN not set.")
@@ -198,8 +162,17 @@ def main():
     listing = fetch_json("/api/sync/staged")
 
     files = listing.get("files", [])
-    total_files = listing.get("total_files", 0)
-    total_size = listing.get("total_size_bytes", 0)
+    if args.job_id and not args.dry_run:
+        try:
+            batch = download_job(args.job_id, args.dest, files)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"Batch copied to {batch}.")
+        return
+    if args.job_id:
+        files = [entry for entry in files if Path(entry["path"]).parent == Path(args.job_id)]
+    total_files = len(files)
+    total_size = sum(entry["size_bytes"] for entry in files)
 
     if total_files == 0:
         print("No staged files to download.")
@@ -218,41 +191,7 @@ def main():
     for f in photo_files:
         print(f"  {f['filename']} ({f['size_bytes'] / 1024:.0f} KB) — {f['uploaded_at'][:10]}")
 
-    if args.dry_run:
-        print("\nDRY RUN — no files downloaded.")
-        return
-
-    # Download all files (photos + metadata)
-    print(f"\nDownloading to {args.dest}/ ...")
-    downloaded = []
-    for f in files:
-        success = download_file(f["path"], args.dest)
-        if success:
-            downloaded.append(f["path"])
-
-    if not downloaded:
-        print("\nNo new files downloaded (all already exist locally).")
-        return
-
-    print(f"\nDownloaded {len(downloaded)} file(s) to {args.dest}/")
-
-    # Clear staging if requested
-    if args.clear_after and downloaded:
-        # Clear the job directories (parent dirs of downloaded files)
-        job_dirs = list(set(str(Path(p).parent) for p in downloaded if str(Path(p).parent) != "."))
-        if job_dirs:
-            print(f"\nClearing {len(job_dirs)} job dir(s) from staging...")
-            clear_staged(job_dirs)
-        else:
-            clear_staged()
-        # Mark staging jobs as processed so they disappear from Pending Uploads
-        mark_jobs_processed()
-
-    print(f"\nNext steps:")
-    print(f"  1. python -m core.ingest_inbox --directory {args.dest} --job-id staged-$(date +%Y%m%d)")
-    print(f"  2. python scripts/cluster_new_faces.py --dry-run")
-    print(f"  3. python scripts/upload_to_r2.py --dry-run")
-
+    print("\nInventory only. No files copied.")
 
 if __name__ == "__main__":
     main()

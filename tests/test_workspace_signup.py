@@ -1,4 +1,4 @@
-"""Tests for WORKSPACE-001: Personal archive creation on signup."""
+"""Tests for WORKSPACE-001: Account signup does not provision a collection."""
 
 import pytest
 from unittest.mock import patch, AsyncMock
@@ -52,26 +52,26 @@ def mock_signup_failure():
 
 
 class TestWorkspaceSignup:
-    """Test personal archive creation during signup flow."""
+    """Test account signup and the separate collection boundary."""
 
-    def test_successful_signup_calls_create_personal_archive(
+    def test_successful_signup_does_not_create_archive(
         self, client, mock_auth_enabled, mock_valid_invite, mock_signup_success
     ):
-        """After successful signup, create_personal_archive is called with user_id and email."""
-        with patch("app.auth_routes.create_personal_archive") as mock_create:
+        """Successful account registration creates no archive data."""
+        with patch("app.supabase_data.create_personal_archive") as mock_create:
             resp = client.post(
                 "/signup",
                 data={"email": "test@example.com", "password": "securepass123", "invite_code": "VALID"},
                 follow_redirects=False,
             )
             assert resp.status_code == 303
-            mock_create.assert_called_once_with("user-uuid-1234", "test@example.com")
+            mock_create.assert_not_called()
 
-    def test_signup_succeeds_even_if_archive_creation_fails(
+    def test_signup_has_no_dependency_on_archive_provisioning(
         self, client, mock_auth_enabled, mock_valid_invite, mock_signup_success
     ):
         """Signup should still redirect to / even if create_personal_archive raises."""
-        with patch("app.auth_routes.create_personal_archive", side_effect=Exception("DB error")):
+        with patch("app.supabase_data.create_personal_archive", side_effect=Exception("DB error")):
             resp = client.post(
                 "/signup",
                 data={"email": "test@example.com", "password": "securepass123", "invite_code": "VALID"},
@@ -83,7 +83,7 @@ class TestWorkspaceSignup:
 
     def test_archive_not_created_on_invalid_invite(self, client, mock_auth_enabled, mock_invalid_invite):
         """create_personal_archive should NOT be called when invite code is invalid."""
-        with patch("app.auth_routes.create_personal_archive") as mock_create:
+        with patch("app.supabase_data.create_personal_archive") as mock_create:
             resp = client.post(
                 "/signup",
                 data={"email": "test@example.com", "password": "securepass123", "invite_code": "WRONG"},
@@ -97,7 +97,7 @@ class TestWorkspaceSignup:
         self, client, mock_auth_enabled, mock_valid_invite, mock_signup_failure
     ):
         """create_personal_archive should NOT be called when Supabase signup fails."""
-        with patch("app.auth_routes.create_personal_archive") as mock_create:
+        with patch("app.supabase_data.create_personal_archive") as mock_create:
             resp = client.post(
                 "/signup",
                 data={"email": "test@example.com", "password": "securepass123", "invite_code": "VALID"},
@@ -110,7 +110,7 @@ class TestWorkspaceSignup:
         self, client, mock_auth_enabled, mock_valid_invite, mock_signup_success
     ):
         """After successful signup, redirect should go to /."""
-        with patch("app.auth_routes.create_personal_archive"):
+        with patch("app.supabase_data.create_personal_archive"):
             resp = client.post(
                 "/signup",
                 data={"email": "test@example.com", "password": "securepass123", "invite_code": "VALID"},

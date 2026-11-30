@@ -665,20 +665,24 @@ app, rt = fast_app(
                     }
                 }
 
-                // Create mobile overlay (slides from right)
-                var overlay = document.createElement('div');
-                overlay.id = 'mobile-nav-overlay';
-                overlay.className = 'hidden fixed inset-0 z-[60]';
-                overlay.style.display = 'none';
-                overlay.innerHTML =
-                    '<div onclick="closeMobileNav()" class="absolute inset-0 bg-black/50 transition-opacity"></div>' +
-                    '<div class="mobile-nav-panel absolute top-0 right-0 w-72 h-full bg-slate-800 shadow-xl overflow-y-auto transition-transform duration-200" style="transform:translateX(100%)">' +
-                    '<div class="flex items-center justify-between px-4 py-4 border-b border-slate-700">' +
-                    '<span class="text-xl sm:text-lg font-bold text-white">Rhodesli</span>' +
-                    '<button onclick="closeMobileNav()" class="text-slate-400 hover:text-white p-3 -mr-2 -mt-2" type="button" aria-label="Close menu">' +
-                    '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>' +
-                    '</button></div><div class="py-2 px-2" id="mobile-nav-links"></div></div>';
-                document.body.appendChild(overlay);
+                var overlay = document.getElementById('mobile-nav-overlay');
+                if (!overlay) {
+                    // Create mobile overlay (slides from right)
+                    overlay = document.createElement('div');
+                    overlay.id = 'mobile-nav-overlay';
+                    overlay.className = 'hidden fixed inset-0 z-[60]';
+                    overlay.style.display = 'none';
+                    overlay.innerHTML =
+                        '<div onclick="closeMobileNav()" class="absolute inset-0 bg-black/50 transition-opacity"></div>' +
+                        '<div class="mobile-nav-panel absolute top-0 right-0 w-72 h-full bg-slate-800 shadow-xl overflow-y-auto transition-transform duration-200" style="transform:translateX(100%)">' +
+                        '<div class="flex items-center justify-between px-4 py-4 border-b border-slate-700">' +
+                        '<span class="text-xl sm:text-lg font-bold text-white">Rhodesli</span>' +
+                        '<button onclick="closeMobileNav()" class="text-slate-400 hover:text-white p-3 -mr-2 -mt-2" type="button" aria-label="Close menu">' +
+                        '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>' +
+                        '</button></div><div class="py-2 px-2" id="mobile-nav-links"></div></div>';
+                    document.body.appendChild(overlay);
+
+                }
 
                 // Expose close/open globally for inline handlers
                 window.closeMobileNav = closeMobileNav;
@@ -686,7 +690,7 @@ app, rt = fast_app(
 
                 // Populate links
                 var linkContainer = document.getElementById('mobile-nav-links');
-                for (var k = 0; k < links.length; k++) {
+                for (var k = 0; linkContainer && k < links.length; k++) {
                     var text = links[k].textContent.trim();
                     if (!text || text === '|') continue;
                     var a = document.createElement('a');
@@ -794,9 +798,11 @@ class CommunityMiddleware(BaseHTTPMiddleware):
         from app.supabase_data import get_community_by_slug
 
         community = get_community_by_slug(request.state.community_slug)
+        if community and not community_is_public(community):
+            community = None
         request.state.community = community
 
-        # If slug was explicit but community not found, return 404
+        # A nonpublic community is indistinguishable from an unknown slug.
         if match and community is None:
             from starlette.responses import HTMLResponse
 
@@ -809,8 +815,19 @@ class CommunityMiddleware(BaseHTTPMiddleware):
         return response
 
 
+from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
+from app.archive_access import ControlledArchiveMiddleware, community_is_public
 
+# FastHTML installs SessionMiddleware first. Append this inside it, so rejected
+# uploads never reach FastHTML's multipart parser.
+app.user_middleware.append(
+    Middleware(
+        ControlledArchiveMiddleware,
+        check_admin=lambda sess: _check_admin(sess),
+        auth_enabled=lambda: is_auth_enabled(),
+    )
+)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CommunityMiddleware)
 
@@ -864,7 +881,7 @@ def _identity_home_community_slug(identity_id: str, current_community: dict | No
     for comm in communities:
         comm_slug = comm.get("slug", "")
         comm_id = comm.get("id")
-        if not comm_id or comm_slug == current_slug:
+        if not comm_id or comm_slug == current_slug or not community_is_public(comm):
             continue
 
         other_ids = _get_community_identity_ids(comm)
@@ -1251,7 +1268,6 @@ def _startup_disk_cleanup(base_path: Path):
     """Clean stale temp files and prune old backups at startup (AD-162).
 
     Removes:
-    - Staging directories older than 1 hour (incomplete uploads)
     - Stale .status.json and .log files in inbox/ older than 24 hours
     - Old .bak files (keep most recent 3 per type)
     - .tmp files left from atomic writes
@@ -1287,36 +1303,8 @@ def _startup_disk_cleanup(base_path: Path):
 
     cleaned = 0
 
-    # Clean stale staging directories (older than 1 hour)
-    # BUT preserve staging dirs for uploads still in "pending" or "staged" status
+    # A missing or rejected queue row is insufficient evidence to delete originals.
     staging_dir = base_path / "staging"
-    if staging_dir.exists():
-        # Build set of job_ids that still need their staging files
-        pending_job_ids = set()
-        try:
-            pending = _load_pending_uploads()
-            for jid, upload in pending.get("uploads", {}).items():
-                if upload.get("status") in ("pending", "staged"):
-                    pending_job_ids.add(jid)
-        except Exception:
-            pass
-
-        for item in list(staging_dir.iterdir()):
-            try:
-                # Skip directories that still have pending uploads
-                if item.is_dir() and item.name in pending_job_ids:
-                    continue
-                age = now - item.stat().st_mtime
-                if age > 3600:  # 1 hour
-                    if item.is_dir():
-                        import shutil
-
-                        shutil.rmtree(item, ignore_errors=True)
-                    else:
-                        item.unlink(missing_ok=True)
-                    cleaned += 1
-            except OSError:
-                pass
 
     # Auto-expire orphaned pending_uploads entries (Session 107b Phase 3)
     # Entries whose staging directory no longer exists AND are older than 24 hours
@@ -1436,8 +1424,9 @@ async def serve_photo(filename: str):
 
     All photos (original and uploaded) live in a single directory.
     """
-    photo_path = photos_path / filename
-    if photo_path.exists() and photo_path.is_file():
+    photo_root = photos_path.resolve()
+    photo_path = (photo_root / filename).resolve()
+    if photo_path.is_relative_to(photo_root) and photo_path.is_file():
         resp = FileResponse(photo_path)
         # Photos are immutable once uploaded — cache for 30 days
         resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
@@ -2103,14 +2092,23 @@ def log_user_action(action: str, **kwargs) -> None:
 # =============================================================================
 
 
-def _load_pending_uploads() -> dict:
-    """Load pending uploads registry."""
+def _load_pending_uploads(*, verify_remote: bool = False) -> dict:
+    """Load the volume queue and reconcile durable receipts when requested."""
     path = data_path / "pending_uploads.json"
-    if not path.exists():
-        return {"uploads": {}}
-    with open(path) as f:
-        return json.load(f)
+    has_mirror = path.is_file()
+    pending = {"uploads": {}}
+    if has_mirror:
+        with path.open() as f:
+            pending = json.load(f)
+    if (
+        DATA_SOURCE == "postgres"
+        and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR"))
+        and (verify_remote or not has_mirror)
+    ):
+        from app.supabase_data import load_pending_upload_receipts
 
+        pending["uploads"].update(load_pending_upload_receipts())
+    return pending
 
 def _save_pending_uploads(data: dict) -> None:
     """Save pending uploads registry (atomic write)."""

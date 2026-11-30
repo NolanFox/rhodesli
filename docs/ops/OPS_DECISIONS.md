@@ -399,3 +399,7 @@ This document records deployment, infrastructure, and operational decisions for 
 - **Breadcrumbs**: PRD-064, `session-163-context.md`, `session-163-codex-audit.md`,
   `session-164-prompt.md`, Lessons 199/200/201, OD-012 (egress), OD-013 (storage), OD-014
   (disk-IO). Memory `project_supabase_egress` corrected.
+
+## OD-016: Named-batch recovery (controlled archive recovery, 2026-11-30)
+
+Stage administrator uploads on the existing protected volume, record the batch in Postgres, and prepare one checksummed job offline. Keep the maintenance switch intact during rehearsal. The legacy flat download and bulk Git push cannot verify storage and Postgres publication for a single job. No migration, new service, or production write is part of this candidate. See [recovery evidence](../session_context/controlled-archive-recovery-2026-11-30.md).

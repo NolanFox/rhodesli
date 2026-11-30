@@ -148,21 +148,31 @@ class TestSuggestMergeEndpoint:
             )
             assert response.status_code == 403
 
-    def test_suggest_merge_creates_annotation(self, client):
-        """Contributors can create merge suggestions."""
+    def test_admin_can_submit_merge_suggestion(self, client, auth_enabled):
         ids = _get_two_identity_ids()
         if len(ids) < 2:
             pytest.skip("Need at least 2 identities with faces")
 
-        contributor = _mock_user("contributor")
-        with patch("app.main.is_auth_enabled", return_value=False), \
-             patch("app.main._save_annotations"):
+        with (
+            patch("app.main.get_current_user", return_value=_mock_user("admin")),
+            patch("app.main._save_annotations") as save,
+        ):
             response = client.post(
                 f"/api/identity/{ids[0]}/suggest-merge/{ids[1]}",
                 headers={"HX-Request": "true"},
             )
-            assert response.status_code == 200
-            assert "suggestion" in response.text.lower() or "review" in response.text.lower()
+        assert response.status_code == 200
+        assert "suggestion" in response.text.lower() or "review" in response.text.lower()
+        save.assert_called_once()
+
+    def test_contributor_cannot_submit_merge_suggestion(self, client, auth_enabled):
+        with (
+            patch("app.main.get_current_user", return_value=_mock_user("contributor")),
+            patch("app.main._save_annotations") as save,
+        ):
+            response = client.post("/api/identity/fake-target/suggest-merge/fake-source")
+        assert response.status_code == 403
+        save.assert_not_called()
 
     def test_suggest_merge_invalid_identity(self, client):
         """Suggesting merge with nonexistent identity returns 404."""

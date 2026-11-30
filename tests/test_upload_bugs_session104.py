@@ -191,7 +191,7 @@ class TestUserAttribution:
         monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
         (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
 
-        user = User(id="user-1", email="claude.benatar@example.com", is_admin=False)
+        user = User(id="user-1", email="claude.benatar@example.com", is_admin=True)
         with (
             patch("app.main.is_auth_enabled", return_value=True),
             patch("app.main.get_current_user", return_value=user),
@@ -208,10 +208,9 @@ class TestUserAttribution:
             )
             assert response.status_code == 200
 
-            if mock_save.called:
-                saved = mock_save.call_args[0][0]
-                entry = list(saved["uploads"].values())[0]
-                assert entry["uploader_email"] == "claude.benatar@example.com"
+            paths = list((tmp_path / "staging").glob("*/_metadata.json"))
+            assert len(paths) == 1
+            assert json.loads(paths[0].read_text())["uploader_email"] == user.email
 
     def test_compare_upload_auth_disabled_still_works(self, client, tmp_path, monkeypatch):
         """When auth is disabled, upload should proceed without error."""
@@ -309,99 +308,41 @@ class TestThumbnailPaths:
 # ── Auto-approve for logged-in contributors ──
 
 
-class TestAutoApprove:
-    """Logged-in non-admin contributors should get auto-approved."""
+class TestCompareIntakePermissions:
+    """Compare opens uploads only to authorized administrators."""
 
-    def test_contributor_upload_auto_approved(self, client, tmp_path, monkeypatch):
-        """Logged-in contributor upload should be auto-approved."""
-        import app.main as main_mod
-        from app.auth import User
-
-        monkeypatch.setattr(main_mod, "data_path", tmp_path)
-        monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
-        (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-
-        user = User(id="user-1", email="contributor@example.com", is_admin=False)
-        with (
-            patch("app.main.is_auth_enabled", return_value=True),
-            patch("app.main.get_current_user", return_value=user),
-            patch("app.main._load_pending_uploads", return_value={"uploads": {}}),
-            patch("app.main._save_pending_uploads") as mock_save,
-            patch("app.main.posthog_capture"),
-            patch("app.main.log_user_action"),
-            patch("threading.Thread") as mock_thread,
-        ):
-            mock_thread.return_value.start = lambda: None
+    def test_contributor_upload_does_not_spawn_worker(self, client, auth_enabled, regular_user, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.main.data_path", tmp_path)
+        with patch("app.main._save_pending_uploads") as save, patch("threading.Thread") as thread:
             response = client.post(
-                "/api/compare/upload",
-                files={"photo": ("test.jpg", b"fake-image-data", "image/jpeg")},
+                "/api/compare/upload", files={"photo": ("fixture.jpg", b"fixture", "image/jpeg")}
             )
-            assert response.status_code == 200
-            assert "upload-auto-approved" in response.text
+        assert response.status_code == 403
+        save.assert_not_called()
+        thread.assert_not_called()
+        assert not (tmp_path / "staging").exists()
 
-            # Verify status is "approved" not "pending"
-            if mock_save.called:
-                saved = mock_save.call_args[0][0]
-                entry = list(saved["uploads"].values())[0]
-                assert entry["status"] == "approved"
-                assert entry["auto_approved"] is True
-
-    def test_anonymous_upload_stays_pending(self, client, tmp_path, monkeypatch):
-        """Anonymous upload should remain pending for admin review."""
-        import app.main as main_mod
-
-        monkeypatch.setattr(main_mod, "data_path", tmp_path)
-        monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
-        (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-
-        with (
-            patch("app.main.is_auth_enabled", return_value=True),
-            patch("app.main.get_current_user", return_value=None),
-            patch("app.main._load_pending_uploads", return_value={"uploads": {}}),
-            patch("app.main._save_pending_uploads") as mock_save,
-            patch("app.main.posthog_capture"),
-        ):
+    def test_anonymous_upload_does_not_enter_pending_review(self, client, auth_enabled, no_user, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.main.data_path", tmp_path)
+        with patch("app.main._save_pending_uploads") as save:
             response = client.post(
-                "/api/compare/upload",
-                files={"photo": ("test.jpg", b"fake-image-data", "image/jpeg")},
+                "/api/compare/upload", files={"photo": ("fixture.jpg", b"fixture", "image/jpeg")}
             )
-            assert response.status_code == 200
-            assert "upload-saved-pending" in response.text
+        assert response.status_code == 401
+        save.assert_not_called()
+        assert not (tmp_path / "staging").exists()
 
-            if mock_save.called:
-                saved = mock_save.call_args[0][0]
-                entry = list(saved["uploads"].values())[0]
-                assert entry["status"] == "pending"
-
-    def test_auto_approve_spawns_processing_thread(self, client, tmp_path, monkeypatch):
-        """Auto-approved uploads should spawn background processing."""
-        import app.main as main_mod
-        from app.auth import User
-
-        monkeypatch.setattr(main_mod, "data_path", tmp_path)
-        monkeypatch.setattr(main_mod, "PROCESSING_ENABLED", True)
-        (tmp_path / "staging").mkdir(parents=True, exist_ok=True)
-
-        user = User(id="user-1", email="contributor@example.com", is_admin=False)
-        with (
-            patch("app.main.is_auth_enabled", return_value=True),
-            patch("app.main.get_current_user", return_value=user),
-            patch("app.main._load_pending_uploads", return_value={"uploads": {}}),
-            patch("app.main._save_pending_uploads"),
-            patch("app.main.posthog_capture"),
-            patch("app.main.log_user_action"),
-            patch("threading.Thread") as mock_thread,
-        ):
-            mock_thread.return_value.start = lambda: None
+    def test_admin_compare_upload_spawns_processing_thread(self, client, auth_enabled, admin_user, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.main.data_path", tmp_path)
+        monkeypatch.setattr("app.compare_routes.PROCESSING_ENABLED", True)
+        with patch("threading.Thread") as thread:
             response = client.post(
-                "/api/compare/upload",
-                files={"photo": ("test.jpg", b"fake-image-data", "image/jpeg")},
+                "/api/compare/upload", files={"photo": ("fixture.jpg", b"fixture", "image/jpeg")}
             )
-            assert response.status_code == 200
-            # Verify thread was created for background processing
-            assert mock_thread.called, "Processing thread should be spawned for auto-approved upload"
-            thread_name = mock_thread.call_args[1].get("name", "")
-            assert "auto-approve" in thread_name
+        assert response.status_code == 200
+        thread.assert_called_once()
+        thread.return_value.start.assert_called_once()
+        assert list((tmp_path / "inbox").glob("*.status.json"))
 
 
 # ── R2 path consistency ──

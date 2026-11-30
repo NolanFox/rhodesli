@@ -1060,8 +1060,7 @@ def post(
     sess=None,
 ):
     """
-    Submit an annotation. Saves directly for all users — no modal interruption.
-    Anonymous users save as pending_unverified; logged-in users save as pending.
+    Queue an administrator annotation for review.
     Types: name_suggestion, caption, date, location, story, relationship
     """
     # Validate value BEFORE auth check — empty input is always 400
@@ -1076,16 +1075,8 @@ def post(
 
     ann_id = str(uuid.uuid4())
 
-    # Determine status and submitter based on auth state
-    if user:
-        submitted_by = user.email
-        status = "pending"
-    elif _main_mod.is_auth_enabled():
-        submitted_by = "anonymous"
-        status = "pending_unverified"
-    else:
-        submitted_by = "local_dev"
-        status = "pending"
+    submitted_by = user.email if user else "local_dev"
+    status = "pending"
 
     annotations = _main_mod._load_annotations()
 

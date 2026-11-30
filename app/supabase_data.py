@@ -1328,61 +1328,78 @@ def load_identity_overrides_from_supabase() -> dict[str, dict] | None:
 # =========================================================================
 
 
-def sync_pending_upload(job_id: str, upload_data: dict) -> None:
-    """Upsert a pending upload to Supabase. Fire-and-forget.
+def sync_pending_upload(job_id: str, upload_data: dict) -> bool:
+    """Persist a job receipt using the deployed pending_uploads schema."""
+    if os.getenv("RHODESLI_PENDING_RECEIPTS_PRIVATE") != "true":
+        logger.debug("Pending receipt write disabled until database read access is restricted")
+        return False
+    from hashlib import blake2b
 
-    Resilient to schema mismatches: if the 'data' jsonb column doesn't exist,
-    retries without it (Lesson 105 — mock tests don't catch column mismatches).
-    """
     try:
         client = get_supabase_client()
         if not client:
-            return
-
-        # Derive uploader email from multiple possible keys
+            return False
         uploader = (
             upload_data.get("uploader_email")
-            or upload_data.get("user_id")
             or upload_data.get("uploaded_by")
+            or upload_data.get("user_id")
             or upload_data.get("submitted_by")
         )
-        # Derive filename from multiple possible keys
-        filename = (
-            upload_data.get("filename")
-            or upload_data.get("original_filename")
-            or (upload_data.get("files", [None])[0] if upload_data.get("files") else None)
-        )
-
+        files = upload_data.get("files") or []
+        filename = upload_data.get("filename") or upload_data.get("original_filename")
+        # The positive sequence is reserved for preexisting database writers.
+        # job_id is indexed in production, with no unique constraint.
+        digest = blake2b(job_id.encode(), digest_size=8).digest()
+        receipt_id = -(int.from_bytes(digest, "big") >> 1 or 1)
         row = {
+            "id": receipt_id,
             "job_id": job_id,
-            "user_id": uploader,
+            "filename": filename or (files[0] if files else job_id),
             "status": upload_data.get("status", "pending"),
-            "filename": filename,
-            "data": upload_data,
-            # Rejection metadata — included when status=="rejected"
-            "reviewed_at": upload_data.get("reviewed_at"),
-            "reviewed_by": upload_data.get("reviewed_by"),
-            "rejection_reason": upload_data.get("rejection_reason"),
+            "uploaded_by": uploader,
+            "source": upload_data.get("source"),
+            "collection": upload_data.get("collection"),
+            "processing_result": {"intake": {**upload_data, "job_id": job_id}},
+            "processed_at": upload_data.get("processed_at"),
         }
-        # Drop None values to avoid schema errors on columns that may not exist
-        row = {k: v for k, v in row.items() if v is not None}
-        try:
-            client.table("pending_uploads").upsert(row).execute()
-        except _SUPABASE_ERRORS as e:
-            # Retry without optional columns that may not exist in the schema
-            err_lower = str(e).lower()
-            if "column" in err_lower:
-                optional_cols = {"data", "reviewed_at", "reviewed_by", "rejection_reason"}
-                # Remove optional cols one by one until it succeeds
-                pruned = {k: v for k, v in row.items() if k not in optional_cols}
-                if "data" in err_lower:
-                    logger.info(f"Retrying pending upload sync without optional columns for {job_id}")
-                client.table("pending_uploads").upsert(pruned).execute()
-            else:
-                raise
-        logger.debug(f"Synced pending upload {job_id}")
-    except _SUPABASE_ERRORS as e:
-        logger.warning(f"Supabase pending upload sync failed for {job_id}: {e}")
+        table = client.table("pending_uploads")
+        result = table.upsert(row, on_conflict="id", ignore_duplicates=True).execute()
+        if result.data:
+            return True
+        # A retry updates only the matching receipt. A hash collision leaves the
+        # unrelated row untouched and counts as a failed registration.
+        result = table.update(row).eq("id", receipt_id).eq("job_id", job_id).execute()
+        return bool(result.data)
+    except _SUPABASE_ERRORS as exc:
+        logger.warning("Supabase pending upload sync failed for %s: %s", job_id, exc)
+        return False
+
+
+def load_pending_upload_receipts() -> dict:
+    """Restore durable receipts when the staging volume's queue file is absent."""
+    try:
+        client = get_supabase_client()
+        if not client:
+            return {}
+        rows = (
+            client.table("pending_uploads").select("job_id,processing_result")
+            .lt("id", 0).order("id").execute().data or []
+        )
+        receipts = {}
+        for row in rows:
+            result = row.get("processing_result")
+            if isinstance(result, str):
+                try:
+                    result = json.loads(result)
+                except json.JSONDecodeError:
+                    continue
+            receipt = result.get("intake") if isinstance(result, dict) else None
+            if isinstance(receipt, dict) and receipt.get("job_id") == row["job_id"]:
+                receipts[row["job_id"]] = receipt
+        return receipts
+    except _SUPABASE_ERRORS as exc:
+        logger.warning("Supabase pending upload receipt read failed: %s", exc)
+        return {}
 
 
 # =========================================================================

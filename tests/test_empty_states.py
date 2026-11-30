@@ -32,8 +32,8 @@ class TestCommunityLandingEmptyStates:
         html = self._html(result)
         assert "just getting started" in html
 
-    def test_empty_community_has_upload_cta(self):
-        """Community landing page has upload CTA button."""
+    def test_empty_community_has_no_public_upload_cta(self):
+        """Public landing does not offer uploads."""
         community = {
             "id": "test-id",
             "slug": "my-family",
@@ -41,8 +41,8 @@ class TestCommunityLandingEmptyStates:
         }
         result = self._render(community, "my-family")
         html = self._html(result)
-        assert "upload-cta" in html
-        assert "Upload Photos" in html
+        assert "upload-cta" not in html
+        assert "Upload Photos" not in html
 
     def test_empty_community_shows_name(self):
         """Community landing page shows community name."""
@@ -67,8 +67,8 @@ class TestCommunityLandingEmptyStates:
         html = self._html(result)
         assert "community-landing" in html
 
-    def test_empty_community_has_tools_links(self):
-        """Community landing page links to standalone tools."""
+    def test_empty_community_keeps_archive_navigation(self):
+        """Public landing preserves archive links."""
         community = {
             "id": "test-id",
             "slug": "empty-archive",
@@ -76,8 +76,8 @@ class TestCommunityLandingEmptyStates:
         }
         result = self._render(community, "empty-archive")
         html = self._html(result)
-        assert "/tools/estimate" in html
-        assert "/tools/compare" in html
+        assert "/c/empty-archive/photos" in html
+        assert "/tools/compare" not in html
 
     def test_empty_community_shows_description(self):
         """Community landing page shows default description when none set."""
@@ -89,7 +89,7 @@ class TestCommunityLandingEmptyStates:
         result = self._render(community, "no-desc")
         html = self._html(result)
         assert "community-description" in html
-        assert "community photo archive" in html
+        assert "community archive of historical photographs" in html
 
     def test_community_with_custom_description(self):
         """Community landing page shows custom description when set."""

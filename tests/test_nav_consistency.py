@@ -18,32 +18,20 @@ def client():
 class TestPublicNavLinks:
     """Test the centralized _public_nav_links helper."""
 
-    def test_returns_all_links(self):
+    def test_returns_archive_links(self):
         with patch("app.main.is_auth_enabled", return_value=False):
             links = _public_nav_links(active="photos")
-            hrefs = [link.attrs.get("href", "") for link in links]
-            assert "/photos" in hrefs
-            assert "/collections" in hrefs
-            assert "/people" in hrefs
-            assert "/map" in hrefs
-            assert "/timeline" in hrefs
-            assert "/connect" in hrefs
-            assert "/tools/compare" in hrefs
-            assert "/tools/estimate" in hrefs
-            assert "/help" in hrefs
+            assert [link.attrs.get("href") for link in links[:3]] == ["/photos", "/collections", "/people"]
+            assert links[3].tag == "details"
+            assert {a.attrs["href"] for a in links[3].children[1].children} == {
+                "/map", "/timeline", "/tree", "/connect"
+            }
 
     def test_active_link_highlighted(self):
         with patch("app.main.is_auth_enabled", return_value=False):
-            links = _public_nav_links(active="map")
-            for link in links:
-                href = link.attrs.get("href", "")
-                cls = link.attrs.get("class", "")
-                if not href or href in ("/?section=skipped", "/help"):
-                    continue
-                if href == "/map":
-                    assert "text-amber-100" in cls
-                else:
-                    assert "text-amber-200/80" in cls
+            photos, collections, *_ = _public_nav_links(active="photos")
+            assert "text-amber-100" in photos.attrs["class"]
+            assert "text-amber-200/80" in collections.attrs["class"]
 
     def test_sign_in_when_auth_enabled_no_user(self):
         with patch("app.main.is_auth_enabled", return_value=True):
@@ -54,35 +42,25 @@ class TestPublicNavLinks:
     def test_no_sign_in_when_auth_disabled(self):
         with patch("app.main.is_auth_enabled", return_value=False):
             links = _public_nav_links(active="photos", user=None)
-            # Should have 11 items (5 archive + span + 4 tools + help identify)
-            assert len(links) == 11
+            assert all(link.attrs.get("href") != "/login" for link in links)
 
     def test_no_sign_in_when_user_logged_in(self):
         mock_user = MagicMock()
         mock_user.email = "test@test.com"
+        mock_user.is_admin = False
         with patch("app.main.is_auth_enabled", return_value=True):
             links = _public_nav_links(active="photos", user=mock_user)
-            # Should have 12 items (5 archive + span + 4 tools + help identify + bell icon)
-            assert len(links) == 12
+            hrefs = {link.attrs.get("href") for link in links}
+            assert "/notifications" in hrefs
+            assert "/login" not in hrefs
+            assert "/tools/compare" not in hrefs
 
     def test_link_order(self):
         with patch("app.main.is_auth_enabled", return_value=False):
             links = _public_nav_links(active="")
             hrefs = [link.attrs.get("href", "") for link in links]
-            expected_order = [
-                "/photos",
-                "/collections",
-                "/people",
-                "/timeline",
-                "/map",
-                "",
-                "/tree",
-                "/connect",
-                "/tools/compare",
-                "/tools/estimate",
-                "/help",
-            ]
-            assert hrefs == expected_order
+            assert hrefs == ["/photos", "/collections", "/people", ""]
+
 
 
 class TestNavOnPublicPages:
@@ -149,11 +127,11 @@ class TestNavOnPublicPages:
     @pytest.mark.parametrize(
         "path,expected_links",
         [
-            ("/photos", ["/collections", "/people", "/map", "/timeline", "/tree", "/connect", "/tools/compare"]),
-            ("/people", ["/photos", "/collections", "/map", "/timeline", "/tree", "/connect", "/tools/compare"]),
-            ("/collections", ["/photos", "/people", "/map", "/timeline", "/tree", "/connect", "/tools/compare"]),
-            ("/map", ["/photos", "/collections", "/people", "/timeline", "/tree", "/connect", "/tools/compare"]),
-            ("/connect", ["/photos", "/collections", "/people", "/map", "/timeline", "/tree", "/tools/compare"]),
+            ("/photos", ["/collections", "/people", "/map", "/timeline", "/tree", "/connect"]),
+            ("/people", ["/photos", "/collections", "/map", "/timeline", "/tree", "/connect"]),
+            ("/collections", ["/photos", "/people", "/map", "/timeline", "/tree", "/connect"]),
+            ("/map", ["/photos", "/collections", "/people", "/timeline", "/tree", "/connect"]),
+            ("/connect", ["/photos", "/collections", "/people", "/map", "/timeline", "/tree"]),
         ],
     )
     def test_nav_links_present(self, client, path, expected_links):

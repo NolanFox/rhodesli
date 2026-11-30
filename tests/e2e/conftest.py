@@ -1,10 +1,12 @@
 """E2E test fixtures: starts a real FastHTML server for Playwright to test against."""
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import requests
@@ -32,7 +34,32 @@ def _wait_for_server(url: str, timeout: float = 30) -> None:
 
 
 @pytest.fixture(scope="session")
-def app_server():
+def browser_archive_data(tmp_path_factory):
+    """Give each browser worker its own writable snapshot of archive metadata."""
+    source = Path(__file__).resolve().parents[2] / "data"
+    destination = tmp_path_factory.mktemp("browser-archive") / "data"
+    destination.mkdir()
+    for name in (
+        "ancestry_links.json",
+        "birth_year_estimates.json",
+        "date_labels.json",
+        "embeddings.npy",
+        "gedcom_matches.json",
+        "identities.json",
+        "location_dictionary.json",
+        "photo_index.json",
+        "photo_locations.json",
+        "photo_search_index.json",
+        "relationships.json",
+        "rhodes_context_events.json",
+        "surname_variants.json",
+    ):
+        shutil.copy2(source / name, destination / name)
+    return destination
+
+
+@pytest.fixture(scope="session")
+def app_server(browser_archive_data):
     """Start the FastHTML app on a random port, yield its base URL, then tear down.
 
     The server runs as a subprocess with auth disabled so that all routes
@@ -46,45 +73,37 @@ def app_server():
         "PORT": str(port),
         "HOST": "127.0.0.1",
         "DEBUG": "false",  # no reload in tests
+        "PROCESSING_ENABLED": "false",
+        "RHODESLI_ARCHIVE_UPLOADS_PAUSED": "false",
+        "PYTHONUNBUFFERED": "1",
         # Auth disabled — no Supabase env vars set, so is_auth_enabled() returns False
         "STORAGE_MODE": "local",
+        "DATA_DIR": str(browser_archive_data),
+        "DATA_SOURCE": "json",
         "RHODESLI_SKIP_DOTENV": "1",
         "NO_ALBUMENTATIONS_UPDATE": "1",
     }
-    # Remove any existing auth env vars so auth is truly disabled
-    env.pop("SUPABASE_URL", None)
-    env.pop("SUPABASE_ANON_KEY", None)
-
-    proc = subprocess.Popen(
-        [sys.executable, "app/main.py"],
-        cwd=project_root,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    for name in ("RAILWAY_ENVIRONMENT", "STORAGE_DIR", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
+        env.pop(name, None)
 
     base_url = f"http://127.0.0.1:{port}"
-    try:
-        _wait_for_server(base_url, timeout=30)
-    except TimeoutError:
-        proc.terminate()
-        proc.wait(timeout=5)
-        stderr = proc.stderr.read().decode() if proc.stderr else ""
-        stdout = proc.stdout.read().decode() if proc.stdout else ""
-        raise RuntimeError(
-            f"App server failed to start on port {port}.\n"
-            f"STDOUT:\n{stdout[-2000:]}\n"
-            f"STDERR:\n{stderr[-2000:]}"
+    server_log = browser_archive_data.parent / "server.log"
+    with server_log.open("w") as output:
+        proc = subprocess.Popen(
+            [sys.executable, "app/main.py"], cwd=project_root, env=env, stdout=output, stderr=output
         )
-
-    yield base_url
-
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        try:
+            _wait_for_server(base_url, timeout=30)
+            yield base_url
+        except TimeoutError as exc:
+            raise RuntimeError(f"App server failed to start on port {port}. See {server_log}.") from exc
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 @pytest.fixture(scope="session")

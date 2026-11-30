@@ -416,3 +416,7 @@ Keep Speed-Run and Focus Mode as separate surfaces with distinct purposes:
 - Focus Mode: app/main.py:7312-7501
 - User feedback: docs/feedback/session-135-feedback.md
 - BACKLOG: DD-018-001 (sidebar rename), DD-018-002 (subtitles), DD-018-003 (cross-links)
+
+## DD-019: Public browse and administrator intake (controlled archive recovery, 2026-11-30)
+
+Use Photos, Collections, and People as the primary public destinations. Group secondary exploration links and keep administration actions with the signed-in workbench. Replace the public contribution prompt on the archive landing with direct browse actions. The earlier contribution-first nav duplicated destinations and invited visitors to write through routes the archive is closing.

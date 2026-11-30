@@ -1,8 +1,8 @@
 # Rhodesli Permission Model
 
-**Last updated:** 2026-02-06
+**Last updated:** 2026-11-30 (recovery candidate)
 
-The current permission model is binary: public browsing for everyone, admin-only for all data modifications. There are no intermediate contributor roles yet.
+The shared service allows browsing public archives and administrator-only archive contributions. Existing sign-in and account actions retain their own permission checks. The registered viewer role has the public archive’s browse access and its own account actions.
 
 ---
 
@@ -48,7 +48,7 @@ Sessions are stored in httpOnly cookies. The `User` dataclass in `app/auth.py` h
 | Skip identity | No | No | Yes |
 | Manage pending uploads | No | No | Yes |
 
-All POST routes that modify data use `_check_admin(sess)`. The only exception is viewing pending upload status, which uses `_check_login(sess)`.
+A request guard requires an administrator for archive writes before parsing the body. It also protects upload status and staged previews. Synchronization endpoints authenticate the operator with a separate bearer token. Guest annotation routes are closed. Legacy submissions remain visible to administrators for review. Hosted receipt writes require verified service-only table reads. The rollout sequence is in the recovery runbook.
 
 ---
 
@@ -72,6 +72,6 @@ The client-side `htmx:beforeSwap` handler intercepts 401 responses and displays 
 
 ---
 
-## Future Plans
+## Collection visibility
 
-Contributor and viewer roles are designed but not yet implemented. See `docs/design/FUTURE_COMMUNITY.md` for the planned three-tier permission model (viewer, contributor, admin).
+The shared application denies nonpublic community routes and omits those communities from the archive directory. The existing shared media bucket, caches and identifiers serve public material. Create private review bundles in an isolated local workspace and use the approved evidence exporter for derivatives. See [recovery and integration](../session_context/controlled-archive-recovery-2026-11-30.md).

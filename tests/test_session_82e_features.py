@@ -115,9 +115,11 @@ class TestHelpNeededPage:
         assert response.status_code == 200
 
     def test_help_in_navigation(self):
-        """Navigation should include Help Identify link to /help."""
-        with patch("app.main.is_auth_enabled", return_value=False):
-            links = _public_nav_links(active="")
+        """The admin navigation retains the review link to /help."""
+        from app.auth import User
+
+        with patch("app.main.is_auth_enabled", return_value=True):
+            links = _public_nav_links(active="", user=User("admin", "admin@example.test", is_admin=True))
             hrefs = [link.attrs.get("href", "") for link in links]
             assert "/help" in hrefs
 
@@ -216,11 +218,9 @@ class TestLandingPageHelpSection:
         """Landing page should have a CTA to help identify people."""
         response = client.get("/")
         assert response.status_code == 200
-        # Current UI uses "Do you recognize anyone?" CTA linking to /help
-        assert "recognize" in response.text.lower() or "help" in response.text.lower()
+        assert "Browse Photos" in response.text
 
-    def test_landing_page_links_to_help(self, client):
-        """Landing page should link to /help."""
+    def test_landing_page_links_to_archive(self, client):
         response = client.get("/")
         assert response.status_code == 200
-        assert "/help" in response.text
+        assert 'href="/c/rhodes/"' in response.text

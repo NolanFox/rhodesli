@@ -54,10 +54,11 @@ def _wait_for_photo_change(page, old_src, timeout=5000):
     the container stays visible during HTMX innerHTML swaps.
     """
     page.wait_for_function(
-        f"""() => {{
-            const img = document.querySelector('#photo-modal-content img');
-            return img && img.src && !img.src.endsWith('{old_src.split("/")[-1]}');
-        }}""",
+        """(previousSrc) => {
+            const src = document.querySelector('#photo-modal-content img')?.getAttribute('src');
+            return src && src !== previousSrc;
+        }""",
+        arg=old_src,
         timeout=timeout,
     )
 
@@ -93,12 +94,21 @@ def test_landing_page_stats(page, app_server):
 
 
 def test_landing_page_navigation(page, app_server):
-    """Root nav should expose platform-level actions, not archive content tabs."""
+    """Root should provide a public archive entry, About, and date estimation."""
     _goto(page, app_server)
 
-    assert page.locator("a:has-text('Compare')").count() > 0
-    assert page.locator("a:has-text('Estimate')").count() > 0
-    assert page.locator("a:has-text('About')").count() > 0
+    assert page.get_by_role("link", name="Estimate", exact=True).get_attribute("href") == "/tools/estimate"
+    assert page.get_by_role("link", name="About", exact=True).get_attribute("href") == "/about"
+    assert page.get_by_role("link", name="Compare", exact=True).count() == 0
+
+    rhodes = page.locator('[data-testid="archive-card"][data-archive-slug="rhodes"]')
+    rhodes.get_by_role("link", name="Browse Photos", exact=True).click()
+    page.wait_for_url("**/c/rhodes/photos")
+    archive_nav = page.get_by_role("navigation")
+    assert archive_nav.get_by_role("link", name="Photos", exact=True).is_visible()
+    assert archive_nav.get_by_role("link", name="Collections", exact=True).is_visible()
+    assert archive_nav.get_by_role("link", name="People", exact=True).is_visible()
+    assert archive_nav.get_by_text("Explore", exact=True).is_visible()
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +139,7 @@ def test_photo_gallery_renders(page, app_server):
     _goto(page, f"{app_server}/?section=photos")
 
     cards = page.locator("div[hx-get^='/photo/']")
-    assert cards.count() > 0, "No photo cards found in gallery"
+    cards.first.wait_for(state="visible")
 
     first_img = cards.first.locator("img")
     assert first_img.count() > 0, "Photo card missing image"
@@ -204,8 +214,7 @@ def test_lightbox_arrows_persist_across_navigation(page, app_server):
         "Previous button disappeared after navigating to second photo"
     )
 
-    if next_after.count() > 0:
-        assert next_after.is_visible(), "Next button exists but not visible"
+    assert next_after.is_visible(), "Next button disappeared after navigating to the second of multiple photos"
 
 
 # ---------------------------------------------------------------------------
