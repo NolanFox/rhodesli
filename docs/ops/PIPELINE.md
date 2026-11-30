@@ -18,6 +18,8 @@ The download command uses the existing `RHODESLI_SYNC_TOKEN`. Offline preparatio
 
 A 401 at download means the operator token was not accepted. A 507 at hosted intake means the staging volume lacks space for the batch plus its operating reserve. Preserve staged originals and review backup coverage before reclaiming space.
 
+The legacy sync clear and repair routes return 410 after authentication. Named-batch downloads remain available for inventory and recovery.
+
 ## Recovery rehearsal
 
 Inventory the available backups and verify their source, date, and hashes in a separate workspace. Exercise restoration into an authorized reversible environment. Compare the restored Postgres rows, object bytes, and normal archive views before using a backup for a production change. A volume JSON copy does not establish that the live catalog or R2 originals can be restored.

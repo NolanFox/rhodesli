@@ -165,60 +165,11 @@ _main_mod._reorder_routes_atomic()
 
 @rt("/api/sync/staged/clear")
 async def post(request):
-    """Remove staged files after successful download and processing."""
+    """Keep staged originals available while publication is verified."""
     denied = _check_sync_token(request)
     if denied:
         return denied
-
-    import shutil
-
-    body = await request.json()
-    staging_dir = _main_mod.data_path / "staging"
-
-    if body.get("all"):
-        # Clear entire staging directory
-        removed = []
-        if staging_dir.exists():
-            for item in list(staging_dir.iterdir()):
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=True)
-                else:
-                    item.unlink(missing_ok=True)
-                removed.append(str(item.relative_to(staging_dir)))
-        return {"cleared": "all", "removed": removed, "count": len(removed)}
-
-    file_list = body.get("files", [])
-    if not file_list:
-        return Response("No files specified", status_code=400)
-
-    removed = []
-    errors = []
-    for rel_path in file_list:
-        if ".." in rel_path or rel_path.startswith("/"):
-            errors.append({"path": rel_path, "error": "invalid path"})
-            continue
-        target = (staging_dir / rel_path).resolve()
-        if not target.is_relative_to(staging_dir.resolve()):
-            errors.append({"path": rel_path, "error": "invalid path"})
-            continue
-        if target.exists():
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                target.unlink(missing_ok=True)
-            removed.append(rel_path)
-            # Clean up empty parent directories
-            parent = target.parent
-            while parent != staging_dir and parent.exists():
-                if not any(parent.iterdir()):
-                    parent.rmdir()
-                    parent = parent.parent
-                else:
-                    break
-        else:
-            errors.append({"path": rel_path, "error": "not found"})
-
-    return {"removed": removed, "errors": errors, "count": len(removed)}
+    return Response("Staged originals are retained.", status_code=410)
 
 
 @rt("/api/sync/staged/mark-processed")
@@ -266,76 +217,11 @@ async def post(request):
 
 @rt("/api/sync/repair-upload")
 async def post(request):
-    """Repair a broken upload by copying file from uploads/ to raw_photos/ and uploading to R2.
-
-    Accepts JSON body with:
-        job_id: The upload job ID to repair
-
-    Protected by sync token.
-    """
+    """Retire the pre-recovery path that copied staged files to public storage."""
     denied = _check_sync_token(request)
     if denied:
         return denied
-
-    import shutil
-
-    body = await request.json()
-    repair_job_id = body.get("job_id", "")
-    if not repair_job_id:
-        return Response("Must provide 'job_id'", status_code=400)
-
-    data_path = _main_mod.data_path
-    results = {"job_id": repair_job_id, "actions": []}
-
-    # Find the uploads directory for this job
-    # Approval handler stores in data_path/uploads/ (not data_path.parent/uploads/)
-    uploads_dir = data_path / "uploads" / repair_job_id
-    staging_dir = data_path / "staging" / repair_job_id
-    raw_photos_dir = data_path.parent / "raw_photos"
-    raw_photos_dir.mkdir(parents=True, exist_ok=True)
-
-    # Check which directory has the files
-    source_dir = None
-    if uploads_dir.exists():
-        source_dir = uploads_dir
-        results["actions"].append(f"Found uploads dir: {uploads_dir}")
-    elif staging_dir.exists():
-        source_dir = staging_dir
-        results["actions"].append(f"Found staging dir: {staging_dir}")
-    else:
-        results["actions"].append(f"No uploads or staging dir found for {repair_job_id}")
-        # List what directories DO exist
-        for d in [data_path.parent / "uploads", data_path.parent / "staging"]:
-            if d.exists():
-                subdirs = [x.name for x in d.iterdir() if x.is_dir()]
-                results["actions"].append(f"Available in {d.name}/: {subdirs[:20]}")
-        return results
-
-    # Copy image files to raw_photos/
-    image_exts = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tiff", ".bmp"}
-    copied_files = []
-    for f in source_dir.iterdir():
-        if f.is_file() and f.suffix.lower() in image_exts:
-            dest = raw_photos_dir / f.name
-            if not dest.exists():
-                shutil.copy2(f, dest)
-                results["actions"].append(f"Copied {f.name} to raw_photos/")
-            else:
-                results["actions"].append(f"{f.name} already in raw_photos/")
-            copied_files.append(f)
-
-    # Upload to R2
-    try:
-        _main_mod._upload_new_files_to_r2(data_path, repair_job_id)
-        results["actions"].append("R2 upload completed")
-    except Exception as e:
-        results["actions"].append(f"R2 upload failed: {e}")
-
-    # Invalidate caches
-    _main_mod._invalidate_all_caches()
-    results["actions"].append("Caches invalidated")
-
-    return results
+    return Response("Use the named-batch archive review workflow.", status_code=410)
 
 
 # --- Push API (for pushing locally-processed data back to production) ---

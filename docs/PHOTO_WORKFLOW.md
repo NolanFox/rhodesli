@@ -127,7 +127,8 @@ python scripts/download_staged.py --clear-after
 | `GET /api/sync/photo-index` | Bearer token | Download photo_index.json |
 | `GET /api/sync/staged` | Bearer token | List staged upload files |
 | `GET /api/sync/staged/download/{path}` | Bearer token | Download a staged file |
-| `POST /api/sync/staged/clear` | Bearer token | Remove processed staged files |
+| `POST /api/sync/staged/clear` | Bearer token | Retired. Staged originals are retained. |
+| `POST /api/sync/repair-upload` | Bearer token | Retired. Use named-batch archive review. |
 
 All token-authenticated endpoints use `RHODESLI_SYNC_TOKEN` via Bearer header.
 

@@ -200,110 +200,40 @@ class TestStagedDownload:
         assert response.content == content
 
 
-# ---------------------------------------------------------------------------
-# POST /api/sync/staged/clear — remove staged files
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("endpoint", ("/api/sync/staged/clear", "/api/sync/repair-upload"))
+def test_retired_staging_actions_require_token(client, endpoint):
+    with patch("app.main.SYNC_API_TOKEN", "valid-token"):
+        assert client.post(endpoint, json={"all": True}).status_code == 401
 
-class TestStagedClear:
-    """Clear endpoint requires auth and removes specified files."""
 
-    def test_rejects_without_token(self, client):
-        """Request without Authorization header gets 401."""
-        with patch("app.main.SYNC_API_TOKEN", "valid-token"):
-            response = client.post(
-                "/api/sync/staged/clear",
-                json={"all": True},
-            )
-        assert response.status_code == 401
+@pytest.mark.parametrize(
+    ("endpoint", "payload"),
+    (
+        ("/api/sync/staged/clear", {"all": True}),
+        ("/api/sync/staged/clear", {"files": ["job1", "job2/photo.jpg"]}),
+        ("/api/sync/repair-upload", {"job_id": "job1"}),
+    ),
+)
+def test_retired_staging_actions_preserve_originals(client, tmp_path, endpoint, payload):
+    originals = {
+        "job1/photo.jpg": b"legacy original",
+        "job1/_metadata.json": b"{}",
+        "job2/photo.jpg": b"checksummed original",
+        "job2/_metadata.json": b'{"manifest":[]}',
+    }
+    staging = tmp_path / "staging"
+    for name, value in originals.items():
+        target = staging / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(value)
 
-    def test_clear_all(self, client, tmp_path):
-        """Clears entire staging directory when all=true."""
-        staging_dir = tmp_path / "staging"
-        job_dir = staging_dir / "job1"
-        job_dir.mkdir(parents=True)
-        (job_dir / "photo.jpg").write_bytes(b"x")
-        (job_dir / "_metadata.json").write_text("{}")
+    with (
+        patch("app.main.SYNC_API_TOKEN", "valid-token"),
+        patch("app.main.data_path", tmp_path),
+        patch("app.main._upload_new_files_to_r2") as upload,
+    ):
+        response = client.post(endpoint, headers={"Authorization": "Bearer valid-token"}, json=payload)
 
-        with patch("app.main.SYNC_API_TOKEN", "test-token"), \
-             patch("app.main.data_path", tmp_path):
-            response = client.post(
-                "/api/sync/staged/clear",
-                headers={"Authorization": "Bearer test-token"},
-                json={"all": True},
-            )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["cleared"] == "all"
-        assert data["count"] >= 1
-        # Staging dir should be empty
-        assert list(staging_dir.iterdir()) == []
-
-    def test_clear_specific_files(self, client, tmp_path):
-        """Removes only specified files/directories."""
-        staging_dir = tmp_path / "staging"
-        job1 = staging_dir / "job1"
-        job2 = staging_dir / "job2"
-        job1.mkdir(parents=True)
-        job2.mkdir(parents=True)
-        (job1 / "photo.jpg").write_bytes(b"x")
-        (job2 / "photo.jpg").write_bytes(b"y")
-
-        with patch("app.main.SYNC_API_TOKEN", "test-token"), \
-             patch("app.main.data_path", tmp_path):
-            response = client.post(
-                "/api/sync/staged/clear",
-                headers={"Authorization": "Bearer test-token"},
-                json={"files": ["job1"]},
-            )
-        assert response.status_code == 200
-        data = response.json()
-        assert "job1" in data["removed"]
-        assert data["count"] == 1
-        # job1 should be gone, job2 should remain
-        assert not job1.exists()
-        assert job2.exists()
-
-    def test_clear_rejects_path_traversal(self, client, tmp_path):
-        """Path traversal attempts are reported as errors."""
-        (tmp_path / "staging").mkdir()
-
-        with patch("app.main.SYNC_API_TOKEN", "test-token"), \
-             patch("app.main.data_path", tmp_path):
-            response = client.post(
-                "/api/sync/staged/clear",
-                headers={"Authorization": "Bearer test-token"},
-                json={"files": ["../../../etc/passwd"]},
-            )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["count"] == 0
-        assert len(data["errors"]) == 1
-        assert data["errors"][0]["error"] == "invalid path"
-
-    def test_clear_no_files_specified(self, client, tmp_path):
-        """Returns 400 when no files specified and all is not true."""
-        with patch("app.main.SYNC_API_TOKEN", "test-token"), \
-             patch("app.main.data_path", tmp_path):
-            response = client.post(
-                "/api/sync/staged/clear",
-                headers={"Authorization": "Bearer test-token"},
-                json={"files": []},
-            )
-        assert response.status_code == 400
-
-    def test_clear_nonexistent_files(self, client, tmp_path):
-        """Reports errors for files that don't exist."""
-        (tmp_path / "staging").mkdir()
-
-        with patch("app.main.SYNC_API_TOKEN", "test-token"), \
-             patch("app.main.data_path", tmp_path):
-            response = client.post(
-                "/api/sync/staged/clear",
-                headers={"Authorization": "Bearer test-token"},
-                json={"files": ["nonexistent_job"]},
-            )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["count"] == 0
-        assert len(data["errors"]) == 1
-        assert data["errors"][0]["error"] == "not found"
+    assert response.status_code == 410
+    assert {name: (staging / name).read_bytes() for name in originals} == originals
+    upload.assert_not_called()
