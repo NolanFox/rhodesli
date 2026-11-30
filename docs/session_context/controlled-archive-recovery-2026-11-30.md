@@ -24,6 +24,7 @@ The shared deployment was built for public media. Community scoping is inconsist
 - Preserves validated original bytes and names in a checksummed manifest. Staging appears atomically. The browser retains selection and reuses a batch reference on a retry. The shared intake accepts public-archive requests from administrators.
 - Downloads one exact batch and prepares it using local detection. The review bundle contains decoded originals and crops, source citation, an index, per-input duplicate disposition, a receipt, and a static preview. Human decisions support unresolved, confirmed, and retracted revisions outside Git.
 - Retains staged originals on rejection and restart. Retires the bulk processing command, the sync staging-clear endpoint, and the sync repair endpoint that directly copied originals into public storage. The legacy R2 inventory excludes staging and metadata sidecars. Hosted intake stages photos even when in-process ML is configured and checks space on the mounted volume.
+- Publishes one reviewed public batch with create-only media writes and an atomic Postgres catalog transaction. In the local rehearsal, the publisher rejected a private target, recovered from a partial object write, rolled back a catalog collision, and reused verified bytes on retry. Chromium decoded the new and existing photos after refresh and decoded the approved synthetic crop. The rehearsal used disposable Postgres and a local object-store fixture. Provider-level verification remains pending.
 - Groups public navigation around Photos, Collections, and People. Timeline, Map, Tree, and Connect remain available under Explore on desktop and within the mobile menu. Administrator links retain the review workbench.
 
 ## Corpus and ML baseline
@@ -59,7 +60,7 @@ For Rhodes expansion, start with rights-cleared items already accepted through t
 
 ## Before changing the production switch
 
-1. Rehearse staged-job publication in an authorized reversible environment. Verify Postgres and collection membership, decoded destination originals and crops, fresh browser reads, and an existing public photo. Use the store-and-verify receipt to mark only that batch processed.
+1. Repeat the local named-batch rehearsal against an authorized reversible R2 and Supabase environment. Verify Postgres and collection membership, decoded destination photos and crops, fresh browser reads, and an existing public photo. Use the store-and-verify receipt and browser evidence to mark only that batch processed.
 2. Rehearse the pending-upload grant migration and verify the two account roles cannot read receipts while the service role can. Enable `RHODESLI_PENDING_RECEIPTS_PRIVATE=true` only after the deployed database restriction is verified. Verify storage writes and restore coverage for originals, structured state and review metadata.
 3. Verify the full app and ML suites. Review GitHub CI and deploy from the approved head with the maintenance switch still set. Release the admin intake only after the production browser and capacity checks pass.
 4. Keep the private pilot off the public service until storage, app and export boundaries are verified with two synthetic archives. There is no private production ingestion in this candidate.

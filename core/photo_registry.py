@@ -15,6 +15,7 @@ Design principles:
 """
 
 import json
+import math
 import logging
 from pathlib import Path
 from typing import Optional
@@ -50,6 +51,7 @@ class PhotoRegistry:
     def __init__(self):
         self._photos: dict[str, dict] = {}
         self._face_to_photo: dict[str, str] = {}
+        self._face_bboxes: dict[str, list] = {}
         self._filename_to_photo_id: dict[str, str] = {}  # basename -> photo_id
         self._sha256_to_photo_id: dict[str, str] = {}  # SHA256(basename)[:16] -> photo_id
 
@@ -333,6 +335,10 @@ class PhotoRegistry:
             return None
         return self._photos[photo_id]["path"]
 
+    def get_face_bbox(self, face_id: str) -> list:
+        """Return coordinates stored in the canonical catalog, if present."""
+        return list(self._face_bboxes.get(face_id, []))
+
     def save(self, path: Path = None) -> None:
         """
         Save registry to JSON file.
@@ -425,7 +431,7 @@ class PhotoRegistry:
             while True:
                 result = (
                     client.table("photo_faces")
-                    .select("face_id, photo_id")
+                    .select("face_id, photo_id, bbox")
                     .range(offset, offset + page_size - 1)
                     .execute()
                 )
@@ -439,13 +445,20 @@ class PhotoRegistry:
             # Build face_id -> photo_id mapping
             face_to_photo = {}
             photo_face_ids: dict[str, set] = {}
+            registry = cls()
             for face_row in all_faces:
                 fid = face_row["face_id"]
                 pid = face_row["photo_id"]
                 face_to_photo[fid] = pid
                 photo_face_ids.setdefault(pid, set()).add(fid)
+                box = face_row.get("bbox")
+                if (
+                    isinstance(box, list) and len(box) == 4
+                    and all(type(value) in (int, float) and math.isfinite(value) for value in box)
+                    and 0 <= box[0] < box[2] and 0 <= box[1] < box[3]
+                ):
+                    registry._face_bboxes[fid] = box
 
-            registry = cls()
             for row in all_photos:
                 photo_id = row["photo_id"]
                 entry: dict = {

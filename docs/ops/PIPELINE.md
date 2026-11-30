@@ -20,6 +20,21 @@ A 401 at download means the operator token was not accepted. A 507 at hosted int
 
 The legacy sync clear and repair routes return 410 after authentication. Named-batch downloads remain available for inventory and recovery.
 
+## Publish a reviewed public batch
+
+Use a separate release manifest with `schema` set to `rhodesli-publication/1`. Pin the hosted `job_id`, community UUID and slug, and the exact destination R2 endpoint, bucket and Supabase URL. Record the public release decision in `approval.scope`, `approval.reviewed_by` and `approval.authority_ref`. The `photos` list selects the prepared photo IDs and source SHA-256 values to release. Each selected item supplies `public_source`, `public_collection`, an optional `public_source_url`, and a `derivative` entry with a relative `file` and `sha256`.
+
+Put reviewed JPEGs without embedded metadata in the `derivatives` sibling directory. Optional `crops` list `face_id`, `file`, and `sha256` for each approved region. A crop may include an approved `bbox` in the published photograph’s coordinates. A local-only private intake receipt cannot be published through this workflow. Use the synthetic fixture in `tests/test_archive_publication.py` for the full manifest shape.
+
+```sh
+python -m scripts.publish_archive_batch BATCH_BUNDLE RELEASE.json
+python -m scripts.publish_archive_batch BATCH_BUNDLE RELEASE.json --execute --receipt OWNER_ONLY_RECEIPT.json
+```
+
+The first command verifies the local inputs. Execution requires a release-authorized destination and explicit `RHODESLI_PUBLICATION_*` configuration. It verifies that the catalog confirms a public destination, creates immutable media objects, reads them back, and commits the photo, region, and community rows in one transaction. Identical retries reuse the stored media. A conflicting destination object or catalog row stops the batch. Approved objects may remain after a rollback of the catalog transaction.
+
+Use a fresh application process or invalidate its existing archive caches in the approved environment. Open the normal photo routes and decode the newly published photo, its approved crops and an existing archive control. The script's receipt documents media and catalog readback. The browser confirmation is separate evidence for marking that batch processed. Preserve the staged originals and keep the live maintenance switch in place until the release checks are complete.
+
 ## Recovery rehearsal
 
 Inventory the available backups and verify their source, date, and hashes in a separate workspace. Exercise restoration into an authorized reversible environment. Compare the restored Postgres rows, object bytes, and normal archive views before using a backup for a production change. A volume JSON copy does not establish that the live catalog or R2 originals can be restored.

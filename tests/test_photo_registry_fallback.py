@@ -1,6 +1,7 @@
 """Regression tests for photo faces preserved outside embeddings artifacts."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from starlette.testclient import TestClient
@@ -67,6 +68,34 @@ def test_get_photo_metadata_preserves_photo_index_faces_missing_from_embeddings(
         assert main_mod.get_photo_id_for_face("face_missing") == cache_id
     finally:
         main_mod._invalidate_all_caches()
+
+
+def test_postgres_regions_render_without_embeddings(monkeypatch):
+    client = MagicMock()
+    tables = {
+        "photos": [{"photo_id": "pg-region", "path": "raw_photos/stage-fixture.jpg", "width": 800, "height": 600}],
+        "photo_faces": [
+            {"face_id": "approved_box", "photo_id": "pg-region", "bbox": [10, 20, 30, 40]},
+            {"face_id": "old_invalid", "photo_id": "pg-region", "bbox": [40, 20, 30, 10]},
+        ],
+    }
+
+    def table(name):
+        query = MagicMock()
+        query.select.return_value.range.return_value.execute.return_value = SimpleNamespace(data=tables[name])
+        return query
+
+    client.table.side_effect = table
+    monkeypatch.setattr("app.supabase_data.get_supabase_client", lambda: client)
+    monkeypatch.setattr(main_mod, "DATA_SOURCE", "postgres")
+    monkeypatch.setattr(main_mod, "load_embeddings_for_photos", lambda: {})
+
+    main_mod._invalidate_all_caches()
+    photo = main_mod.get_photo_metadata("pg-region")
+    assert photo["faces"][0]["bbox"] == [10, 20, 30, 40]
+    assert photo["faces"][0]["missing_artifacts"] is False
+    assert photo["faces"][1]["bbox"] == []
+    assert photo["missing_face_artifacts"] == 1
 
 
 def test_api_photo_skips_faces_without_bbox(monkeypatch):

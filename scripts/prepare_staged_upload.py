@@ -140,6 +140,7 @@ def prepare_batch(batch_dir: Path, destination: Path) -> dict:
             })
         receipt = {
             **result,
+            "job_id": job_id,
             "community_id": metadata["community_id"],
             "batch_manifest": metadata["manifest"],
             "original_names": provenance,

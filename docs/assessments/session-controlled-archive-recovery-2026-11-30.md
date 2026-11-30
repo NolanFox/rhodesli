@@ -28,3 +28,9 @@ The prior upload UI and broad photo counts hid several different failure points.
 - Retired the legacy sync clear and direct repair-to-public-storage routes. The regression selection verified file retention and token enforcement, 91 passed.
 - App checks passed in separate runs. The 6,112 non-browser tests passed with 17 skips and one expected failure after the retention changes. The Chromium group passed 44 tests with 12 skips. The ML suite passed 723 tests with two skips. Isolation resolved the earlier combined run’s Chromium shutdown timeouts.
 - Production remains read-only in this session. Reconciliation and backup of the 350 staged batches and approval for real provider writes remain outstanding.
+
+## Publication checkpoint, 06:59 UTC
+
+- Added a dry-run-first publisher for one public-release-approved batch. Separate approval binds the staged originals, exact derivative and crop digests, public metadata, and destination. The service-only catalog function commits photo, region and membership together. Canonical region boxes now render without adding embeddings or assigning identities.
+- Disposable PostgreSQL and a local object-store fixture exercised private-target denial, an interrupted object write, catalog rollback on a region collision, and an identical retry. Fresh Chromium reads decoded the new photo, its approved crop, and a preexisting photo. No provider was written.
+- App tests passed 6,120 with 18 skips and one expected failure. Chromium passed 44 with 12 skips. ML passed 723 with two skips. The provider rehearsal and backup still gate production release. The next unblocked application fix is durable date review and reviewer-only audit access.

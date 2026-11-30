@@ -3403,6 +3403,18 @@ def has_displayable_face_bbox(face: dict) -> bool:
     return all(value is not None for value in bbox)
 
 
+def _photo_face_without_embedding(registry, face_id: str) -> dict:
+    bbox = registry.get_face_bbox(face_id)
+    return {
+        "face_id": face_id,
+        "bbox": bbox,
+        "face_index": None,
+        "det_score": 0.0,
+        "quality": 0.0,
+        "missing_artifacts": not bbox,
+    }
+
+
 _photo_dimensions_cache = None
 
 
@@ -3849,17 +3861,9 @@ def _build_caches():
                         if face:
                             merged_faces.append(face)
                             continue
-                        missing_artifacts += 1
-                        merged_faces.append(
-                            {
-                                "face_id": face_id,
-                                "bbox": [],
-                                "face_index": None,
-                                "det_score": 0.0,
-                                "quality": 0.0,
-                                "missing_artifacts": True,
-                            }
-                        )
+                        face = _photo_face_without_embedding(photo_registry, face_id)
+                        missing_artifacts += face["missing_artifacts"]
+                        merged_faces.append(face)
                     _photo_cache[photo_id]["faces"] = merged_faces
                     if missing_artifacts:
                         _photo_cache[photo_id]["missing_face_artifacts"] = missing_artifacts
@@ -3902,14 +3906,7 @@ def _build_caches():
                     continue
                 registered_ids = filename_to_face_ids_ordered.get(fname, [])
                 placeholder_faces = [
-                    {
-                        "face_id": face_id,
-                        "bbox": [],
-                        "face_index": None,
-                        "det_score": 0.0,
-                        "quality": 0.0,
-                        "missing_artifacts": True,
-                    }
+                    _photo_face_without_embedding(photo_registry, face_id)
                     for face_id in registered_ids
                 ]
                 photo_data = {
@@ -3924,8 +3921,9 @@ def _build_caches():
                     photo_data.update(metadata)
                 if fname in filename_to_registry_order:
                     photo_data["photo_index_order"] = filename_to_registry_order[fname]
-                if placeholder_faces:
-                    photo_data["missing_face_artifacts"] = len(placeholder_faces)
+                missing_artifacts = sum(face["missing_artifacts"] for face in placeholder_faces)
+                if missing_artifacts:
+                    photo_data["missing_face_artifacts"] = missing_artifacts
                 _photo_cache[cache_id] = photo_data
         except Exception as e:
             logging.error(f"Failed to merge photo registry data into cache: {e}")

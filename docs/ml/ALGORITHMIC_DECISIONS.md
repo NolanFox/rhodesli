@@ -2977,3 +2977,5 @@ query.
 ## AD-253: Human-verification provenance for archive evaluations (2026-11-30)
 
 Retain legacy threshold metrics as diagnostics and add aggregate-only and human-verified-only modes. The checked-in annotation fixture includes candidates attached to confirmed identities, so confirmed parent state alone is inadequate for benchmark truth. Keep the existing detection and matching models and human gatekeeper. Reject invalid or empty boxes during crop generation, and require local review bundles to contain readable originals and emitted crops. See the controlled archive recovery baseline for counts and benchmark limitations.
+
+Approved publication boxes are read from the canonical Postgres photo-face record when the archive serves a region without an embedding. This supports visual review while leaving the recognition index and the human identity records outside publication.

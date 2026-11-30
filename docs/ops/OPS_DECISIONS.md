@@ -402,4 +402,8 @@ This document records deployment, infrastructure, and operational decisions for 
 
 ## OD-016: Named-batch recovery (controlled archive recovery, 2026-11-30)
 
-Stage administrator uploads on the existing protected volume, record the batch in Postgres, and prepare one checksummed job offline. Keep the maintenance switch intact during rehearsal. The legacy flat download and bulk Git push cannot verify storage and Postgres publication for a single job. No migration, new service, or production write is part of this candidate. See [recovery evidence](../session_context/controlled-archive-recovery-2026-11-30.md).
+Stage administrator uploads on the existing protected volume, record the batch in Postgres, and prepare one checksummed job offline. Keep the maintenance switch intact during rehearsal. The legacy flat download and bulk Git push cannot verify storage and Postgres publication for a single job. The recovery candidate uses no new service. Production migrations and writes remain gated. See [recovery evidence](../session_context/controlled-archive-recovery-2026-11-30.md).
+
+## OD-017: Atomic catalog publication for one approved public batch (2026-11-30)
+
+Require release approval over exact derivative bytes, public provenance fields and the destination. Use create-only object writes and hash readback before inserting photo, region and community membership in a single service-role Postgres transaction. Verify the committed rows in a separate request. Retries reuse identical objects and rows. A failed catalog transaction can leave approved bytes without a listing. Retain the source and keep the publication receipt separate from the browser confirmation. [Publication procedure](PIPELINE.md#publish-a-reviewed-public-batch) [Cloudflare R2 conditional writes](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)
