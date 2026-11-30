@@ -1,5 +1,6 @@
 """Request-boundary coverage for the closed archive and its offline upload path."""
 
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ from zipfile import ZipFile
 import pytest
 from PIL import Image
 
-from scripts.prepare_staged_upload import prepare_batch
+from scripts.prepare_staged_upload import prepare_batch, prepare_legacy_manifest
 
 
 @pytest.fixture
@@ -207,9 +208,43 @@ def test_invalid_batch_leaves_no_visible_files(client, auth_enabled, admin_user,
     assert not list((open_uploads / "staging").iterdir())
 
 
-def test_private_manifest_preserves_asset_reference_and_review_history(tmp_path, monkeypatch):
-    import hashlib
+def test_legacy_batch_recovery_pins_bytes_and_preserves_sidecar(tmp_path, monkeypatch):
+    job_id = "a1b2c3d4"
+    staged = tmp_path / job_id
+    staged.mkdir()
+    original = png_bytes()
+    sidecar = json.dumps({
+        "job_id": job_id, "files": ["historical.png"], "source": "Synthetic legacy fixture",
+        "collection": "Fixture collection", "uploaded_at": "2026-11-30T00:00:00Z",
+    }).encode()
+    (staged / "historical.png").write_bytes(original)
+    (staged / "_metadata.json").write_bytes(sidecar)
+    approval_path = tmp_path / "legacy-approval.json"
+    approval_path.write_text(json.dumps({
+        "schema": "rhodesli-legacy-intake/1", "scope": "public-archive-review", "reviewed_by": "Fixture reviewer",
+        "authority_ref": "fixture-source", "job_id": job_id, "batch_dir": job_id,
+        "community_id": "6cf0f714-7dc1-41af-9b14-7e453ab66a39", "sidecar_sha256": hashlib.sha256(sidecar).hexdigest(),
+        "files": [{"filename": "historical.png", "sha256": hashlib.sha256(original).hexdigest()}],
+    }))
+    monkeypatch.setattr("scripts.prepare_staged_upload.extract_faces", lambda *args, **kwargs: ([], 40, 30))
+    bundle = tmp_path / "legacy-bundle"
 
+    result = prepare_legacy_manifest(approval_path, bundle)
+    receipt = json.loads((bundle / "receipt.json").read_text())
+
+    assert len(result["photo_ids"]) == 1
+    assert receipt["job_id"] == job_id
+    assert receipt["batch_manifest"][0]["original_filename"] == "historical.png"
+    assert receipt["legacy_intake"]["sidecar_sha256"] == hashlib.sha256(sidecar).hexdigest()
+    assert (staged / "_metadata.json").read_bytes() == sidecar
+    assert (staged / "historical.png").read_bytes() == original
+    (staged / "historical.png").write_bytes(png_bytes("blue"))
+    with pytest.raises(ValueError, match="approved digest"):
+        prepare_legacy_manifest(approval_path, tmp_path / "unapproved")
+    assert not (tmp_path / "unapproved").exists()
+
+
+def test_private_manifest_preserves_asset_reference_and_review_history(tmp_path, monkeypatch):
     from scripts.prepare_staged_upload import prepare_private_manifest
     from scripts.record_photo_review import record_decision
 

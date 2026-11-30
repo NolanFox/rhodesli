@@ -2983,3 +2983,7 @@ Approved publication boxes are read from the canonical Postgres photo-face recor
 ## AD-254: Keep image-date reviews across later model proposals (2026-11-30)
 
 Record an administrator's accepted date in an append-only Postgres ledger keyed to the canonical photo. Check the date the reviewer saw before accepting the request. The photo, search, and timeline views use the accepted date. Model reruns can continue to update proposals and other metadata. Retain historical local correction logs for audit and deliberate reconciliation.
+
+## AD-255: Approved human boxes as the detection denominator (2026-11-30)
+
+Use one-to-one matching that maximizes the number of boxes meeting the stated overlap threshold before breaking ties by overlap. Check the source digest and displayed geometry. Count invalid proposals as false positives and report clipped boxes and decoded crop coverage. Exclude unresolved images from quality denominators and report their coverage. Exact duplicate bytes cannot enter the denominator twice. The synthetic fixture verifies the measurement code. Historical quality still needs a reviewed holdout.

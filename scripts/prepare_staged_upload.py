@@ -9,6 +9,7 @@ from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
+from uuid import UUID
 from zipfile import ZipFile
 
 from PIL import Image, ImageOps
@@ -146,6 +147,8 @@ def prepare_batch(batch_dir: Path, destination: Path) -> dict:
             "original_names": provenance,
             "input_outcomes": input_outcomes,
         }
+        if "legacy_intake" in metadata:
+            receipt["legacy_intake"] = metadata["legacy_intake"]
         (workspace / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         workspace.rename(destination)
     return result
@@ -201,11 +204,90 @@ def prepare_private_manifest(manifest_path: Path, destination: Path) -> dict:
         return prepare_batch(batch, destination)
 
 
+def prepare_legacy_manifest(approval_path: Path, destination: Path) -> dict:
+    """Recover one approved pre-manifest batch without modifying its staged files."""
+    approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    if (
+        approval.get("schema") != "rhodesli-legacy-intake/1"
+        or approval.get("scope") != "public-archive-review"
+        or not approval.get("reviewed_by", "").strip()
+        or not approval.get("authority_ref", "").strip()
+    ):
+        raise ValueError("A public archive custody review is required for a legacy batch.")
+    source = (approval_path.parent / approval["batch_dir"]).resolve(strict=True)
+    job_id = approval["job_id"]
+    if source.name != job_id or not re.fullmatch(r"[0-9a-f]{8}|[0-9a-f]{32}", job_id):
+        raise ValueError("Legacy staging folder and approved job ID must match.")
+    sidecar_path = source / "_metadata.json"
+    if sidecar_path.is_symlink() or not sidecar_path.is_file():
+        raise ValueError("Legacy metadata must be a regular file in the selected batch.")
+    sidecar = sidecar_path.read_bytes()
+    sidecar_hash = hashlib.sha256(sidecar).hexdigest()
+    if sidecar_hash != approval["sidecar_sha256"]:
+        raise ValueError("Legacy metadata differs from the approved sidecar.")
+    legacy = json.loads(sidecar)
+    files = approval["files"]
+    approved_names = {item["filename"] for item in files}
+    if (
+        legacy.get("job_id") != job_id or "manifest" in legacy
+        or not 1 <= len(files) <= ITEM_LIMIT or len(approved_names) != len(files)
+        or set(legacy["files"]) != approved_names
+        or {entry.name for entry in source.iterdir()} != approved_names | {"_metadata.json"}
+    ):
+        raise ValueError("Approve exactly the complete pre-manifest batch.")
+    community = str(UUID(approval["community_id"]))
+    if destination.exists():
+        raise FileExistsError(f"Choose a new destination: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "job_id": job_id,
+        "source": legacy.get("source", ""),
+        "collection": legacy.get("collection", ""),
+        "source_url": legacy.get("source_url", ""),
+        "community_id": community,
+        "uploader_email": legacy.get("uploader_email", ""),
+        "uploaded_at": legacy["uploaded_at"],
+        "manifest": [],
+        "legacy_intake": {
+            "sidecar_sha256": sidecar_hash,
+            "authority_ref": approval["authority_ref"],
+            "reviewed_by": approval["reviewed_by"],
+        },
+    }
+    total_bytes = 0
+    with TemporaryDirectory(prefix=".legacy-intake-", dir=destination.parent) as working:
+        batch = Path(working) / job_id
+        batch.mkdir(mode=0o700)
+        for index, item in enumerate(sorted(files, key=lambda row: row["filename"])):
+            name = item["filename"]
+            origin = source / name
+            if Path(name).name != name or name.startswith(".") or origin.is_symlink() or not origin.is_file():
+                raise ValueError("Legacy entries must be regular files in the selected batch.")
+            with origin.open("rb") as file:
+                content = file.read(FILE_LIMIT + 1)
+            digest = hashlib.sha256(content).hexdigest()
+            total_bytes += len(content)
+            if len(content) > FILE_LIMIT or total_bytes > BATCH_LIMIT or digest != item["sha256"]:
+                raise ValueError("Legacy original differs from the approved digest or exceeds the size limit.")
+            prepared_name = f"{job_id}-legacy-{index + 1}{origin.suffix.lower()}"
+            (batch / prepared_name).write_bytes(content)
+            metadata["manifest"].append({
+                "filename": prepared_name,
+                "original_filename": name,
+                "bytes": len(content),
+                "sha256": digest,
+            })
+        (batch / "_metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+        return prepare_batch(batch, destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batch_dir", type=Path, help="Staged job directory or an approved local manifest.")
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--approved-local", action="store_true", help="Read one approved local manifest.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--approved-local", action="store_true", help="Read one approved private manifest.")
+    mode.add_argument("--approved-legacy", action="store_true", help="Read one approved legacy staging manifest.")
     parser.add_argument("--execute", action="store_true", help="Run local detection and write the review bundle.")
     args = parser.parse_args()
     destination = args.destination.resolve()
@@ -214,7 +296,11 @@ def main():
     if not args.execute:
         print("Dry run. Use --execute to prepare the specified batch offline.")
         return
-    prepare = prepare_private_manifest if args.approved_local else prepare_batch
+    prepare = prepare_batch
+    if args.approved_local:
+        prepare = prepare_private_manifest
+    elif args.approved_legacy:
+        prepare = prepare_legacy_manifest
     result = prepare(args.batch_dir, destination)
     print(f"Prepared {len(result['photo_ids'])} photo(s) for review in {destination}.")
 

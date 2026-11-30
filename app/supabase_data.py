@@ -1840,6 +1840,26 @@ def add_photo_to_community(photo_id: str, community_id: str) -> bool:
         return False
 
 
+def verify_archive_publication(receipt: dict) -> bool:
+    """Read back the exact publication catalog rows without auto-promoting a batch."""
+    client = get_supabase_client()
+    if not client:
+        return False
+    photos = receipt["catalog_photos"]
+    try:
+        result = client.rpc("publish_archive_batch", {
+            "p_community_id": receipt["community_id"],
+            "p_community_slug": receipt["community_slug"],
+            "p_job_id": receipt["job_id"],
+            "p_photos": photos,
+            "p_verify_only": True,
+        }).execute()
+        return result.data == len(photos)
+    except _SUPABASE_ERRORS:
+        logger.warning("The staged batch's publication catalog could not be verified")
+        return False
+
+
 def add_identity_to_community(identity_id: str, community_id: str, is_primary: bool = False) -> bool:
     """Add an identity to a community (identity_communities table). Returns success."""
     sb = get_supabase_client()

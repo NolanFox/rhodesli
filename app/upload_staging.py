@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import re
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -98,3 +99,34 @@ async def prepare_uploads(files, draft, job_id, *, unique_names):
             "sha256": hashlib.sha256(data).hexdigest(),
         })
     return manifest
+
+
+def stage_manifest_digest(manifest: list) -> str:
+    serialized = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
+
+
+def check_publication_receipt(data: bytes, upload: dict) -> dict:
+    """Validate that the operator's receipt covers this complete staged job."""
+    receipt = json.loads(data)
+    if (
+        receipt["schema"] != "rhodesli-publication-receipt/1"
+        or receipt["job_id"] != upload["job_id"]
+        or receipt["community_id"] != upload["community_id"]
+        or receipt["community_slug"] != upload["community_slug"]
+        or receipt["stage_manifest_sha256"] != stage_manifest_digest(upload["manifest"])
+        or receipt["complete_batch"] is not True
+        or not re.fullmatch(r"[0-9a-f]{64}", receipt["approval_sha256"])
+    ):
+        raise ValueError("The publication receipt does not cover this full batch.")
+    photos = receipt["catalog_photos"]
+    if not 1 <= len(photos) <= ITEM_LIMIT or [photo["photo_id"] for photo in photos] != receipt["photo_ids"]:
+        raise ValueError("The publication receipt has invalid photo references.")
+    expected = {photo["path"] for photo in photos}
+    expected.update(f"crops/{face['face_id']}.jpg" for photo in photos for face in photo["faces"])
+    objects = receipt["objects"]
+    if len(objects) != len(expected) or {obj["key"] for obj in objects} != expected or not all(
+        re.fullmatch(r"[0-9a-f]{64}", obj["sha256"]) for obj in objects
+    ):
+        raise ValueError("The publication receipt is missing verified object references.")
+    return receipt

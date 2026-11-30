@@ -86,6 +86,7 @@ def test_stage_and_preview_after_refresh(page, archive_browser_server, width):
     page.wait_for_url("**/admin/pending")
     page.reload(wait_until="domcontentloaded")
     page.get_by_text("Synthetic collection").first.wait_for()
+    assert page.get_by_label("Publication receipt").is_visible()
     staged = page.locator("img[src*='staging-preview']").first
     staged.scroll_into_view_if_needed()
     response = page.request.get(url + staged.get_attribute("src"))

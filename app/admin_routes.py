@@ -621,7 +621,21 @@ def get(request, sess=None):
                     Span(
                         "Staged", cls="px-2 py-1 bg-indigo-600/30 text-indigo-300 text-xs font-bold rounded uppercase"
                     ),
-                    Button(
+                    Form(
+                        Label("Publication receipt", fr=f"publication-receipt-{job_id}", cls="text-xs text-slate-300"),
+                        Input(
+                            type="file", name="publication_receipt", id=f"publication-receipt-{job_id}",
+                            accept="application/json,.json", required=True, cls="block w-full max-w-xs text-xs",
+                        ),
+                        Button(
+                            "Verify and Mark Processed", type="submit",
+                            cls="min-h-[44px] px-3 bg-green-700 text-white text-xs font-medium rounded hover:bg-green-600",
+                        ),
+                        P(id=f"publication-feedback-{job_id}", role="status", cls="text-xs text-slate-300"),
+                        method="post", action=f"/admin/pending/{job_id}/mark-processed", enctype="multipart/form-data",
+                        hx_post=f"/admin/pending/{job_id}/mark-processed", hx_encoding="multipart/form-data",
+                        hx_target=f"#publication-feedback-{job_id}", cls="space-y-2 max-w-full",
+                    ) if item.get("manifest") else Button(
                         "Mark Processed",
                         hx_post=f"/admin/pending/{job_id}/mark-processed",
                         hx_target=f"#pending-card-{job_id}",
@@ -1570,7 +1584,7 @@ def _cleanup_orphaned_identities_for_upload(upload: dict) -> list[str]:
 
 
 @rt("/admin/pending/{job_id}/mark-processed")
-def post(job_id: str, sess=None):
+def post(job_id: str, publication_receipt: UploadFile = None, sess=None):
     """Mark a staged upload as processed. Requires admin."""
     denied = _main_mod._check_admin(sess)
     if denied:
@@ -1590,6 +1604,26 @@ def post(job_id: str, sess=None):
             cls="p-3 bg-slate-800/50 border border-slate-700/50 rounded-lg",
         )
 
+    if upload.get("manifest"):
+        from app.supabase_data import verify_archive_publication
+        from app.upload_staging import check_publication_receipt
+
+        if publication_receipt is None:
+            return P("Attach the verified publication receipt before marking this batch processed.", role="status")
+        try:
+            max_receipt = 4 * 1024 * 1024
+            data = publication_receipt.file.read(max_receipt + 1)
+            if len(data) > max_receipt:
+                raise ValueError("The publication receipt is too large.")
+            receipt = check_publication_receipt(data, upload)
+        except (KeyError, OSError, TypeError, ValueError):
+            return P("The receipt does not cover this full staged batch.", role="status")
+        if not verify_archive_publication(receipt):
+            return P("The catalog did not confirm these published photos. Check the receipt and retry.", role="status")
+        upload["publication"] = {
+            key: receipt[key] for key in ("approval_sha256", "stage_manifest_sha256", "photo_ids", "objects")
+        }
+
     upload["status"] = "processed"
     upload["processed_at"] = datetime.now(timezone.utc).isoformat()
     user = get_current_user(sess or {})
@@ -1600,9 +1634,11 @@ def post(job_id: str, sess=None):
         if not sync_pending_upload(job_id, upload):
             return Response("Unable to update the upload receipt. Retry.", status_code=503)
     _main_mod._save_pending_uploads(pending)
+    if upload.get("publication"):
+        _main_mod._invalidate_all_caches()
 
     file_count = upload.get("file_count", len(upload.get("files", [])))
-    return Div(
+    summary = Div(
         Div(
             Span("Processed", cls="text-green-400 text-xs font-bold uppercase"),
             Span(" | ", cls="text-slate-600"),
@@ -1612,6 +1648,9 @@ def post(job_id: str, sess=None):
         ),
         cls="p-3 bg-green-900/20 border border-green-500/30 rounded-lg",
     )
+    if upload.get("publication"):
+        return HTMLResponse(to_xml(summary), headers={"HX-Retarget": f"#pending-card-{job_id}", "HX-Reswap": "outerHTML"})
+    return summary
 
 
 @rt("/admin/pending/batch-approve")

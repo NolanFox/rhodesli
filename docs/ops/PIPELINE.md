@@ -12,6 +12,14 @@ python -m scripts.prepare_staged_upload PRIVATE_DOWNLOAD_ROOT/JOB_ID PRIVATE_REV
 
 Open the bundle's `review.html` and inspect its provenance and duplicate disposition in `receipt.json`. Retain originals while checking storage and Postgres publication in the authorized rehearsal environment. A staged or prepared job is still awaiting publication. Mark only the selected job processed after independently verifying its publication receipt.
 
+For a pre-manifest batch, keep the downloaded directory intact. A separate approval with `schema` set to `rhodesli-legacy-intake/1` and `scope` set to `public-archive-review` must bind `job_id`, `batch_dir`, `community_id`, `sidecar_sha256`, `reviewed_by`, `authority_ref` and the exact `files` list of filenames and SHA-256 values. Keep these records in the review workspace. Apply the same rights and provenance review as for new intake before considering publication.
+
+```sh
+python -m scripts.prepare_staged_upload LEGACY_APPROVAL.json PRIVATE_REVIEW_ROOT/BUNDLE --approved-legacy --execute
+```
+
+The legacy path verifies the whole pinned batch and builds a new review bundle. The original directory and sidecar stay available for reconciliation. The later public release manifest remains required for publication.
+
 ## Access and storage
 
 The download command uses the existing `RHODESLI_SYNC_TOKEN`. Offline preparation uses local InsightFace model files. It does not require an R2 write key or a remote ML service. Use an approved restricted directory with enough free space for the compressed originals and expanded image bytes.
@@ -33,7 +41,7 @@ python -m scripts.publish_archive_batch BATCH_BUNDLE RELEASE.json --execute --re
 
 The first command verifies the local inputs. Execution requires a release-authorized destination and explicit `RHODESLI_PUBLICATION_*` configuration. It verifies that the catalog confirms a public destination, creates immutable media objects, reads them back, and commits the photo, region, and community rows in one transaction. Identical retries reuse the stored media. A conflicting destination object or catalog row stops the batch. Approved objects may remain after a rollback of the catalog transaction.
 
-Use a fresh application process or invalidate its existing archive caches in the approved environment. Open the normal photo routes and decode the newly published photo, its approved crops and an existing archive control. The script's receipt documents media and catalog readback. The browser confirmation is separate evidence for marking that batch processed. Preserve the staged originals and keep the live maintenance switch in place until the release checks are complete.
+Use a fresh application process or invalidate its existing archive caches in the approved environment. Open the normal photo routes and decode the newly published photo, its approved crops and an existing archive control. Then attach the script's publication receipt to the selected job in Pending Uploads. Rhodesli reads the committed catalog rows again and marks a checksummed batch processed only when the receipt covers the whole batch. A partial batch remains staged. Preserve the originals and keep the live maintenance switch in place until the release checks are complete.
 
 ## Recovery rehearsal
 

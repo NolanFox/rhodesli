@@ -187,3 +187,45 @@ def test_publish_denies_target_before_writing_objects(approved_batch):
     with pytest.raises(ValueError, match="Private destination"):
         publish(publication, R2PublicationStore(storage, "rehearsal"), SimpleNamespace(check_community=blocked))
     assert not storage.objects
+
+
+def test_mark_processed_requires_complete_verified_publication_receipt(
+    client, auth_enabled, admin_user, approved_batch, tmp_path, monkeypatch
+):
+    from app import main
+
+    publication = build_publication(*approved_batch)
+    storage = FixtureStore()
+    catalog = SupabasePublicationCatalog(FixtureCatalog(storage, publication))
+    receipt = publish(publication, R2PublicationStore(storage, "rehearsal"), catalog)
+    prepared = json.loads((approved_batch[0] / "receipt.json").read_text())
+    upload = {
+        "job_id": publication.job_id,
+        "community_id": publication.community_id,
+        "community_slug": publication.community_slug,
+        "status": "staged",
+        "manifest": prepared["batch_manifest"],
+    }
+    monkeypatch.setattr(main, "data_path", tmp_path)
+    main._save_pending_uploads({"uploads": {publication.job_id: upload}})
+    route = f"/admin/pending/{publication.job_id}/mark-processed"
+
+    def submit(payload):
+        return client.post(
+            route, files={"publication_receipt": ("receipt.json", json.dumps(payload), "application/json")}
+        )
+
+    assert "Attach the verified publication receipt" in client.post(route).text
+    assert "does not cover" in submit({**receipt, "complete_batch": False}).text
+    assert "does not cover" in submit({**receipt, "stage_manifest_sha256": "0" * 64}).text
+    monkeypatch.setattr("app.supabase_data.verify_archive_publication", lambda row: False)
+    assert "catalog did not confirm" in submit(receipt).text
+    assert main._load_pending_uploads()["uploads"][publication.job_id]["status"] == "staged"
+
+    monkeypatch.setattr("app.supabase_data.verify_archive_publication", lambda row: row == receipt)
+    response = submit(receipt)
+    assert "Processed" in response.text
+    assert response.headers["HX-Retarget"] == f"#pending-card-{publication.job_id}"
+    updated = main._load_pending_uploads()["uploads"][publication.job_id]
+    assert updated["status"] == "processed"
+    assert updated["publication"]["photo_ids"] == receipt["photo_ids"]

@@ -16,7 +16,7 @@ from uuid import UUID
 
 from PIL import Image
 
-from app.upload_staging import BATCH_LIMIT, FILE_LIMIT, ITEM_LIMIT, validate_upload
+from app.upload_staging import BATCH_LIMIT, FILE_LIMIT, ITEM_LIMIT, stage_manifest_digest, validate_upload
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ class Publication:
     community_slug: str
     destination: dict
     approval_sha256: str
+    stage_manifest_sha256: str
+    complete_batch: bool
     photos: tuple[dict, ...]
     objects: tuple[ApprovedObject, ...]
     prepared_to_published: tuple[tuple[str, str], ...]
@@ -170,6 +172,8 @@ def build_publication(bundle: Path, approval_path: Path) -> Publication:
         slug,
         destination,
         hashlib.sha256(approval_bytes).hexdigest(),
+        stage_manifest_digest(receipt["batch_manifest"]),
+        approved_ids == prepared.keys(),
         tuple(photos),
         tuple(objects),
         tuple(allocations),
@@ -192,8 +196,12 @@ def publish(publication: Publication, store, catalog) -> dict:
         "schema": "rhodesli-publication-receipt/1",
         "job_id": publication.job_id,
         "community_id": publication.community_id,
+        "community_slug": publication.community_slug,
         "approval_sha256": publication.approval_sha256,
+        "stage_manifest_sha256": publication.stage_manifest_sha256,
+        "complete_batch": publication.complete_batch,
         "photo_ids": [row["photo_id"] for row in publication.photos],
+        "catalog_photos": list(publication.photos),
         "prepared_to_published": dict(publication.prepared_to_published),
         "objects": [{"key": item.key, "sha256": item.sha256} for item in publication.objects],
         "verified_at": datetime.now(timezone.utc).isoformat(),

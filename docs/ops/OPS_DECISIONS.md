@@ -411,3 +411,7 @@ Require release approval over exact derivative bytes, public provenance fields a
 ## OD-018: Restrict archive audit reads before enabling durable date review (2026-11-30)
 
 Keep existing audit rows and preserve service-role reads and writes. Restrict audit history and the date review ledger to the authorized server role. Rehearse the grant assertions before applying the migration. The application needs the ledger read function before this revision is deployed. Historical volume-only corrections require provenance review before a backfill.
+
+## OD-019: Reconcile older batches with pinned intake and publication receipts (2026-11-30)
+
+Review one older batch in a separate workspace after binding the complete legacy sidecar and original files to checksums. Keep the staged directory intact. For checksummed intake, the Pending Uploads action requires a complete publication receipt bound to the same manifest and verifies the committed catalog again. Partial publication keeps the batch visible for further review.
