@@ -187,6 +187,11 @@ async def post(request):
     if denied:
         return denied
 
+    from app.archive_access import hosted_archive
+
+    if hosted_archive():
+        return Response("Use the named custody and verified publication workflow.", status_code=409)
+
     body = await request.json()
     pending = _main_mod._load_pending_uploads()
 

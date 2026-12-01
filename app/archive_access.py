@@ -52,6 +52,13 @@ def hosted_archive():
     return bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR"))
 
 
+def legacy_custody_hold(upload):
+    return hosted_archive() and not upload.get("manifest")
+
+
+LEGACY_CUSTODY_MESSAGE = "Held for custody review. A named recovery and separate release approval are required."
+
+
 def legacy_image_intake_available():
     return not archive_uploads_paused() and not hosted_archive()
 

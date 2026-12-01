@@ -215,7 +215,9 @@ def test_snapshot_mutation_after_read_fails_before_private_or_public_receipt(tmp
     private = workspace / "reports"
     private.mkdir(mode=0o700)
     map_path = private / "never-written.json"
-    read_file = inspect._read_file
+    from scripts import staging_source_snapshot
+
+    read_file = staging_source_snapshot._read_file
 
     def read_then_mutate(fd, name, expected, capture):
         result = read_file(fd, name, expected, capture)
@@ -223,7 +225,7 @@ def test_snapshot_mutation_after_read_fails_before_private_or_public_receipt(tmp
             early.write_bytes(b"mutated!")
         return result
 
-    monkeypatch.setattr(inspect, "_read_file", read_then_mutate)
+    monkeypatch.setattr(staging_source_snapshot, "_read_file", read_then_mutate)
     with pytest.raises(SystemExit):
         inspect.main(["--root", str(root), "--write-private-map", str(map_path)])
     result = capsys.readouterr()

@@ -64,10 +64,11 @@ def local_network(event, arguments):
 
 def isolated_context(browser, *origins, **options):
     context = browser.new_context(**options, service_workers='block')
+    allowed = {f'{url.scheme}://{url.netloc}' for url in map(urlsplit, origins)}
 
     def route_request(route):
         url = urlsplit(route.request.url)
-        if f'{url.scheme}://{url.netloc}' in origins:
+        if f'{url.scheme}://{url.netloc}' in allowed:
             route.continue_()
         else:
             route.abort()
@@ -264,7 +265,7 @@ def wait_server(server):
     raise AssertionError('FastHTML fixture server did not start')
 
 
-def run(port, state):
+def run(port, state, *, native=None):
     stage_parent = state / 'app'
     stage_parent.mkdir()
     os.environ.update(RHODESLI_SKIP_DOTENV='1', NO_ALBUMENTATIONS_UPDATE='1', SESSION_SECRET=SECRET,
@@ -277,19 +278,26 @@ def run(port, state):
     from scripts import download_staged
     from scripts.prepare_staged_upload import prepare_batch
 
-    catalog_api = CatalogApi(port)
+    catalog_api = native.catalog if native else CatalogApi(port)
     storage_root = state / 'objects'
     (storage_root / 'raw_photos').mkdir(parents=True)
     with Image.new('RGB', (32, 24), 'green') as image:
         image.save(storage_root / 'raw_photos/existing.jpg', 'JPEG')
     old_hash = sha256((storage_root / 'raw_photos/existing.jpg').read_bytes()).hexdigest()
     old_metadata = query(port, "SELECT * FROM public.photos WHERE photo_id='existing-photo'")
-    server_objects = ThreadingHTTPServer(('127.0.0.1', 0), partial(SimpleHTTPRequestHandler, directory=str(storage_root)))
-    object_thread = threading.Thread(target=server_objects.serve_forever, daemon=True)
+    server_objects = object_thread = None
+    if native:
+        native.s3.put_object(Bucket='rehearsal', Key='raw_photos/existing.jpg', ContentType='image/jpeg',
+                             Body=(storage_root / 'raw_photos/existing.jpg').read_bytes())
+        objects = f'{native.s3_url}/rehearsal'
+    else:
+        server_objects = ThreadingHTTPServer(('127.0.0.1', 0), partial(SimpleHTTPRequestHandler, directory=str(storage_root)))
+        object_thread = threading.Thread(target=server_objects.serve_forever, daemon=True)
+        objects = f'http://127.0.0.1:{server_objects.server_port}'
+    store = R2PublicationStore(native.s3 if native else LocalObjectStore(storage_root), 'rehearsal')
     sock = socket.socket()
     sock.bind(('127.0.0.1', 0))
     base = f'http://127.0.0.1:{sock.getsockname()[1]}'
-    objects = f'http://127.0.0.1:{server_objects.server_port}'
     server = uvicorn.Server(uvicorn.Config(main.app, lifespan='off', log_level='error', loop='asyncio', proxy_headers=False))
     server_thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
     try:
@@ -304,7 +312,8 @@ def run(port, state):
             stack.enter_context(patch.object(download_staged, 'SITE_URL', base))
             main._invalidate_all_caches()
             assert query(port, 'SELECT * FROM public.pending_uploads') == []
-            object_thread.start()
+            if object_thread is not None:
+                object_thread.start()
             server_thread.start()
             wait_server(server)
             original = png()
@@ -315,23 +324,24 @@ def run(port, state):
                 ])
                 try:
                     return browser_flow(browser, base, objects, port, state, stage_parent, catalog_api,
-                                        storage_root, old_metadata, old_hash, original, original_hash,
-                                        prepare_batch, download_staged)
+                                        store, old_metadata, old_hash, original, original_hash,
+                                        prepare_batch, download_staged, native=native)
                 finally:
                     browser.close()
     finally:
         server.should_exit = True
         if server_thread.ident is not None:
             server_thread.join(timeout=8)
-        if object_thread.ident is not None:
-            server_objects.shutdown()
-            object_thread.join(timeout=5)
-        server_objects.server_close()
+        if server_objects is not None:
+            if object_thread.ident is not None:
+                server_objects.shutdown()
+                object_thread.join(timeout=5)
+            server_objects.server_close()
         sock.close()
 
 
-def browser_flow(browser, base, objects, port, state, stage_parent, api, storage_root, old_metadata, old_hash,
-                 original, original_hash, prepare_batch, download):
+def browser_flow(browser, base, objects, port, state, stage_parent, api, store, old_metadata, old_hash,
+                 original, original_hash, prepare_batch, download, *, native=None):
     admin = isolated_context(browser, base, objects, viewport={'width': 390, 'height': 900})
     page = admin.new_page()
     upload_url = f'{base}/c/fixture/upload'
@@ -380,13 +390,16 @@ def browser_flow(browser, base, objects, port, state, stage_parent, api, storage
     with patch.object(supabase_data, 'get_supabase_client', wraps=supabase_data.get_supabase_client) as provider_lookup:
         assert prepare_batch(downloaded, bundle, detector=detect_fixture)['status'] == 'success'
         provider_lookup.assert_not_called()
-    publication = approve(bundle, state, job, base, objects)
+    publication = approve(bundle, state, job, native.catalog_url if native else base,
+                          native.s3_url if native else objects)
     assert publication.stage_manifest_sha256 == stage_manifest_digest(db_intake['manifest']) and publication.complete_batch
-    store = R2PublicationStore(LocalObjectStore(storage_root), 'rehearsal')
     catalog = SupabasePublicationCatalog(api)
+    native_checks = native.check_conflict(publication, catalog, port) if native else {}
     receipt = publish(publication, store, catalog)
     new_id, = receipt['photo_ids']
     assert publish(publication, store, catalog)['objects'] == receipt['objects']
+    if native:
+        native_checks.update(native.check_permissions_and_retry(publication))
     assert query(port, 'SELECT photo_id FROM public.photo_communities WHERE community_id=%s ORDER BY photo_id', (COMMUNITY,)) == [
         {'photo_id': 'existing-photo'}, {'photo_id': new_id},
     ]
@@ -430,7 +443,7 @@ def browser_flow(browser, base, objects, port, state, stage_parent, api, storage
         'offline_prepare_provider_lookups': provider_lookup.call_count, 'published_catalog_photos': 1,
         'published_region_crops': len(faces), 'identical_publication_retry': True,
         'fresh_browser_verified_assets': len(view_cases) + 1, 'preexisting_row_unchanged': True,
-        'processed_in_same_database_receipt': True, 'retained_staged_original': True,
+        'processed_in_same_database_receipt': True, 'retained_staged_original': True, **native_checks,
     }
 
 
@@ -473,7 +486,7 @@ def main():
     shutil.copyfile(ROOT / fixture.name, fixture)
     (state / 'node_modules').symlink_to(modules, target_is_directory=True)
     migrations = REPO / 'supabase' / 'migrations'
-    args = [node, str(fixture), *(str(migrations / name) for name in MIGRATIONS)]
+    args = [node, str(fixture), str(ROOT / 'fixture_schema.sql'), *(str(migrations / name) for name in MIGRATIONS)]
     checkout = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
     tracked_patch = subprocess.check_output(['git', 'diff', '--binary', 'HEAD'], cwd=REPO)
     local_env = {key: os.environ[key] for key in ('HOME', 'PATH', 'PLAYWRIGHT_BROWSERS_PATH') if key in os.environ}

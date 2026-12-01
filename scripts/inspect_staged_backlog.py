@@ -2,104 +2,24 @@
 """Inspect a saved staged-upload listing or an authorized local staging copy offline."""
 
 import argparse
-import hashlib
 import json
 import os
-import re
 import secrets
-import stat
 from collections import Counter, defaultdict
-from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+
+from scripts.staging_source_snapshot import (
+    JOB_ID, METADATA, SHA256, SNAPSHOT_SCHEMA, StagedFile,
+    _absolute, _checksums, _open_directory, _plain_name, _read_file, _token, read_local_copy,
+)
 
 from app.upload_staging import BATCH_LIMIT, FILE_LIMIT, IMAGE_FORMATS, ITEM_LIMIT
 
 
-JOB_ID = re.compile(r"[0-9a-f]{8}|[0-9a-f]{32}")
-SHA256 = re.compile(r"[0-9a-f]{64}")
-METADATA = "_metadata.json"
 ROUTING_SIDECAR = "rhodes_inbox_slug.txt"
 MEDIA_SUFFIXES = set(IMAGE_FORMATS) | {".zip"}
-SNAPSHOT_SCHEMA = "rhodesli-staging-checksums/1"
 REPORT_SCHEMA = "rhodesli-staging-inspection/1"
-SIDECAR_LIMIT = 1024 * 1024
 JSON_LIMIT = 32 * 1024 * 1024
-DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-
-
-@dataclass(frozen=True)
-class StagedFile:
-    size: int
-    digest: str | None = None
-    payload: bytes | None = None
-
-
-class FileState(NamedTuple):
-    device: int
-    inode: int
-    mode: int
-    links: int
-    size: int
-    modified_ns: int
-    changed_ns: int
-
-
-def _absolute(path):
-    if ".." in path.parts:
-        raise ValueError("Traversal components are outside the staging inspection layout.")
-    return path if path.is_absolute() else Path.cwd() / path
-
-
-@contextmanager
-def _open_directory(path):
-    path = _absolute(path)
-    descriptor = os.open(path.anchor, DIR_FLAGS)
-    try:
-        for component in path.parts[1:]:
-            child = os.open(component, DIR_FLAGS, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = child
-        yield descriptor
-    finally:
-        os.close(descriptor)
-
-
-def _token(file_stat):
-    return FileState(
-        file_stat.st_dev, file_stat.st_ino, file_stat.st_mode, file_stat.st_nlink,
-        file_stat.st_size, file_stat.st_mtime_ns, file_stat.st_ctime_ns,
-    )
-
-
-def _entries(directory):
-    return {
-        name: _token(os.stat(name, dir_fd=directory, follow_symlinks=False))
-        for name in sorted(os.listdir(directory))
-    }
-
-
-def _read_file(directory, name, expected, capture_limit):
-    if not stat.S_ISREG(expected.mode) or expected.links != 1:
-        raise ValueError("Only unlinked regular files are permitted in a staging inspection.")
-    with os.fdopen(os.open(name, FILE_FLAGS, dir_fd=directory), "rb") as handle:
-        if _token(os.fstat(handle.fileno())) != expected:
-            raise ValueError("An input changed during inspection. Use a stable snapshot.")
-        digest = hashlib.sha256()
-        payload = bytearray() if capture_limit is not None and expected.size <= capture_limit else None
-        size = 0
-        while chunk := handle.read(1024 * 1024):
-            digest.update(chunk)
-            size += len(chunk)
-            if size > expected.size:
-                raise ValueError("An input changed during inspection. Use a stable snapshot.")
-            if payload is not None:
-                payload.extend(chunk)
-        if size != expected.size or _token(os.fstat(handle.fileno())) != expected:
-            raise ValueError("An input changed during inspection. Use a stable snapshot.")
-    return StagedFile(size, digest.hexdigest(), bytes(payload) if payload is not None else None)
 
 
 def _unique_object(pairs):
@@ -124,13 +44,6 @@ def _read_json_file(path):
         if _token(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) != expected:
             raise ValueError("An input changed during inspection. Use a stable snapshot.")
     return _parse_json(item.payload)
-
-
-def _plain_name(name):
-    return (
-        isinstance(name, str) and name not in ("", ".", "..") and not name.startswith(".")
-        and "/" not in name and "\\" not in name and not any(ord(c) < 32 or ord(c) == 127 for c in name)
-    )
 
 
 def _media_name(name):
@@ -161,41 +74,6 @@ def read_listing(listing):
     if any(type(value) is not int for value in totals) or totals != (len(listing["files"]), size):
         raise ValueError("The staged listing totals disagree with its entries.")
     return dict(jobs)
-
-
-def read_local_copy(root):
-    """Read stable regular files beneath the staging root without following links."""
-    jobs, file_states = {}, {}
-    with _open_directory(root) as root_fd:
-        root_state = _token(os.fstat(root_fd))
-        directories = _entries(root_fd)
-        for job, directory_state in directories.items():
-            if not JOB_ID.fullmatch(job) or not stat.S_ISDIR(directory_state.mode):
-                raise ValueError("The staging root must contain only named job directories.")
-            batch_fd = os.open(job, DIR_FLAGS, dir_fd=root_fd)
-            try:
-                if _token(os.fstat(batch_fd)) != directory_state:
-                    raise ValueError("A job changed during inspection. Use a stable snapshot.")
-                entries = _entries(batch_fd)
-                files = {}
-                for name, expected in entries.items():
-                    if not _plain_name(name):
-                        raise ValueError("A staged filename is outside the allowed job layout.")
-                    files[name] = _read_file(batch_fd, name, expected, SIDECAR_LIMIT if name == METADATA else None)
-                jobs[job], file_states[job] = files, entries
-            finally:
-                os.close(batch_fd)
-        with _open_directory(root) as check_fd:
-            if _token(os.fstat(check_fd)) != root_state or _entries(check_fd) != directories:
-                raise ValueError("The staging root changed during inspection. Use a stable snapshot.")
-            for job, entries in file_states.items():
-                batch_fd = os.open(job, DIR_FLAGS, dir_fd=check_fd)
-                try:
-                    if _token(os.fstat(batch_fd)) != directories[job] or _entries(batch_fd) != entries:
-                        raise ValueError("A job changed during inspection. Use a stable snapshot.")
-                finally:
-                    os.close(batch_fd)
-    return jobs
 
 
 def _classify_listing(files):
@@ -316,6 +194,21 @@ def _summarize(jobs, local_bytes):
             "jobs_with_duplicate_media": len(per_job_duplicates),
             "duplicate_complete_batch_media_multisets": len(known_complete_duplicates),
         }
+    media_by_size = defaultdict(list)
+    for job, files in jobs.items():
+        for name, item in files.items():
+            if item.size and _media_name(name):
+                media_by_size[item.size].append(job)
+    equal_sizes = [members for members in media_by_size.values() if len(members) > 1]
+    candidate_jobs = {job for members in equal_sizes for job in members}
+    for job, row in rows.items():
+        row["publication"] = "withheld"
+        row["media_length_overlap"] = job in candidate_jobs
+    length_screen = {
+        "equal_length_groups": len(equal_sizes),
+        "media_in_equal_length_groups": sum(map(len, equal_sizes)),
+        "unique_length_media": sum(len(members) == 1 for members in media_by_size.values()),
+    }
     aggregate = {
         "schema": REPORT_SCHEMA,
         "input": "local_copy" if local_bytes else "saved_listing",
@@ -325,20 +218,9 @@ def _summarize(jobs, local_bytes):
         "issue_counts": dict(sorted(issues.items())),
         "byte_evidence": "local_sha256" if local_bytes else "unverified_listing",
         "rights": "unverified_requires_review", "media_decode": "not_checked",
-        "duplicates": duplicates,
+        "duplicates": duplicates, "length_screen": length_screen,
     }
     return aggregate, rows
-
-
-def _checksums(jobs):
-    return {
-        "schema": SNAPSHOT_SCHEMA,
-        "jobs": sorted(jobs),
-        "files": [
-            {"path": f"{job}/{name}", "size_bytes": file.size, "sha256": file.digest}
-            for job, files in sorted(jobs.items()) for name, file in sorted(files.items())
-        ],
-    }
 
 
 def _read_checksums(snapshot):
