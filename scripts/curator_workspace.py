@@ -6,7 +6,7 @@ import json
 import os
 import re
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +17,7 @@ from PIL import Image
 from starlette.datastructures import UploadFile
 
 from app.upload_staging import BATCH_LIMIT, FILE_LIMIT, IMAGE_FORMATS, ITEM_LIMIT
+from scripts.curator_regions import marked_regions
 from scripts.prepare_staged_upload import prepare_private_manifest
 from scripts.record_photo_review import record_decision
 
@@ -191,6 +192,7 @@ class Item:
     reviewer: str
     history: dict[str, list[dict]]
     filing_revision: int = 0
+    manual_regions: dict[str, dict] = field(default_factory=dict)
 
     @property
     def key(self):
@@ -206,7 +208,11 @@ class Item:
 
     @property
     def regions(self):
-        return ["photo", *self.photo.get("face_ids", [])]
+        return ["photo", *self.photo.get("face_ids", []), *self.manual_region_ids]
+
+    @property
+    def manual_region_ids(self):
+        return [key for key, row in self.manual_regions.items() if row["action"] != "withdrawn"]
 
     @property
     def state(self):
@@ -278,7 +284,8 @@ def load_items(bundle, batch_id):
     photos = read_json(bundle / "data" / "photo_index.json")["photos"]
     return [
         Item(bundle, batch_id, photo_id, aliases[0]["path"], aliases, photos[photo_id],
-             manifest["collection"], manifest["collection_ref"], manifest["review_approved_by"], reviews.get(photo_id, {}))
+             manifest["collection"], manifest["collection_ref"], manifest["review_approved_by"],
+             reviews.get(photo_id, {}), manual_regions=marked_regions(bundle, photo_id))
         for photo_id, rows in assets.items()
         if (aliases := sorted(rows, key=lambda asset: (SIDE_ORDER[asset["side"]], asset["path"])))
     ]
@@ -448,4 +455,5 @@ class CuratorWorkspace:
             raise ValueError("The review ledger must be stored inside this bundle.")
         return record_decision(item.bundle, item.photo_id, region=region, reviewer=reviewer, state=state,
                                evidence=evidence, person_ref=person_ref or None, supersedes=revision or None,
+                               allow_manual_region=True,
                                validate_person_ref=lambda ref: verify_review_reference(self.workspace, item.collection_ref, ref))

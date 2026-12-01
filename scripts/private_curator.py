@@ -17,7 +17,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from app.upload_staging import BATCH_LIMIT, IMAGE_FORMATS, ITEM_LIMIT
@@ -344,7 +344,12 @@ def read_media(request):
     if kind == "image":
         filepath = item.image()
     elif kind == "crop":
-        filepath = item.crop(value(request.path_params, "asset"))
+        from scripts.curator_regions import active_crop
+
+        region_id = value(request.path_params, "asset")
+        if region_id in item.manual_region_ids and (content := active_crop(item.bundle, item.photo_id, region_id)):
+            return Response(content, media_type="image/jpeg")
+        filepath = item.crop(region_id)
     else:
         filepath = None
     if not filepath or filepath.suffix.lower() not in IMAGE_FORMATS:
@@ -371,6 +376,7 @@ def home(request):
         "review": "Review saved.",
         "undo": "The latest decision was reversed. The review history was retained.",
         "bulk": "Selected scans were marked unresolved.",
+        "region": "Region marked. Add a human review when you are ready.",
     }
     return workspace_view(request, saved.get(request.query_params.get("saved"), ""))
 
@@ -381,6 +387,7 @@ def create_app(workspace, *, port, access_key=None):
     from scripts.curator_reading_ui import reading_routes
     from scripts.curator_organization_ui import organization_routes
     from scripts.curator_similar_ui import similar_routes
+    from scripts.curator_regions_ui import region_routes
 
     app = Starlette(
         routes=[
@@ -402,6 +409,7 @@ def create_app(workspace, *, port, access_key=None):
             *organization_routes(),
             *genealogy_routes(),
             *similar_routes(),
+            *region_routes(),
         ],
         middleware=[Middleware(LocalBoundary, port=port)],
     )

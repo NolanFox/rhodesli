@@ -294,42 +294,12 @@ class TestTimelineHelpers:
     def test_person_filter_items_exclude_people_without_timeline_photos(self):
         from app import page_routes
 
-        class _PhotoRegistry:
-            def __init__(self, face_to_photos):
-                self.face_to_photos = face_to_photos
-
-            def get_photos_for_faces(self, face_ids):
-                photos = []
-                for face_id in face_ids:
-                    photos.extend(self.face_to_photos.get(face_id, []))
-                return photos
-
-        confirmed = [
-            {
-                "identity_id": "barouh-id",
-                "name": "Barouh Capelouto",
-                "anchor_ids": ["barouh-face"],
-                "candidate_ids": [],
-            },
-            {
-                "identity_id": "anita-id",
-                "name": "Anita Capeluto Franco",
-                "anchor_ids": [{"face_id": "anita-face"}],
-                "candidate_ids": [],
-            },
-        ]
-        photo_reg = _PhotoRegistry(
-            {
-                "barouh-face": ["undated-photo", "other-undated-photo"],
-                "anita-face": ["timeline-photo", "other-undated-photo"],
-            }
-        )
-
+        people = {
+            "barouh-id": {"name": "Barouh Capelouto"},
+            "anita-id": {"name": "Anita Capeluto Franco"},
+        }
         result = page_routes._build_timeline_person_filter_items(
-            confirmed,
-            photo_reg,
-            {"timeline-photo"},
-            {"anita-id"},
+            people, {"anita-id": {"timeline-photo"}}, {"anita-id"},
         )
 
         assert result == [
@@ -400,3 +370,127 @@ class TestDecadeOrdering:
         if len(decades) >= 2:
             decade_ints = [int(d) for d in decades]
             assert decade_ints == sorted(decade_ints), f"Decades not sorted: {decade_ints}"
+
+
+def test_timeline_scope_counts_and_pagination_use_approved_photos(monkeypatch):
+    from app import event_routes, main, supabase_data
+    from core.registry import IdentityRegistry, IdentityState
+    from starlette.testclient import TestClient
+
+    registry = IdentityRegistry()
+    person = registry.create_identity(
+        anchor_ids=["local-front", {"face_id": "local-late"}, "undated-front"], user_source="fixture",
+        name="Approved Local Person", state=IdentityState.CONFIRMED,
+    )
+    registry._identities[person]["candidate_ids"] = ["local-suggested"]
+    foreign = registry.create_identity(
+        anchor_ids=["foreign-front"], user_source="fixture", name="Other Archive Person", state=IdentityState.CONFIRMED,
+    )
+    registry._identities[foreign]["candidate_ids"] = ["local-candidate-only"]
+    pending = registry.create_identity(
+        anchor_ids=["local-proposed"], user_source="fixture", name="Unapproved Name", state=IdentityState.PROPOSED,
+    )
+    face_to_photo = {
+        "local-front": "registry-local-early", "local-late": "local-late", "undated-front": "undated",
+        "local-suggested": "local-suggestion", "foreign-front": "foreign", "local-candidate-only": "local-candidate",
+        "local-proposed": "local-proposal",
+    }
+    dates = {"local-early": 1942, "local-late": 1951, "local-suggestion": 1944,
+             "foreign": 1945, "local-candidate": 1946, "local-proposal": 1947, "undated": None}
+    visible = set(dates) - {"foreign"}
+    metadata = {
+        pid: {"filename": f"{pid}.jpg", "collection": "Other album" if pid == "foreign" else "Local album"}
+        for pid in dates
+    }
+    docs = [{"cache_photo_id": pid, "best_year_estimate": year} for pid, year in dates.items()]
+    docs.append({"cache_photo_id": "local-early", "best_year_estimate": 1942})
+    archives = {slug: {"id": slug, "slug": slug, "name": slug, "is_public": True}
+                for slug in ("fixture-local", "fixture-other")}
+    events = [
+        {"id": "allowed", "event_year": 1952, "title": "Approved local event"},
+        {"id": "outside", "event_year": 1945, "title": "Other archive event"},
+        {"id": "candidate", "event_year": 1951, "title": "Hidden participant event"},
+        {"id": "unlinked", "event_year": 1948, "title": "Unscoped event"},
+    ]
+    provider = MagicMock()
+    memberships = {
+        "event_photos": [{"event_id": "allowed", "photo_id": "local-late"},
+                         {"event_id": "outside", "photo_id": "foreign"},
+                         {"event_id": "candidate", "photo_id": "local-late"}],
+        "event_participants": [{"event_id": "allowed", "identity_id": person},
+                               {"event_id": "outside", "identity_id": foreign},
+                               {"event_id": "candidate", "identity_id": pending}],
+    }
+    def event_table(name):
+        table = MagicMock()
+        query = table.select.return_value.in_.return_value
+        query.order.return_value = query
+        query.range.return_value.execute.return_value.data = memberships[name]
+        return table
+
+    provider.table.side_effect = event_table
+    monkeypatch.setattr(main, "DATA_SOURCE", "postgres")
+    monkeypatch.setattr(main, "_build_caches", lambda: None)
+    monkeypatch.setattr(main, "_photo_cache", metadata)
+    monkeypatch.setattr(main, "_load_search_index", lambda: docs)
+    monkeypatch.setattr(main, "_load_context_events", lambda: [])
+    monkeypatch.setattr(main, "_load_date_labels", lambda: {})
+    monkeypatch.setattr(main, "load_registry", lambda: registry)
+    monkeypatch.setattr(main, "get_photo_id_for_face", face_to_photo.get)
+    monkeypatch.setattr(main, "canonical_photo_id", lambda pid: "local-early" if pid == "registry-local-early" else pid)
+    monkeypatch.setattr(main, "_get_community_photo_ids", lambda archive: (
+        visible if archive["id"] == "fixture-local" else {"foreign"}
+    ))
+    monkeypatch.setattr(main, "_public_nav_links", lambda **_kwargs: [])
+    monkeypatch.setattr(main, "_get_birth_year", lambda *args, **kwargs: (None, None, None))
+    monkeypatch.setattr(supabase_data, "get_community_by_slug", archives.get)
+    monkeypatch.setattr(supabase_data, "get_supabase_client", lambda: provider)
+    monkeypatch.setattr(event_routes, "list_events", lambda **_kwargs: events)
+
+    client = TestClient(main.app)
+    timeline = "/c/fixture-local/timeline"
+    more = "/c/fixture-local/api/timeline/more"
+
+    unfiltered = client.get(timeline)
+    assert unfiltered.status_code == 200
+    assert "timeline-context-event" not in unfiltered.text
+    assert "fixture-local timeline" in unfiltered.text
+    assert "A Century of Rhodes" not in unfiltered.text
+    assert "Preserving the memory of the Jewish community of Rhodes" not in unfiltered.text
+    assert "Approved Local Person (2 photos)" in unfiltered.text
+    assert "Approved local event" in unfiltered.text
+    assert not any(value in unfiltered.text for value in (
+        "Other Archive Person", "Unapproved Name", "Other archive event", "Unscoped event", "Hidden participant event",
+        "/photo/foreign",
+    ))
+
+    selected = client.get(timeline, params={"person": person})
+    assert selected.status_code == 200
+    assert "Approved Local Person’s Life in Photos" in selected.text
+    assert selected.text.count('data-testid="timeline-photo-card"') == 2
+    assert "/c/fixture-local/photo/local-early" in selected.text and "/c/fixture-local/photo/local-late" in selected.text
+    assert "local-suggestion.jpg" not in selected.text and "undated.jpg" not in selected.text
+    assert "Approved local event" in selected.text
+    legacy = client.get(timeline, params={"person": person, "start": "", "end": ""})
+    assert "Approved local event" in legacy.text
+
+    later = client.get(more, params={"offset": 1, "person": person})
+    assert later.status_code == 200
+    assert "local-late.jpg" in later.text and "Approved local event" in later.text
+    assert "local-early.jpg" not in later.text and "local-suggestion.jpg" not in later.text
+
+    historical = client.get(timeline, params={"person": person, "start": 1940, "end": 1949})
+    assert "Approved Local Person (1 photo)" in historical.text
+    assert historical.text.count('data-testid="timeline-photo-card"') == 1
+    assert "Approved local event" not in historical.text
+
+    for hidden_person in (foreign, pending):
+        direct = client.get(timeline, params={"person": hidden_person})
+        assert direct.status_code == 200
+        assert "No photos or events match your filters." in direct.text
+        assert "Other Archive Person" not in direct.text and "Unapproved Name" not in direct.text
+        assert 'data-testid="timeline-photo-card"' not in direct.text
+        assert not client.get(more, params={"offset": 0, "person": hidden_person}).text.strip()
+    allowed_elsewhere = client.get("/c/fixture-other/timeline", params={"person": foreign})
+    assert "Other Archive Person’s Life in Photos" in allowed_elsewhere.text
+    assert "/c/fixture-other/photo/foreign" in allowed_elsewhere.text

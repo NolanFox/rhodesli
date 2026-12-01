@@ -99,7 +99,7 @@ def collection_ref(bundle):
 
 def derivative_options(item):
     return [("photo", "Full-photo copy")] + [
-        (f"crop:{face}", f"Region crop {i}") for i, face in enumerate(item.photo.get("face_ids", []), 1)
+        (f"crop:{region}", f"Region crop {i}") for i, region in enumerate(item.regions[1:], 1)
     ]
 
 
@@ -107,6 +107,13 @@ def derivative(item, variant):
     """Create a bounded JPEG from an explicitly selected photo surface or region crop."""
     if variant not in dict(derivative_options(item)):
         raise ValueError("Choose a photo or region from this item.")
+    from scripts.curator_regions import active_crop
+
+    if (region := variant.removeprefix("crop:")) in item.manual_region_ids:
+        crop = active_crop(item.bundle, item.photo_id, region)
+        if crop is None:
+            raise ValueError("This marked region is no longer available for approval.")
+        return crop
     bundle = item.bundle.resolve(strict=True)
     digests = set()
     if variant == "photo":

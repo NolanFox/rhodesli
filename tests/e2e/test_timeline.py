@@ -114,7 +114,7 @@ def test_timeline_person_filter_works(app_server, page):
     selected = select.locator("option[value]:not([value=''])").first
     value = selected.get_attribute("value")
     label = selected.text_content()
-    match = re.fullmatch(r"(.+) \((\d+) photos\)", label.strip())
+    match = re.fullmatch(r"(.+) \((\d+) photos?\)", label.strip())
     assert value and match, "Expected a named person with a photo count"
     name, count = match.groups()
     expected_count = int(count)

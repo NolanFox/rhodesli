@@ -91,15 +91,15 @@ def _timeline_eligible_photo_ids(
 
     eligible_photo_ids = set()
     for doc in search_docs:
-        photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
+        photo_id = doc.get("cache_photo_id") or doc.get("photo_id", "")
         year = doc.get("best_year_estimate") or doc.get("estimated_decade")
-        if not photo_id or not year:
+        if photo_id not in photo_cache or not year:
             continue
         if start and year < start:
             continue
         if end and year > end:
             continue
-        photo_collection = (photo_cache or {}).get(photo_id, {}).get("collection", "")
+        photo_collection = photo_cache[photo_id].get("collection", "")
         if collection and photo_collection != collection:
             continue
         eligible_photo_ids.add(photo_id)
@@ -107,32 +107,21 @@ def _timeline_eligible_photo_ids(
 
 
 def _build_timeline_person_filter_items(
-    confirmed_identities: list[dict],
-    photo_reg,
-    eligible_photo_ids: set[str],
+    people_by_id: dict,
+    timeline_photos_by_person: dict,
     selected_person_ids: set[str],
 ) -> list[dict]:
     """Build timeline person filter options from people with at least one visible timeline photo."""
-
-    items = []
-    for ident in confirmed_identities:
-        iid = ident["identity_id"]
-        face_ids = [
-            f if isinstance(f, str) else f.get("face_id", "")
-            for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-        ]
-        timeline_photo_ids = {pid for pid in photo_reg.get_photos_for_faces(face_ids) if pid in eligible_photo_ids}
-        if not timeline_photo_ids:
-            continue
-        items.append(
-            {
-                "id": iid,
-                "name": ensure_utf8_display(ident.get("name", "")),
-                "count": len(timeline_photo_ids),
-                "selected": iid in selected_person_ids,
-            }
-        )
-    return items
+    items = [
+        {
+            "id": iid,
+            "name": ensure_utf8_display(people_by_id[iid]["name"]),
+            "count": len(photos),
+            "selected": iid in selected_person_ids,
+        }
+        for iid, photos in timeline_photos_by_person.items()
+    ]
+    return sorted(items, key=lambda item: (item["name"].casefold(), item["id"]))
 
 
 def _check_data_parity(json_photo_count: int, json_identity_count: int) -> dict:
@@ -8394,6 +8383,160 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     )
 
 
+def _timeline_event_links(client, table, column, event_ids):
+    links = {}
+    offset = 0
+    while True:
+        page = (client.table(table).select(f"event_id,{column}").in_("event_id", event_ids)
+                .order("event_id").order(column).range(offset, offset + 499).execute().data)
+        if page is None:
+            raise ValueError("Timeline event relations are unavailable.")
+        for row in page:
+            links.setdefault(row["event_id"], set()).add(row[column])
+        if len(page) < 500:
+            return links
+        offset += len(page)
+
+
+def _timeline_life_events(catalog, visible_people, selected_photos, *, start, end, start_era, end_era):
+    """Include only life events whose records are supported by the visible archive."""
+    from app.archive_access import community_is_public
+    from app.event_routes import EVENT_TYPE_ICONS, list_events
+    from app.supabase_data import get_supabase_client
+
+    if not selected_photos:
+        return []
+    events = []
+    try:
+        client = get_supabase_client()
+        if not client:
+            return events
+        low = max(value for value in (start, start_era) if value is not None) if start or start_era else None
+        high = min(value for value in (end, end_era) if value is not None) if end or end_era else None
+        candidates = [
+            row for row in list_events(year_from=low, year_to=high)
+            if row.get("id") and (year := row.get("event_year")) and community_is_public(row)
+            and (low is None or year >= low) and (high is None or year <= high)
+        ]
+        for offset in range(0, len(candidates), 100):
+            group = candidates[offset:offset + 100]
+            ids = [row["id"] for row in group]
+            linked_photos = _timeline_event_links(client, "event_photos", "photo_id", ids)
+            linked_people = _timeline_event_links(client, "event_participants", "identity_id", ids)
+            for row in group:
+                photos = {_main_mod.canonical_photo_id(pid) for pid in linked_photos.get(row["id"], ())}
+                if not photos <= catalog.keys() or not photos & selected_photos:
+                    continue
+                if not linked_people.get(row["id"], set()) <= visible_people.keys():
+                    continue
+                event_type = row.get("event_type", "other")
+                title = row.get("title") or event_type.title()
+                year = row["event_year"]
+                events.append({
+                    "type": "life_event", "year": year, "decade": year // 10 * 10,
+                    "title": f"{EVENT_TYPE_ICONS.get(event_type, '📌')} {title}",
+                    "description": row.get("description", ""), "location": row.get("location", ""),
+                    "event_type": event_type,
+                })
+    except Exception:
+        logger.warning("Failed to load life events for timeline", exc_info=True)
+    return events
+
+
+def _timeline_life_event_card(entry):
+    return Div(
+        Div(
+            Div(
+                Span(entry["title"], cls="text-sm font-medium text-indigo-200 leading-snug"),
+                Span(str(entry["year"]), cls="text-sm sm:text-xs text-slate-500"),
+                cls="flex items-center gap-1",
+            ),
+            P(entry["description"], cls="text-sm sm:text-xs text-slate-400 mt-1.5 leading-relaxed")
+            if entry.get("description") else None,
+            P(entry["location"], cls="text-[10px] text-slate-600 italic mt-1") if entry.get("location") else None,
+            cls="p-4 rounded-lg border-l-4 border-indigo-600/50 bg-indigo-950/30",
+        ),
+        cls="ml-8 sm:ml-12 mb-4",
+        data_testid="timeline-life-event",
+    )
+
+
+def _timeline_view_data(scope, *, community_slug, person, people, start, end, context, collection):
+    """Resolve one archive snapshot for the initial view and its lazy continuation."""
+    # FastHTML parses legacy blank integer query parameters as zero.
+    start, end = start or None, end or None
+    _main_mod._build_caches()
+    catalog = {
+        pid: photo for pid, photo in (_main_mod._photo_cache or {}).items()
+        if photo.get("filename") and photo_in_scope(pid, scope)
+    }
+    docs = _main_mod._load_search_index()
+    labels = _main_mod._load_date_labels()
+    eligible = _timeline_eligible_photo_ids(docs, catalog, start=start, end=end, collection=collection)
+
+    people_by_id = {}
+    people_by_photo = {}
+    photos_by_person = {}
+    for face_id, owner in public_face_owners(_main_mod.load_registry()).items():
+        pid = _main_mod.canonical_photo_id(_main_mod.get_photo_id_for_face(face_id))
+        if pid not in catalog:
+            continue
+        iid = owner["identity_id"]
+        people_by_id[iid] = owner
+        people_by_photo.setdefault(pid, set()).add(iid)
+        if pid in eligible:
+            photos_by_person.setdefault(iid, set()).add(pid)
+
+    requested = [value.strip() for value in (people or person).split(",") if value.strip()]
+    selected = [iid for iid in dict.fromkeys(requested) if iid in photos_by_person]
+    selected_set = set(selected)
+    selected_photos = set().union(*(photos_by_person[iid] for iid in selected)) if requested else eligible
+    options = _build_timeline_person_filter_items(people_by_id, photos_by_person, selected_set)
+    all_collections = sorted({photo["collection"] for photo in catalog.values() if photo.get("collection")})
+    entries = []
+    seen = set()
+    for doc in docs:
+        pid = doc.get("cache_photo_id") or doc.get("photo_id", "")
+        if pid not in selected_photos or pid in seen:
+            continue
+        seen.add(pid)
+        label = labels.get(pid, {})
+        year = doc.get("best_year_estimate") or doc["estimated_decade"]
+        owners = people_by_photo.get(pid, set())
+        entries.append({
+            "type": "photo", "year": year, "decade": doc.get("estimated_decade") or year // 10 * 10,
+            "photo_id": pid, "filename": catalog[pid]["filename"], "collection": catalog[pid].get("collection", ""),
+            "confidence": label.get("confidence", "medium"), "prob_range": label.get("probable_range", []),
+            "people": sorted({ensure_utf8_display(people_by_id[iid]["name"]) for iid in owners}),
+            "highlighted_people": sorted({ensure_utf8_display(people_by_id[iid]["name"]) for iid in owners & selected_set}),
+            "scene": label.get("scene_description", ""),
+        })
+
+    # A hidden or candidate-only direct-link filter never resolves into a story.
+    if requested and not entries:
+        return entries, options, [], all_collections
+
+    era_start = min(entry["year"] for entry in entries) - 30 if requested else None
+    era_end = max(entry["year"] for entry in entries) + 10 if requested else None
+    if context != "off" and community_slug == "rhodes":
+        for event in _main_mod._load_context_events():
+            year = event.get("year", 0)
+            if (start and year < start) or (end and year > end):
+                continue
+            if era_start is not None and not era_start <= year <= era_end:
+                continue
+            entries.append({
+                "type": "context", "year": year, "decade": year // 10 * 10,
+                "title": event.get("title", ""), "description": event.get("description", ""),
+                "category": event.get("category", ""), "source": event.get("source", ""),
+            })
+    entries.extend(_timeline_life_events(
+        catalog, people_by_id, selected_photos, start=start, end=end, start_era=era_start, end_era=era_end,
+    ))
+    entries.sort(key=lambda entry: entry["year"])
+    return entries, options, [people_by_id[iid] for iid in selected], all_collections
+
+
 @rt("/timeline")
 def get(
     person: str = "",
@@ -8422,207 +8565,13 @@ def get(
     """
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
-
-    _main_mod._build_caches()
-    registry = _main_mod.load_registry()
-    photo_reg = _main_mod.load_photo_registry()
-    crop_files = _main_mod.get_crop_files()
-
-    # Load data sources
-    search_docs = _main_mod._load_search_index()
-    date_labels = _main_mod._load_date_labels()
-    context_events = _main_mod._load_context_events() if context != "off" else []
-    timeline_eligible_photo_ids = _timeline_eligible_photo_ids(
-        search_docs,
-        _main_mod._photo_cache or {},
-        start=start,
-        end=end,
-        collection=collection,
+    prefix, scope = archive_view(request)
+    nav_prefix = _main_mod.community_url_prefix(community_slug) if prefix is None else prefix
+    timeline_entries, person_filter_items, person_identities, all_collections = _timeline_view_data(
+        scope, community_slug=community_slug, person=person, people=people, start=start, end=end,
+        context=context, collection=collection,
     )
-
-    # Build person lookup for filter
-    confirmed = [
-        i
-        for i in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED)
-        if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into")
-    ]
-    confirmed.sort(key=lambda x: (x.get("name") or "").lower())
-
-    # Resolve person filter — support both single and multi-person
-    person_ids = []
-    if people:
-        person_ids = [p.strip() for p in people.split(",") if p.strip()]
-    elif person:
-        person_ids = [person]
-
-    person_identities = []
-    person_photo_ids = None
-    # Map photo_id -> set of person names appearing in it (for multi-person cards)
-    photo_person_map = {}
-    if person_ids:
-        person_photo_ids = set()
-        for pid in person_ids:
-            try:
-                ident = registry.get_identity(pid)
-            except KeyError:
-                continue
-            if not ident:
-                continue
-            person_identities.append(ident)
-            face_ids = [
-                f if isinstance(f, str) else f.get("face_id", "")
-                for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-            ]
-            pname = ensure_utf8_display(ident.get("name", ""))
-            for fid in face_ids:
-                photo_id = _main_mod.get_photo_id_for_face(fid)
-                if photo_id:
-                    person_photo_ids.add(photo_id)
-                    photo_person_map.setdefault(photo_id, set()).add(pname)
-
-    # For backwards compat, keep person_identity for single-person features (age badge)
     person_identity = person_identities[0] if len(person_identities) == 1 else None
-
-    # Build timeline entries from photos
-    timeline_entries = []
-    for doc in search_docs:
-        photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
-        best_year = doc.get("best_year_estimate")
-        decade = doc.get("estimated_decade")
-        if not best_year and not decade:
-            continue
-
-        year = best_year or decade
-        if not year:
-            continue
-
-        # Apply year range filter
-        if start and year < start:
-            continue
-        if end and year > end:
-            continue
-
-        # Apply person filter
-        if person_photo_ids is not None and photo_id not in person_photo_ids:
-            continue
-
-        # Get photo metadata
-        photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
-        filename = photo_data.get("filename", "")
-
-        # Get collection and apply collection filter
-        photo_collection = photo_data.get("collection", "")
-        if collection and photo_collection != collection:
-            continue
-
-        # Get date label details
-        label = date_labels.get(photo_id, {})
-        prob_range = label.get("probable_range", [])
-        confidence = label.get("confidence", "medium")
-
-        # Count identified people in photo
-        faces = photo_data.get("faces", [])
-        people_names = []
-        for face in faces:
-            fid = face.get("face_id", "")
-            ident = _main_mod.get_identity_for_face(registry, fid)
-            if ident and ident.get("state") == "CONFIRMED" and not ident.get("name", "").startswith("Unidentified"):
-                people_names.append(ident["name"])
-
-        # For multi-person, note which filtered people appear in this photo
-        highlighted_people = []
-        if photo_person_map and photo_id in photo_person_map:
-            highlighted_people = sorted(photo_person_map[photo_id])
-
-        timeline_entries.append(
-            {
-                "type": "photo",
-                "year": year,
-                "decade": decade or (year // 10 * 10),
-                "photo_id": photo_id,
-                "filename": filename,
-                "collection": photo_collection,
-                "confidence": confidence,
-                "prob_range": prob_range,
-                "people": people_names,
-                "highlighted_people": highlighted_people,
-                "scene": label.get("scene_description", ""),
-            }
-        )
-
-    # When person filter active, compute photo date range for era filtering
-    person_era_start = None
-    person_era_end = None
-    if person_photo_ids is not None and timeline_entries:
-        photo_years = [e["year"] for e in timeline_entries if e["type"] == "photo"]
-        if photo_years:
-            person_era_start = min(photo_years) - 30  # 30 years before earliest photo
-            person_era_end = max(photo_years) + 10  # 10 years after latest photo
-
-    # Add context events
-    for event in context_events:
-        year = event.get("year", 0)
-        if start and year < start:
-            continue
-        if end and year > end:
-            continue
-
-        # Filter context events to person's era when person filter is active
-        if person_era_start is not None:
-            if year < person_era_start or year > person_era_end:
-                continue
-
-        timeline_entries.append(
-            {
-                "type": "context",
-                "year": year,
-                "decade": year // 10 * 10,
-                "title": event.get("title", ""),
-                "description": event.get("description", ""),
-                "category": event.get("category", ""),
-                "source": event.get("source", ""),
-            }
-        )
-
-    # Add life events from Supabase
-    try:
-        from app.event_routes import list_events as _list_life_events, EVENT_TYPE_ICONS
-
-        life_events = _list_life_events()
-        for le in life_events:
-            year = le.get("event_year")
-            if not year:
-                continue
-            if start and year < start:
-                continue
-            if end and year > end:
-                continue
-            if person_era_start is not None:
-                if year < person_era_start or year > person_era_end:
-                    continue
-
-            event_type = le.get("event_type", "other")
-            icon = EVENT_TYPE_ICONS.get(event_type, EVENT_TYPE_ICONS.get("other", ""))
-            le_title = le.get("title") or le.get("event_type", "Event").title()
-
-            timeline_entries.append(
-                {
-                    "type": "life_event",
-                    "year": year,
-                    "decade": year // 10 * 10,
-                    "title": f"{icon} {le_title}" if icon else le_title,
-                    "description": le.get("description", ""),
-                    "location": le.get("location", ""),
-                    "event_type": event_type,
-                    "event_id": le.get("id", ""),
-                }
-            )
-    except Exception:
-        logger.warning("Failed to load life events for timeline", exc_info=True)
-
-    # Sort by year
-    timeline_entries.sort(key=lambda e: e["year"])
 
     # Group by decade
     decades_order = []
@@ -8644,35 +8593,22 @@ def get(
             iid, person_identity, include_unreviewed=False
         )
 
-    # Build person filter options (checkboxes for multi-select)
-    selected_person_ids = set(person_ids)
-    person_filter_items = _build_timeline_person_filter_items(
-        confirmed,
-        photo_reg,
-        timeline_eligible_photo_ids,
-        selected_person_ids,
-    )
-
     # Also build backwards-compatible <select> options for single-person
     person_options = [Option("All people", value="")]
     for item in person_filter_items:
         person_options.append(
             Option(
-                f"{item['name']} ({item['count']} photos)",
+                f"{item['name']} ({item['count']} {'photo' if item['count'] == 1 else 'photos'})",
                 value=item["id"],
                 selected=item["selected"],
             )
         )
 
-    # Build collection list for filter dropdown
-    all_collections = sorted(
-        set(
-            ((_main_mod._photo_cache or {}).get(pid, {}).get("collection", "") or "")
-            for pid in (_main_mod._photo_cache or {})
-        )
-    )
-    all_collections = [c for c in all_collections if c]
-
+    # The legacy Rhodes timeline has its own editorial title.
+    community = getattr(request.state, "community", None) if request else None
+    other_archive = bool(prefix and community_slug != "rhodes")
+    archive_name = ((community or {}).get("name") or community_slug).strip() if other_archive else "Rhodes"
+    archive_footer = archive_name if other_archive else "Rhodesli Heritage Archive"
     # Story header
     if len(person_identities) > 1:
         names = [ensure_utf8_display(pi.get("name", "")) for pi in person_identities]
@@ -8693,10 +8629,10 @@ def get(
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         story_subtitle = f"{photo_count} photos in this collection"
     elif start and end:
-        story_title = f"Rhodes, {start}\u2013{end}"
+        story_title = f"{archive_name}, {start}\u2013{end}"
         story_subtitle = f"{len([e for e in timeline_entries if e['type'] == 'photo'])} photos in this period"
     else:
-        story_title = "A Century of Rhodes"
+        story_title = f"{archive_name} timeline" if other_archive else "A Century of Rhodes"
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         event_count = len([e for e in timeline_entries if e["type"] == "context"])
         story_subtitle = f"{photo_count} photos \u00b7 {event_count} historical events"
@@ -8712,25 +8648,12 @@ def get(
     }
 
     # Build timeline UI
-    from urllib.parse import quote as _url_quote, urlencode as _url_encode
+    filters = {key: value for key, value in {"start": start, "end": end, "context": context}.items() if value}
 
-    def _timeline_url(**overrides):
-        params = {}
-        if len(person_ids) > 1:
-            params["people"] = ",".join(person_ids)
-        elif len(person_ids) == 1:
-            params["person"] = person_ids[0]
-        if start:
-            params["start"] = str(start)
-        if end:
-            params["end"] = str(end)
-        if context != "on":
-            params["context"] = context
-        if collection:
-            params["collection"] = collection
-        params.update({k: str(v) for k, v in overrides.items() if v})
-        qs = _url_encode(params)
-        return f"/timeline?{qs}" if qs else "/timeline"
+    def _timeline_filter_change(field, **preserved):
+        encoded = urlencode({**filters, **preserved})
+        url_prefix = f"{nav_prefix}/timeline?{encoded}&{field}="
+        return f"window.location.href={json.dumps(url_prefix)} + encodeURIComponent(this.value)"
 
     # Render decade sections
     decade_sections = []
@@ -8870,29 +8793,7 @@ def get(
                 cards.append(Div(card, cls="ml-8 sm:ml-12 mb-4"))
 
             elif entry["type"] == "life_event":
-                # Life event from Supabase
-                le_type = entry.get("event_type", "other")
-                le_color = "border-indigo-600/50 bg-indigo-950/20"
-
-                card = Div(
-                    Div(
-                        Div(
-                            Span(entry.get("title", ""), cls="text-sm font-medium text-indigo-200 leading-snug"),
-                            Span(str(entry["year"]), cls="text-sm sm:text-xs font-serif text-indigo-400 ml-2"),
-                            cls="flex items-center gap-1",
-                        ),
-                        P(entry["description"], cls="text-sm sm:text-xs text-slate-400 leading-relaxed mt-1.5")
-                        if entry.get("description")
-                        else None,
-                        P(entry.get("location", ""), cls="text-[10px] text-slate-500 mt-1 italic")
-                        if entry.get("location")
-                        else None,
-                        cls=f"p-4 rounded-lg border-l-4 {le_color}",
-                    ),
-                    cls="ml-8 sm:ml-12 mb-4",
-                    data_testid="timeline-life-event",
-                )
-                cards.append(card)
+                cards.append(_timeline_life_event_card(entry))
 
             else:  # context event
                 cat = entry.get("category", "")
@@ -8982,13 +8883,13 @@ def get(
         Title(f"{story_title} — Rhodesli Heritage Archive"),
         Meta(property="og:title", content=f"{story_title} — Rhodesli Heritage Archive"),
         Meta(property="og:description", content=story_subtitle),
-        Meta(name="description", content=f"Timeline of the Jewish community of Rhodes. {story_subtitle}"),
+        Meta(name="description", content=f"{archive_name} timeline. {story_subtitle}"),
         page_style,
         share_js,
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=nav_prefix or "/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="flex items-center gap-3 sm:gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
@@ -9012,7 +8913,7 @@ def get(
                             *person_options,
                             cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
                             data_testid="person-filter",
-                            onchange=f"window.location.href='{nav_prefix}/timeline?person=' + encodeURIComponent(this.value) + '&start={start or ''}&end={end or ''}&context={context}&collection=' + encodeURIComponent('{collection or ''}')",
+                            onchange=_timeline_filter_change("person", collection=collection),
                         ),
                         cls="flex items-center gap-2",
                     ),
@@ -9024,7 +8925,7 @@ def get(
                             *[Option(c, value=c, selected=(collection == c)) for c in all_collections],
                             cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
                             data_testid="collection-filter",
-                            onchange=f"window.location.href='{nav_prefix}/timeline?collection=' + encodeURIComponent(this.value) + '&person={person or ''}&people={people or ''}&start={start or ''}&end={end or ''}&context={context}'",
+                            onchange=_timeline_filter_change("collection", person=person, people=people),
                         ),
                         cls="flex items-center gap-2",
                     )
@@ -9066,7 +8967,9 @@ def get(
                             P("Loading more decades...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                             id="timeline-lazy-sentinel",
                             cls="flex flex-col items-center py-8",
-                            hx_get=f"{nav_prefix}/api/timeline/more?offset={len(_tl_initial)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={context}&collection={_url_quote(collection or '')}",
+                            hx_get=f"{nav_prefix}/api/timeline/more?" + urlencode({
+                                **filters, "offset": len(_tl_initial), "person": person, "people": people, "collection": collection,
+                            }),
                             hx_trigger="revealed",
                             hx_swap="outerHTML",
                         )
@@ -9103,11 +9006,11 @@ def get(
             # Footer
             Div(
                 Div(
-                    P("Rhodesli Heritage Archive", cls="text-sm sm:text-xs text-slate-500 mb-1 font-serif"),
+                    P(archive_footer, cls="text-sm sm:text-xs text-slate-500 mb-1 font-serif"),
                     P(
                         "Preserving the memory of the Jewish community of Rhodes",
                         cls="text-[10px] text-slate-600 italic",
-                    ),
+                    ) if not other_archive else None,
                     cls="max-w-6xl mx-auto px-6 flex flex-col items-center",
                 ),
                 cls="py-8 border-t border-slate-800",
@@ -9142,131 +9045,13 @@ def get(
 ):
     """HTMX endpoint for timeline lazy loading — returns remaining decade sections."""
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
-
-    _main_mod._build_caches()
-    registry = _main_mod.load_registry()
-    search_docs = _main_mod._load_search_index()
-    date_labels = _main_mod._load_date_labels()
-    context_events = _main_mod._load_context_events() if context != "off" else []
-
-    # Resolve person filter
-    person_ids = []
-    if people:
-        person_ids = [p.strip() for p in people.split(",") if p.strip()]
-    elif person:
-        person_ids = [person]
-
-    person_photo_ids = None
-    photo_person_map = {}
-    if person_ids:
-        person_photo_ids = set()
-        for pid in person_ids:
-            try:
-                ident = registry.get_identity(pid)
-            except KeyError:
-                continue
-            if not ident:
-                continue
-            face_ids = [
-                f if isinstance(f, str) else f.get("face_id", "")
-                for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-            ]
-            pname = ensure_utf8_display(ident.get("name", ""))
-            for fid in face_ids:
-                photo_id = _main_mod.get_photo_id_for_face(fid)
-                if photo_id:
-                    person_photo_ids.add(photo_id)
-                    photo_person_map.setdefault(photo_id, set()).add(pname)
-
-    person_identity = None
-    if len(person_ids) == 1:
-        try:
-            person_identity = registry.get_identity(person_ids[0])
-        except KeyError:
-            pass
-
-    # Build timeline entries (same logic as /timeline)
-    timeline_entries = []
-    for doc in search_docs:
-        photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
-        best_year = doc.get("best_year_estimate")
-        decade_val = doc.get("estimated_decade")
-        if not best_year and not decade_val:
-            continue
-        year = best_year or decade_val
-        if not year:
-            continue
-        if start and year < start:
-            continue
-        if end and year > end:
-            continue
-        if person_photo_ids is not None and photo_id not in person_photo_ids:
-            continue
-        photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
-        filename = photo_data.get("filename", "")
-        photo_collection = photo_data.get("collection", "")
-        if collection and photo_collection != collection:
-            continue
-        label = date_labels.get(photo_id, {})
-        faces = photo_data.get("faces", [])
-        people_names = []
-        for face in faces:
-            fid = face.get("face_id", "")
-            ident_for_face = _main_mod.get_identity_for_face(registry, fid)
-            if (
-                ident_for_face
-                and ident_for_face.get("state") == "CONFIRMED"
-                and not ident_for_face.get("name", "").startswith("Unidentified")
-            ):
-                people_names.append(ident_for_face["name"])
-        highlighted_people = sorted(photo_person_map.get(photo_id, set()))
-        timeline_entries.append(
-            {
-                "type": "photo",
-                "year": year,
-                "decade": decade_val or (year // 10 * 10),
-                "photo_id": photo_id,
-                "filename": filename,
-                "collection": photo_collection,
-                "confidence": label.get("confidence", "medium"),
-                "prob_range": label.get("probable_range", []),
-                "people": people_names,
-                "highlighted_people": highlighted_people,
-                "scene": label.get("scene_description", ""),
-            }
-        )
-
-    # Add context events
-    person_era_start = None
-    person_era_end = None
-    if person_photo_ids is not None and timeline_entries:
-        photo_years = [e["year"] for e in timeline_entries if e["type"] == "photo"]
-        if photo_years:
-            person_era_start = min(photo_years) - 30
-            person_era_end = max(photo_years) + 10
-
-    for event in context_events:
-        year = event.get("year", 0)
-        if start and year < start:
-            continue
-        if end and year > end:
-            continue
-        if person_era_start is not None and (year < person_era_start or year > person_era_end):
-            continue
-        timeline_entries.append(
-            {
-                "type": "context",
-                "year": year,
-                "decade": year // 10 * 10,
-                "title": event.get("title", ""),
-                "description": event.get("description", ""),
-                "category": event.get("category", ""),
-                "source": event.get("source", ""),
-            }
-        )
-
-    timeline_entries.sort(key=lambda e: e["year"])
+    prefix, scope = archive_view(request)
+    nav_prefix = _main_mod.community_url_prefix(community_slug) if prefix is None else prefix
+    timeline_entries, _, person_identities, _ = _timeline_view_data(
+        scope, community_slug=community_slug, person=person, people=people, start=start, end=end,
+        context=context, collection=collection,
+    )
+    person_identity = person_identities[0] if len(person_identities) == 1 else None
 
     # Group by decade
     decades_order = []
@@ -9355,6 +9140,8 @@ def get(
                         data_testid="timeline-entry",
                     )
                 )
+            elif entry["type"] == "life_event":
+                cards.append(_timeline_life_event_card(entry))
             elif entry["type"] == "context":
                 cat = entry.get("category", "")
                 color_cls = category_colors.get(cat, "border-slate-600/50 bg-slate-800/30")

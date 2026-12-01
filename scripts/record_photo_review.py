@@ -13,15 +13,20 @@ from uuid import uuid4
 
 
 def record_decision(bundle, photo_id, *, region, reviewer, state, evidence, person_ref=None, supersedes=None,
-                    validate_person_ref=None):
+                    validate_person_ref=None, allow_manual_region=False):
     """Append an immutable decision for a photo or one of its regions."""
     bundle = bundle.resolve()
     if Path(__file__).resolve().parents[1] in bundle.parents:
         raise ValueError("Store photo reviews outside the application checkout.")
     photo_index = json.loads((bundle / "data/photo_index.json").read_text(encoding="utf-8"))
     photo = photo_index["photos"].get(photo_id)
-    if photo is None or (region != "photo" and region not in photo.get("face_ids", [])):
+    if photo is None:
         raise ValueError("Unknown photo or region.")
+    if region != "photo" and region not in photo.get("face_ids", []):
+        from scripts.curator_regions import is_active_region
+
+        if not allow_manual_region or not is_active_region(bundle, photo_id, region):
+            raise ValueError("Unknown photo or region.")
     undo = state == "undo"
     if not reviewer.strip() or (not undo and not evidence.strip()):
         raise ValueError("Reviewer and documentary or first-hand evidence are required.")

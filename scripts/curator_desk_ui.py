@@ -43,7 +43,7 @@ def media_url(item, kind="image", value=""):
     return result + ("/" + quote(value, safe="") if value else "")
 
 
-def shell(title, content, *, tab="", locked=False, message=""):
+def shell(title, content, *, tab="", locked=False, message="", page_assets=""):
     nav = ""
     if not locked:
         def link(url, name, target):
@@ -52,9 +52,11 @@ def shell(title, content, *, tab="", locked=False, message=""):
 
         nav = f'<nav aria-label="Desk">{link("/", "Review", "review")}{link("/import", "Import scans", "import")}</nav>'
     status = f'<p class="notice" role="status" tabindex="0">{e(message)}</p>' if message else ""
+    assets = (f'<link rel="stylesheet" href="/{e(page_assets)}.css">'
+              f'<script src="/{e(page_assets)}.js" defer></script>') if page_assets else ""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{e(title)} · {TITLE}</title><link rel="stylesheet" href="/desk.css"><script src="/desk.js" defer></script>
+<title>{e(title)} · {TITLE}</title><link rel="stylesheet" href="/desk.css"><script src="/desk.js" defer></script>{assets}
 </head><body><a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="top-inner"><a class="brand" href="/" aria-label="Curator desk home">
 <span class="brand-icon" aria-hidden="true">▧</span><span>Curator desk<span class="brand-caption">Local archive</span></span></a>
@@ -195,7 +197,8 @@ def review_controls(item, csrf, filters, side_ref, person_selection, person_reco
             metadata += f'<p class="muted">Reviewed by {e(head["reviewer"])}</p>'
         else:
             metadata = '<p class="muted">No current human decision.</p>'
-        preview = f'<img class="region-photo" src="{e(media_url(item, "crop", region))}" alt="{name} crop">' if item.crop(region) else ""
+        has_crop = region in item.manual_region_ids or item.crop(region)
+        preview = f'<img class="region-photo" src="{e(media_url(item, "crop", region))}" alt="{name} crop">' if has_crop else ""
         fields = (
             hidden("csrf", csrf) + hidden("b", item.batch_id) + hidden("p", item.photo_id)
             + hidden("region", region) + hidden("revision", head["revision"] if head else "")
@@ -205,7 +208,7 @@ def review_controls(item, csrf, filters, side_ref, person_selection, person_reco
         if head and head["state"] != "retracted":
             undo = f"""<form action="/review" method="post">{fields}
 {hidden("reviewer", item.reviewer)}<button class="button text-button" name="action" value="undo">Undo latest decision</button></form>"""
-        controls.append(f"""<div class="review-region"><h3>{name}</h3>{preview}{metadata}
+        controls.append(f"""<div class="review-region" id="review-{e(region)}" tabindex="-1"><h3>{name}</h3>{preview}{metadata}
 <details{" open" if chosen else ""}><summary>{"Revise decision" if head and head["state"] != "retracted" else "Record review"}</summary>
 <form action="/review" method="post" class="stack">
 {fields}{lookup_link(item, region, return_to)}
@@ -229,6 +232,7 @@ def region_progress(item):
 
 def scan_panel(queue, item, side, current, required, filters, duplicates):
     from scripts.curator_similar_ui import comparison_link
+    from scripts.curator_regions_ui import mark_link
 
     from scripts.curator_organization_ui import organize_link
 
@@ -284,7 +288,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
 {f'<nav class="sides" aria-label="Scan sides">{sides}</nav>' if sides else ""}
 <figure class="image-well">{image}</figure>
 <nav class="quick-actions" aria-label="Selected scan"><a href="#context">Context and sharing</a>
-{organize_link(item, current["asset_ref"])}<a class="queue-jump" href="#queue">Queue</a></nav>
+{mark_link(item, current, filters)}{organize_link(item, current["asset_ref"])}<a class="queue-jump" href="#queue">Queue</a></nav>
 {marker}
 <details class="provenance"><summary>Provenance and originals</summary>
 <dl>{metadata}</dl><h3>Original files</h3><ul>{originals}</ul>
