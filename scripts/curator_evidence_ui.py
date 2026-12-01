@@ -153,9 +153,16 @@ def _earlier_reviews(decisions):
 
 
 def _proposal_card(row, item, fields, sources):
+    from scripts.curator_reading_ui import saved_crop_url
+
     decision = row["decision"]
     stale = row["state"] == "stale"
-    candidate = decision["reviewed_text"] if row["state"] == "accepted" else row["interpretation"] or row["verbatim"]
+    if row["state"] == "accepted":
+        candidate = decision["reviewed_text"]
+    elif row["kind"] in {"transcription", "verso"}:
+        candidate = row["verbatim"]
+    else:
+        candidate = row["interpretation"] or row["verbatim"]
     metadata = "" if row["author"] == "Local reading assistant" else " · " + escape(row["author"])
     method = f"<p>{escape(row['method'])}</p>" if row["method"] else ""
     full_locator = row["locator"]
@@ -186,11 +193,14 @@ def _proposal_card(row, item, fields, sources):
         original += f"<p><strong>Interpretation or question</strong></p><pre>{escape(row['interpretation'])}</pre>"
     source = f"/image/{quote(item.batch_id, safe='')}/{quote(row['source_photo_id'], safe='')}"
     source_label = sources.get(row["source_asset_ref"], "Source scan")
+    crop = saved_crop_url(item, row)
+    crop_link = f'<p><a href="{escape(crop, quote=True)}" target="_blank" rel="noopener">Open saved crop (new tab)</a></p>' if crop else ""
     feedback_ref = f"<p>Feedback <code>{escape(row['feedback_ref'])}</code></p>" if row["feedback_ref"] else ""
     heading = (
         f"<article><h3>{_KIND[row['kind']]} · {row['state'].capitalize()}</h3>"
         f'<p><a href="{source}" target="_blank" rel="noopener" aria-label="{escape(source_label, quote=True)} (new tab)">'
         f"{escape(source_label)}</a> · {escape(locator)}</p>"
+        f"{crop_link}"
         f'<p class="muted">{proposed_by}{metadata}{confidence}</p>'
     )
     source_details = f"<details><summary>Source reference</summary><code>{escape(row['source_asset_ref'])}</code>{locator_detail}{method}{feedback_ref}</details>"
@@ -200,6 +210,11 @@ def _proposal_card(row, item, fields, sources):
             f'{heading}<p class="status">The source inscription changed. Draft again from the current reviewed wording.</p>'
             f'<details><summary>Previous draft and review</summary>{original}{reviewed}{history}</details>{source_details}</article>'
         )
+    if row["state"] == "accepted":
+        citation = row.get("citation")
+        reference = f'<p><strong>Historical reference</strong> · {escape(citation)}</p>' if citation else ""
+        original = f'{reviewed}{reference}<details><summary>Original proposal and source text</summary>{original}</details>'
+        reviewed = ""
     active_review = decision and decision["outcome"] != "pending"
     undo = '<button class="button secondary" name="outcome" value="undo">Undo latest evidence review</button>' if active_review else ""
     return (

@@ -1,5 +1,6 @@
 """Read a source-bound scan area with the desk's existing local OCR engine."""
 
+from io import BytesIO
 import json
 import math
 import time
@@ -76,6 +77,33 @@ def display_image(original):
         return ImageOps.exif_transpose(source).convert("RGB")
 
 
+def display_size(original):
+    with display_image(original) as image:
+        return image.size
+
+
+def checked_area(bounds, size):
+    x1, y1, x2, y2 = bounds
+    if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
+        raise ValueError("Choose a valid rectangle inside the displayed scan.")
+    return bounds
+
+
+def inspection_jpeg(original, bounds=None, *, expected_size=None):
+    """Return an on-demand preview in displayed coordinates, never modify the source."""
+    with display_image(original) as image, BytesIO() as output:
+        if expected_size is not None and image.size != expected_size:
+            raise ValueError("The displayed scan dimensions no longer match the saved area.")
+        if bounds is None:
+            image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+            image.save(output, "JPEG", quality=90)
+        else:
+            with image.crop(checked_area(bounds, image.size)) as crop:
+                crop.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+                crop.save(output, "JPEG", quality=94)
+        return output.getvalue()
+
+
 def draft_options(baseline, alternate):
     """Keep source text in nonblank review options, with the whole scan first."""
     options, seen = [], set()
@@ -92,9 +120,7 @@ def compare_area(original, bounds, expected_size, work, language):
     with display_image(original) as image:
         if image.size != expected_size:
             raise ValueError("Scan dimensions changed. Reopen the text area and try again.")
-        x1, y1, x2, y2 = bounds
-        if not (0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height):
-            raise ValueError("Choose a valid rectangle inside the displayed scan.")
+        checked_area(bounds, image.size)
         reader = vision_reader(work, language)
         whole, _, first = read_raster(reader, image.copy(), (0, 0, *image.size), 1)
         crop, _, second = read_raster(reader, image.crop(bounds), bounds, 2)

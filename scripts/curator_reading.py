@@ -20,6 +20,8 @@ MODEL_CACHE = Path.home() / "Library/Caches/Rhodesli/offline-reading"
 MODEL_FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 MODEL_SHA = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
 ENGINE = "llama-b12900/llama-completion"
+HANDWRITING_METHOD = "Manual handwriting reading"
+_HANDWRITING_AREA = re.compile(r" · Displayed pixel area ([0-9]{1,8}),([0-9]{1,8})–([0-9]{1,8}),([0-9]{1,8}) of ([0-9]{1,8})×([0-9]{1,8})\Z")
 LANGUAGES = {
     "en-US": "English", "fr-FR": "French", "de-DE": "German", "it-IT": "Italian",
     "pl-PL": "Polish", "pt-BR": "Portuguese", "ru-RU": "Russian", "es-ES": "Spanish",
@@ -52,6 +54,38 @@ def has_ocr():
 
 def has_model():
     return (MODEL_CACHE / MODEL_FILE).is_file() and (MODEL_CACHE / ENGINE).is_file()
+
+
+def propose_handwriting(item, source, asset, bounds, size, *, locator, verbatim, interpretation, author):
+    """The literal text and interpretations stay separate until the usual evidence review."""
+    locator = evidence.bounded_text(locator, "Location on scan", maximum=400)
+    literal = evidence.bounded_text(verbatim, "Literal transcription")
+    note = evidence.bounded_text(interpretation, "Interpretation", required=False)
+    reader = evidence.bounded_text(author, "Reader", maximum=150)
+    x1, y1, x2, y2 = bounds
+    location = f"{locator} · Displayed pixel area {x1},{y1}–{x2},{y2} of {size[0]}×{size[1]}"
+    key = hashlib.sha256(json.dumps([
+        "manual-handwriting/1", item.photo_id, asset["asset_ref"], asset["sha256"], location, literal, note, reader,
+    ]).encode()).hexdigest()[:32]
+    return evidence.propose(
+        item.bundle, item.photo_id, source_photo_id=source.photo_id, source_asset_ref=asset["asset_ref"],
+        locator=location, kind="verso" if asset["side"] == "back" else "transcription", verbatim=literal,
+        interpretation=note, provenance="human", author=reader, method=HANDWRITING_METHOD,
+        proposal_key=key,
+    )
+
+
+def saved_handwriting_area(row):
+    """Recover only the pixel locator made by the manual reading form."""
+    if row["method"] != HANDWRITING_METHOD or row["kind"] not in {"transcription", "verso"} or row["provenance"] != "human":
+        return None
+    match = _HANDWRITING_AREA.search(row["locator"])
+    if match is None:
+        return None
+    x1, y1, x2, y2, width, height = map(int, match.groups())
+    if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height:
+        return (x1, y1, x2, y2), (width, height)
+    return None
 
 
 def run_local(args, *, timeout, cwd):

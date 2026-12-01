@@ -1,0 +1,11 @@
+.handwriting-pane { max-width: 78rem; }
+.handwriting-pane [hidden] { display: none; }
+.handwriting-form { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 1.25rem; }
+.handwriting-form h2, .handwriting-form p { margin: 0; }
+.handwriting-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: .45rem; }
+.handwriting-preview { overflow: auto; max-height: 18rem; padding: .35rem; background: #26302a; border-radius: .4rem; }
+.handwriting-preview canvas { display: block; height: auto; }
+.handwriting-form textarea { font-size: 1rem; }
+@media (min-width: 840px) {
+  .handwriting-form { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
+}
