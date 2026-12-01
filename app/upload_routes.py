@@ -23,6 +23,7 @@ from starlette.responses import Response
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
+from app.archive_access import archive_uploads_paused, hosted_archive
 from app.upload_staging import InvalidUpload, prepare_uploads
 
 # All other main.py functions accessed via module reference
@@ -402,7 +403,7 @@ def get(sess=None, request=None):
     reads from inbox/approved/<slug>/post.json because admin already
     triggered the approval (which moved the entry from pending/ → approved/).
     """
-    if os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").lower() == "true":
+    if archive_uploads_paused():
         return Response("Photo uploads are temporarily paused. Existing archive photos remain available.", status_code=503)
     denied = _main_mod._check_admin(sess)
     if denied:
@@ -626,7 +627,7 @@ async def post(
     request=None,
 ):
     """Stage archive originals or process them in local development."""
-    if os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").lower() == "true":
+    if archive_uploads_paused():
         return Response("Photo uploads are temporarily paused. Existing archive photos remain available.", status_code=503)
     denied = _main_mod._check_admin(sess)
     if denied:
@@ -643,7 +644,7 @@ async def post(
     user = _main_mod.get_current_user(sess or {})
     uploader_email = user.email if user else "local"
     data_path = _main_mod.data_path
-    hosted = bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR"))
+    hosted = hosted_archive()
     process_now = _main_mod.PROCESSING_ENABLED and not hosted
     if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
         return Response("Invalid upload reference.", status_code=400)

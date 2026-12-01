@@ -2772,9 +2772,10 @@ def _count_pending_birth_year_reviews() -> int:
     return count
 
 
-def _get_decade_counts() -> dict:
+def _get_decade_counts(docs=None) -> dict:
     """Compute photo counts per decade from the search index."""
-    docs = _load_search_index()
+    if docs is None:
+        docs = _load_search_index()
     labels = _load_date_labels()
     counts = {}
     for doc in docs:
@@ -2791,9 +2792,10 @@ def _get_decade_counts() -> dict:
     return dict(sorted(counts.items()))
 
 
-def _get_tag_counts() -> dict:
+def _get_tag_counts(docs=None) -> dict:
     """Compute photo counts per controlled tag from the search index."""
-    docs = _load_search_index()
+    if docs is None:
+        docs = _load_search_index()
     counts = {}
     for doc in docs:
         for tag in doc.get("controlled_tags", []):

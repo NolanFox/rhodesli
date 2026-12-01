@@ -27,6 +27,7 @@ from core.config import PROCESSING_ENABLED
 from core.ui_safety import ensure_utf8_display
 from core import storage
 from app.rate_limit import check_rate_limit
+from app.archive_access import legacy_image_intake_available, hosted_archive
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
@@ -63,6 +64,11 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
     nav_prefix = _main_mod.community_url_prefix(community_slug)
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     user_is_admin = user and user.is_admin if _main_mod.is_auth_enabled() else True
+    if hosted_archive() and not user_is_admin:
+        return RedirectResponse(f"{nav_prefix}/photos", status_code=303)
+    show_upload = user_is_admin and legacy_image_intake_available()
+    active_tab = "px-3 py-1.5 text-xs rounded-lg bg-indigo-600 text-white transition-colors"
+    other_tab = "px-3 py-1.5 text-xs rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600 transition-colors"
 
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
@@ -513,7 +519,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
         Div(id="source-person-results", cls="mt-2 max-h-48 overflow-y-auto", data_testid="source-person-results"),
         Div(id="source-selected-display", cls="mt-2"),
         data_source_panel="person",
-        cls="hidden",
+        cls="hidden" if show_upload else "",
         data_testid="source-person-panel",
     )
 
@@ -544,12 +550,12 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             Button(
                 "Upload",
                 data_source_tab="upload",
-                cls="px-3 py-1.5 text-xs rounded-lg bg-indigo-600 text-white transition-colors",
-            ),
+                cls=active_tab,
+            ) if show_upload else None,
             Button(
                 "Person",
                 data_source_tab="person",
-                cls="px-3 py-1.5 text-xs rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600 transition-colors",
+                cls=other_tab if show_upload else active_tab,
             ),
             Button(
                 "Photo",
@@ -559,7 +565,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             cls="flex gap-2 mb-4",
             data_testid="source-tabs",
         ),
-        upload_panel,
+        upload_panel if show_upload else None,
         person_panel,
         photo_panel,
         cls="bg-slate-800/50 rounded-xl p-5 border border-slate-700/30",
@@ -630,7 +636,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
         ),
         Div(id="target-person-results", cls="mt-2 max-h-48 overflow-y-auto", data_testid="target-person-results"),
         data_target_panel="person",
-        cls="hidden",
+        cls="hidden" if show_upload else "",
         data_testid="target-person-panel",
     )
 
@@ -661,12 +667,12 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             Button(
                 "Upload",
                 data_target_tab="upload",
-                cls="px-3 py-1.5 text-xs rounded-lg bg-indigo-600 text-white transition-colors",
-            ),
+                cls=active_tab,
+            ) if show_upload else None,
             Button(
                 "Person",
                 data_target_tab="person",
-                cls="px-3 py-1.5 text-xs rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600 transition-colors",
+                cls=other_tab if show_upload else active_tab,
             ),
             Button(
                 "Photo",
@@ -676,7 +682,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             cls="flex gap-2 mb-4",
             data_testid="target-tabs",
         ),
-        target_upload_panel,
+        target_upload_panel if show_upload else None,
         target_person_panel,
         target_photo_panel,
         # Target pills
@@ -4028,6 +4034,8 @@ def get(sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
+    if not legacy_image_intake_available():
+        return RedirectResponse(f"{nav_prefix}/tools/compare", status_code=303)
     nav_links = _main_mod._public_nav_links(active="compare", user=user)
 
     page_style = Style("""

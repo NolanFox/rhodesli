@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fasthtml.common import *
 
@@ -48,6 +48,19 @@ def _community_scope_failed(community, community_photo_ids) -> bool:
     from app.supabase_data import get_supabase_client
 
     return get_supabase_client() is not None
+
+
+def _confirmed_photo_anchors(registry):
+    """Only accepted anchors on active confirmed identities count toward gallery badges."""
+    anchors = set()
+    for identity in registry.list_identities():
+        if identity.get("state") != "CONFIRMED" or identity.get("merged_into"):
+            continue
+        for entry in identity.get("anchor_ids", []):
+            face_id = entry if isinstance(entry, str) else entry.get("face_id")
+            if face_id:
+                anchors.add(face_id)
+    return anchors
 
 
 def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = "", is_admin: bool = False) -> list:
@@ -271,8 +284,21 @@ def get(
     registry = _main_mod.load_registry()
 
     # Get decade and tag counts for filter pills (skipped when failing closed)
-    decade_counts = {} if _scope_failed else _main_mod._get_decade_counts()
-    tag_counts = {} if _scope_failed else _main_mod._get_tag_counts()
+    if _scope_failed:
+        decade_counts, tag_counts = {}, {}
+    elif community_photo_ids is None:
+        decade_counts = _main_mod._get_decade_counts()
+        tag_counts = _main_mod._get_tag_counts()
+    else:
+        aliases = _main_mod._photo_id_aliases or {}
+        catalog_ids = set(_main_mod._photo_cache or {})
+        visible_ids = {aliases.get(photo_id, photo_id) for photo_id in community_photo_ids} & catalog_ids
+        scoped_docs = [
+            doc for doc in _main_mod._load_search_index()
+            if doc.get("cache_photo_id", doc.get("photo_id")) in visible_ids
+        ]
+        decade_counts = _main_mod._get_decade_counts(scoped_docs)
+        tag_counts = _main_mod._get_tag_counts(scoped_docs)
 
     # Search-based filtering (uses search index for text, decade, tag)
     search_results = None
@@ -293,18 +319,7 @@ def get(
         for inbox_id, cache_id in _main_mod._photo_id_aliases.items():
             _reverse_aliases[cache_id] = inbox_id
 
-    # Build face_id -> is_confirmed lookup ONCE to avoid N+1 get_identity_for_face calls (~2900 per page load)
-    _face_id_confirmed = set()
-    for identity in registry.list_identities():
-        if identity.get("state") == "CONFIRMED":
-            for fid_entry in identity.get("anchor_ids", []):
-                fid = fid_entry if isinstance(fid_entry, str) else fid_entry.get("face_id")
-                if fid:
-                    _face_id_confirmed.add(fid)
-            for fid_entry in identity.get("candidate_ids", []):
-                fid = fid_entry if isinstance(fid_entry, str) else fid_entry.get("face_id")
-                if fid:
-                    _face_id_confirmed.add(fid)
+    _face_id_confirmed = _confirmed_photo_anchors(registry)
 
     for photo_id_val, photo_data in (_main_mod._photo_cache or {}).items():
         if _scope_failed:
@@ -396,7 +411,6 @@ def get(
         )
 
     # Build filter URL helper
-    from urllib.parse import quote as _url_quote, urlencode as _url_encode
 
     def _filter_url(**overrides):
         """Build /photos URL preserving current filters with overrides."""
@@ -409,10 +423,10 @@ def get(
         }
         if decade:
             params["decade"] = str(decade)
-        params.update({k: v for k, v in overrides.items() if v})
+        params.update(overrides)
         # Remove empty/None params
         params = {k: v for k, v in params.items() if v}
-        qs = _url_encode(params)
+        qs = urlencode(params)
         photos_path = f"{nav_prefix}/photos" if nav_prefix else "/photos"
         return f"{photos_path}?{qs}" if qs else photos_path
 
@@ -455,7 +469,8 @@ def get(
         decade_pills.append(
             A(
                 f"{dec}s ({count})",
-                href=_filter_url(decade=str(dec)),
+                href=_filter_url(decade="" if is_active else str(dec)),
+                aria_current="true" if is_active else None,
                 cls="px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
                 + (
                     "bg-amber-700 text-white"
@@ -476,6 +491,7 @@ def get(
             A(
                 f"{display_name} ({tag_count})",
                 href=_filter_url(tag=tag_name if not is_active else ""),
+                aria_current="true" if is_active else None,
                 cls="px-4 py-3 sm:px-2.5 sm:py-1 text-[11px] rounded-full transition-colors "
                 + (
                     "bg-indigo-600 text-white"
@@ -494,6 +510,10 @@ def get(
         active_filters.append(f"{decade}s")
     if tag:
         active_filters.append(tag.replace("_", " "))
+    if filter_collection:
+        active_filters.append(filter_collection)
+    if media_filter in {"has_back", "front_only"}:
+        active_filters.append({"has_back": "has a back image", "front_only": "fronts only"}[media_filter])
     if search_q:
         active_filters.append(f'"{search_q}"')
     subtitle = f"Showing {len(photos)} photo{'s' if len(photos) != 1 else ''}"
@@ -517,18 +537,8 @@ def get(
         ),
         page_style,
         Main(
-            Nav(
-                Div(
-                    A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
-                        href=f"{nav_prefix}/" if nav_prefix else "/",
-                        cls="hover:opacity-90",
-                    ),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
+            _main_mod._public_page_nav(nav_links, active="photos", user=user, community_slug=community_slug,
+                                       max_w="max-w-6xl", sticky=True, fixed=False),
             Section(
                 Div(
                     Div(
@@ -548,58 +558,42 @@ def get(
             ),
             Section(
                 Div(
-                    # Decade timeline pills
-                    Div(*decade_pills, cls="flex flex-wrap gap-2 mb-3") if decade_pills else None,
-                    # Search + tag row
-                    Div(
-                        # Search input
+                    Form(
                         Div(
                             Input(
-                                type="text",
-                                name="search_q",
-                                value=search_q,
-                                placeholder="Search scenes, text, people...",
-                                cls="bg-slate-800 border border-slate-700 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5 w-full sm:w-64 focus:ring-1 focus:ring-amber-500/50 focus:border-amber-500/50 placeholder-slate-500",
+                                type="search", name="search_q", value=search_q,
+                                aria_label="Search photos", placeholder="Search scenes, text, people...",
                                 data_testid="photo-search",
-                                onkeydown=f"if(event.key==='Enter')window.location.href='/photos?search_q='+encodeURIComponent(this.value)+'&decade={decade or ''}&tag={_url_quote(tag)}&filter_collection={_url_quote(filter_collection)}&sort_by={sort_by}'",
+                                cls="min-w-0 flex-1 rounded-lg bg-slate-800 border border-slate-600 text-white px-3 py-2",
                             ),
-                            cls="flex-shrink-0",
+                            Button("Search", type="submit", cls="px-4 min-h-[44px] rounded-lg bg-amber-200 text-slate-900 font-medium"),
+                            cls="flex items-stretch gap-2 max-w-xl",
                         ),
-                        # Tag pills
-                        Div(
-                            *tag_pills,
-                            cls="flex flex-col sm:flex-row flex-wrap gap-3 sm:gap-1.5 w-full sm:w-auto text-center",
-                        )
-                        if tag_pills
-                        else None,
-                        cls="flex flex-wrap items-center gap-3 mb-3",
-                    ),
-                    # Collection/sort/media dropdowns
-                    Div(
-                        Select(
-                            *collection_options,
-                            cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
-                            onchange=f"window.location.href='/photos?filter_collection=' + encodeURIComponent(this.value) + '&sort_by={sort_by}&decade={decade or ''}&search_q={_url_quote(search_q)}&tag={_url_quote(tag)}&media_filter={_url_quote(media_filter)}'",
+                        Input(type="hidden", name="decade", value=str(decade)) if decade else None,
+                        Input(type="hidden", name="tag", value=tag) if tag else None,
+                        Details(
+                            Summary("Filters and sort", cls="inline-flex items-center min-h-[44px] cursor-pointer text-amber-200 underline underline-offset-4"),
+                            Div(*decade_pills, cls="flex flex-wrap gap-2 mb-3") if decade_counts else None,
+                            Div(*tag_pills, cls="flex flex-wrap gap-2 mb-3") if tag_pills else None,
+                            Div(*[
+                                Label(
+                                    Span(label, cls="block mb-1 text-sm text-slate-300"),
+                                    Select(*options, name=name,
+                                           cls="w-full min-h-[44px] rounded-lg px-3 bg-slate-800 border border-slate-600 text-white"),
+                                    cls="min-w-0",
+                                ) for name, label, options in (
+                                    ("filter_collection", "Collection", collection_options),
+                                    ("media_filter", "Photo sides", media_options),
+                                    ("sort_by", "Sort by", sort_options),
+                                )
+                            ], cls="grid grid-cols-1 sm:grid-cols-3 gap-3"),
+                            Button("Apply filters", type="submit", cls="min-h-[44px] px-4 mt-3 bg-slate-700 rounded-lg text-white"),
+                            cls="mt-1",
+                            data_testid="photo-filters",
                         ),
-                        Select(
-                            *sort_options,
-                            cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
-                            onchange=f"window.location.href='/photos?filter_collection={_url_quote(filter_collection)}&sort_by=' + this.value + '&decade={decade or ''}&search_q={_url_quote(search_q)}&tag={_url_quote(tag)}&media_filter={_url_quote(media_filter)}'",
-                        ),
-                        Div(
-                            Span("Media:", cls="text-sm text-slate-400 mr-1"),
-                            Select(
-                                *media_options,
-                                cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
-                                onchange=f"window.location.href='/photos?filter_collection={_url_quote(filter_collection)}&sort_by={sort_by}&decade={decade or ''}&search_q={_url_quote(search_q)}&tag={_url_quote(tag)}&media_filter=' + this.value",
-                            ),
-                            cls="flex items-center",
-                        ),
-                        Span(
-                            f"{len(photos)} result{'s' if len(photos) != 1 else ''}",
-                            cls="text-sm sm:text-xs text-slate-500 ml-auto",
-                        ),
-                        cls="flex flex-wrap items-center gap-3 mb-6",
+                        A("Clear filters", href=f"{nav_prefix}/photos",
+                          cls="inline-flex min-h-[44px] items-center text-indigo-300 underline") if active_filters else None,
+                        action=f"{nav_prefix}/photos", method="get", cls="mb-3",
                     ),
                     # Photo grid — masonry layout via CSS columns
                     Div(*photo_cards, id="photo-grid", cls="masonry-grid")
@@ -622,7 +616,7 @@ def get(
                             ),
                             cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8 mt-8",
                         )
-                        if community_slug != "rhodes"
+                        if community_slug != "rhodes" and not active_filters
                         else Div(
                             P("No photos match your filters.", cls="text-slate-500 text-center py-12"),
                             A(
@@ -691,18 +685,7 @@ def photos_more(
     if community_photo_ids is not None and _main_mod._photo_id_aliases:
         for inbox_id, cache_id in _main_mod._photo_id_aliases.items():
             _reverse_aliases[cache_id] = inbox_id
-    # Build face_id -> is_confirmed lookup ONCE (same pattern as /photos route)
-    _face_id_confirmed = set()
-    for identity in registry.list_identities():
-        if identity.get("state") == "CONFIRMED":
-            for fid_entry in identity.get("anchor_ids", []):
-                fid = fid_entry if isinstance(fid_entry, str) else fid_entry.get("face_id")
-                if fid:
-                    _face_id_confirmed.add(fid)
-            for fid_entry in identity.get("candidate_ids", []):
-                fid = fid_entry if isinstance(fid_entry, str) else fid_entry.get("face_id")
-                if fid:
-                    _face_id_confirmed.add(fid)
+    _face_id_confirmed = _confirmed_photo_anchors(registry)
 
     _scope_failed = _community_scope_failed(community, community_photo_ids)
     for photo_id_val, photo_data in (_main_mod._photo_cache or {}).items():
@@ -918,13 +901,11 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
         Option("Newest", value="newest", selected=(sort_by == "newest")),
     ]
 
-    from urllib.parse import urlencode as _url_encode
-
     def _people_url(**overrides):
         params = {"name_filter": name_filter, "sort_by": sort_by, "q": q}
         params.update({k: v for k, v in overrides.items() if v is not None})
         params = {k: v for k, v in params.items() if v}
-        qs = _url_encode(params)
+        qs = urlencode(params)
         return f"{nav_prefix}/people?{qs}" if qs else f"{nav_prefix}/people"
 
     # Build filter tabs
@@ -987,18 +968,8 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
         ),
         page_style,
         Main(
-            Nav(
-                Div(
-                    A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
-                        href=f"{nav_prefix}/",
-                        cls="hover:opacity-90",
-                    ),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
+            _main_mod._public_page_nav(nav_links, active="people", user=user, community_slug=community_slug,
+                                       max_w="max-w-6xl", sticky=True, fixed=False),
             Section(
                 Div(
                     Div(
@@ -1288,18 +1259,8 @@ def get(identity_id: str, sess=None, request=None):
             @media (max-width: 640px) { .similar-grid { grid-template-columns: repeat(2, 1fr); } }
         """),
         Main(
-            Nav(
-                Div(
-                    A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
-                        href=f"{nav_prefix}/",
-                        cls="hover:opacity-90",
-                    ),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
+            _main_mod._public_page_nav(nav_links, active="people", user=user, community_slug=community_slug,
+                                       max_w="max-w-6xl"),
             _main_mod._admin_bar(user, community_slug=community_slug),
             # Hero section
             Section(
@@ -1734,18 +1695,8 @@ def get(sess=None, request=None):
         ),
         page_style,
         Div(
-            Nav(
-                Div(
-                    A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
-                        href=f"{nav_prefix}/",
-                        cls="hover:opacity-90",
-                    ),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
-                ),
-                cls="fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blur-md border-b border-slate-800 z-50",
-            ),
+            _main_mod._public_page_nav(nav_links, active="collections", user=user, community_slug=community_slug,
+                                       max_w="max-w-6xl", sticky=False, fixed=True),
             Div(
                 Div(
                     H1("Collections", cls="text-2xl md:text-3xl font-bold text-white mb-2"),
@@ -1909,18 +1860,8 @@ def get(slug: str, sess=None, request=None):
         ),
         page_style,
         Div(
-            Nav(
-                Div(
-                    A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
-                        href=f"{nav_prefix}/",
-                        cls="hover:opacity-90",
-                    ),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
-                ),
-                cls="fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blur-md border-b border-slate-800 z-50",
-            ),
+            _main_mod._public_page_nav(nav_links, active="collections", user=user, community_slug=community_slug,
+                                       max_w="max-w-6xl", sticky=False, fixed=True),
             Div(
                 # Breadcrumb
                 Div(

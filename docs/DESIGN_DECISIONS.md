@@ -1,5 +1,7 @@
 # Design Decisions Log
 
+[DD-020 · December archive relaunch](ops/2026-12-01-archive-relaunch.md)
+
 Product and UX design decisions for Rhodesli. Each entry uses DD-NNN format
 with full provenance, following the same pattern as ALGORITHMIC_DECISIONS.md
 (AD-NNN) and HARNESS_DECISIONS.md (HD-NNN).

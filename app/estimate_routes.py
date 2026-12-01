@@ -18,6 +18,7 @@ from core import storage
 # Import route decorator only
 from app.main import rt
 from app.rate_limit import check_rate_limit
+from app.archive_access import legacy_image_intake_available
 
 # All other main.py functions accessed via module reference
 import app.main as _main_mod
@@ -411,7 +412,7 @@ def get(photo: str = "", sess=None, request=None):
                         cls="bg-slate-800/50 rounded-2xl p-6 max-w-md mx-auto mb-8",
                         data_testid="estimate-upload-area",
                     )
-                    if not photo
+                    if not photo and is_admin and legacy_image_intake_available()
                     else None,
                     # Results (if photo selected)
                     result_section,

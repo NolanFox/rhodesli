@@ -137,7 +137,8 @@ class TestBrowseMediaFilter:
         with patch("app.main.is_auth_enabled", return_value=False):
             response = client.get("/photos")
         html = response.text
-        assert "Media:" in html
+        assert "Photo sides" in html
+        assert 'name="media_filter"' in html
         assert "All Photos" in html
         assert "Front Only" in html
         assert "Has Back Image" in html

@@ -1,5 +1,7 @@
 # Infrastructure & Operations Decisions
 
+[OD-020 · December archive relaunch](2026-12-01-archive-relaunch.md)
+
 This document records deployment, infrastructure, and operational decisions for Rhodesli.
 **Claude Code: Read this file before modifying Dockerfile, railway.toml, deployment scripts, or storage code.**
 
