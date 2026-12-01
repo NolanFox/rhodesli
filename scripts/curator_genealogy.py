@@ -5,6 +5,7 @@ import json
 import re
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlsplit
 from tempfile import TemporaryDirectory
 
 from rhodesli_ml.importers.gedcom_parser import parse_gedcom
@@ -31,8 +32,14 @@ CREATE INDEX IF NOT EXISTS scoped_names ON person(source_id, name_key);
 """
 
 
+_MIGRATIONS = {
+    "source": {"research_indexed": "INTEGER NOT NULL DEFAULT 0"},
+    "person": {"citations": "TEXT NOT NULL DEFAULT '[]'", "children": "TEXT NOT NULL DEFAULT '[]'"},
+}
+
+
 def _db(workspace, *, write=False):
-    return local_database(workspace, "curator-genealogy.sqlite3", _SCHEMA, {}, write=write)
+    return local_database(workspace, "curator-genealogy.sqlite3", _SCHEMA, _MIGRATIONS, write=write, version=4)
 
 
 def _name_key(value):
@@ -83,6 +90,40 @@ def _relations(people):
     return json.dumps([{"xref": xref, "name": name} for xref, name in by_pointer.items()], ensure_ascii=False)
 
 
+def web_citation(value):
+    try:
+        parsed = urlsplit(value or "")
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password:
+            return value
+    except ValueError:
+        pass
+    return ""
+
+
+def _citations(parsed, person):
+    facts = [("Person", person.citations)]
+    facts.extend((name.full_name or "Name", name.citations) for name in person.names)
+    facts.extend(
+        (event.event_type.capitalize(), event.citations)
+        for event in [person.birth, person.death, *person.events]
+        if event
+    )
+    rows = {}
+    for fact, citations in facts:
+        for citation in citations:
+            ref = citation.source_xref or ""
+            source = parsed.sources.get(ref)
+            title = (source.title if source else "") or (citation.raw_node.get("value") if not ref else "") or ""
+            candidates = [citation.url, *(source.urls if source else [])]
+            url = next((safe for value in candidates if (safe := web_citation(value))), "")
+            key = (fact, ref, title, citation.page or "", url)
+            if title or ref or citation.page or url:
+                rows[key] = {"fact": fact, "xref": ref, "title": title, "page": citation.page or ""}
+                if url:
+                    rows[key]["url"] = url
+    return json.dumps(list(rows.values()), ensure_ascii=False)
+
+
 def _people(parsed, collection_ref, digest):
     for individual in parsed.individuals.values():
         if not isinstance(individual.xref_id, str) or not re.fullmatch(r"@[^@\s]+@", individual.xref_id):
@@ -103,6 +144,8 @@ def _people(parsed, collection_ref, digest):
             _date(individual.death),
             _relations(parsed.get_parents(individual)),
             _relations(parsed.get_spouses(individual)),
+            _relations(parsed.get_children(individual)),
+            _citations(parsed, individual),
         )
 
 
@@ -113,7 +156,7 @@ def import_reference(workspace, collection_ref, filename, content):
         raise ValueError("Choose a .ged export from your genealogy application.")
     digest = hashlib.sha256(content).hexdigest()
     filename_match = lookup_source(workspace, collection_ref, digest)
-    if filename_match:
+    if filename_match and filename_match["research_indexed"]:
         return filename_match
     text, header_date = _header_details(content)
     with TemporaryDirectory(prefix=".genealogy-", dir=workspace) as folder:
@@ -138,10 +181,20 @@ def import_reference(workspace, collection_ref, filename, content):
         )
         if inserted.rowcount:
             connection.executemany(
-                "INSERT INTO person (source_id, id, xref, name, alternate_names, name_key, search_key, birth, death, parents, partners)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO person (source_id, id, xref, name, alternate_names, name_key, search_key, birth, death, parents, partners, children, citations)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ((inserted.lastrowid, *row) for row in records),
             )
+        else:
+            # Earlier lookups did not retain citations/child links. Refresh the same scoped
+            # record IDs only when the operator provides the identical source bytes again.
+            connection.executemany(
+                "UPDATE person SET children = ?, citations = ? WHERE id = ?",
+                ((row[-2], row[-1], row[0]) for row in records),
+            )
+        connection.execute(
+            "UPDATE source SET research_indexed = 1 WHERE collection_ref = ? AND digest = ?", (collection_ref, digest)
+        )
         return dict(
             connection.execute(
                 "SELECT * FROM source WHERE collection_ref = ? AND digest = ?",
@@ -175,7 +228,13 @@ def lookup_source(workspace, collection_ref, digest):
 
 
 def _display(row):
-    return {**dict(row), **{field: json.loads(row[field]) for field in ("alternate_names", "parents", "partners")}}
+    return {
+        **dict(row),
+        **{
+            field: json.loads(row[field])
+            for field in ("alternate_names", "parents", "partners", "children", "citations")
+        },
+    }
 
 
 def search(workspace, collection_ref, digest, query):
@@ -191,7 +250,7 @@ def search(workspace, collection_ref, digest, query):
             return [], False
         records = list(
             connection.execute(
-                "SELECT p.*, s.filename, s.header_date, s.digest FROM person p JOIN source s ON p.source_id = s.id "
+                "SELECT p.*, s.filename, s.header_date, s.digest, s.research_indexed FROM person p JOIN source s ON p.source_id = s.id "
                 f"WHERE s.collection_ref = ? AND s.digest = ? AND {conditions} "
                 "ORDER BY (p.name_key = ?) DESC, p.name_key, p.xref LIMIT ?",
                 (collection_ref, digest, *terms, key, MAX_RESULTS + 1),
@@ -207,7 +266,7 @@ def lookup_person(workspace, collection_ref, ref):
         if connection is None:
             return None
         row = connection.execute(
-            "SELECT p.*, s.filename, s.header_date, s.digest FROM person p JOIN source s ON p.source_id = s.id "
+            "SELECT p.*, s.filename, s.header_date, s.digest, s.research_indexed FROM person p JOIN source s ON p.source_id = s.id "
             "WHERE s.collection_ref = ? AND p.id = ?",
             (collection_ref, ref),
         ).fetchone()
@@ -220,3 +279,50 @@ def verify_review_reference(workspace, collection_ref, ref):
         raise ValueError(
             "That GEDCOM record is unavailable in this collection. Find it again or enter a private vault reference."
         )
+
+
+def related_records(workspace, collection_ref, person):
+    """Find named family links inside this exact source. Reverse stored parent/partner links for older trees."""
+    groups = {
+        label: {r["xref"]: r["name"] for r in person[field]}
+        for label, field in (("Parents", "parents"), ("Partners", "partners"), ("Children", "children"))
+    }
+    with _db(workspace) as connection:
+        for label, field in (("Children", "parents"), ("Partners", "partners")):
+            rows = connection.execute(
+                f"SELECT p.xref, p.name FROM person p JOIN json_each(p.{field}) rel "
+                "WHERE p.source_id = ? AND json_extract(rel.value, '$.xref') = ?",
+                (person["source_id"], person["xref"]),
+            )
+            groups[label].update((row["xref"], row["name"]) for row in rows)
+        pointers = list({pointer for relatives in groups.values() for pointer in relatives})
+        available = {
+            r["xref"]
+            for r in connection.execute(
+                "SELECT xref FROM person WHERE source_id=? AND xref IN (SELECT value FROM json_each(?))",
+                (person["source_id"], json.dumps(pointers)),
+            )
+        }
+    return {
+        label: [
+            {
+                "name": name,
+                "xref": xref,
+                "ref": _ref(collection_ref, person["digest"], xref) if xref in available else None,
+            }
+            for xref, name in sorted(pairs.items(), key=lambda p: p[1].casefold())
+        ]
+        for label, pairs in groups.items()
+        if pairs
+    }
+
+
+def same_pointer_versions(workspace, collection_ref, person):
+    with _db(workspace) as connection:
+        rows = connection.execute(
+            "SELECT p.id, p.name, p.xref, p.birth, s.filename, s.digest, s.header_date FROM person p "
+            "JOIN source s ON s.id = p.source_id WHERE s.collection_ref = ? AND p.xref = ? AND p.id != ? "
+            "ORDER BY s.id DESC",
+            (collection_ref, person["xref"], person["id"]),
+        )
+        return [dict(row) for row in rows]

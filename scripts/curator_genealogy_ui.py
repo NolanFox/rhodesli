@@ -1,13 +1,15 @@
 """People lookup and explicit selection in the private curator desk."""
 
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
-from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 
 from scripts import curator_genealogy as genealogy
+from scripts.curator_person_research import PATH as PERSON_PATH, person_page, research_url
 from scripts.curator_desk_ui import e, hidden, options, shell
 from scripts.curator_evidence_ui import _check_operator, _item, _return_path, _text
 
@@ -23,6 +25,11 @@ def _back(item, candidate):
 def lookup_link(item, region, return_to):
     args = {"b": item.batch_id, "p": item.photo_id, "region": region, "return_to": _back(item, return_to)}
     return f'<a class="button secondary" href="{PATH}?{e(urlencode(args))}">Find person in GEDCOM</a>'
+
+
+def person_research_link(item, region, return_to, reference):
+    url = research_url(item, region, _back(item, return_to), reference)
+    return f'<a class="button secondary" href="{e(url)}">Photographs and family records</a>'
 
 
 def selected_record(desk, item, values):
@@ -64,7 +71,7 @@ def _relationship(label, records):
     return f"<dt>{label}</dt><dd>{e(linked)}</dd>"
 
 
-def _result(row, return_to, region):
+def _result(item, row, return_to, region):
     facts = []
     if row["birth"]:
         facts.append(f"<dt>Birth</dt><dd>{e(row['birth'])}</dd>")
@@ -82,6 +89,7 @@ def _result(row, return_to, region):
     return (
         f'<article class="panel"><h3>{e(row["name"])}</h3><p class="muted">{e(_source_label(row))} · {e(row["xref"])}</p>'
         f'{context}<a class="button" href="{e(target)}">Use this record</a>'
+        f"{person_research_link(item, region, return_to, row['id'])}"
         f"<details><summary>Record reference</summary><p><code>{e(row['id'])}</code></p></details></article>"
     )
 
@@ -144,9 +152,9 @@ def _page(request, item, region, return_to, *, query="", digest="", status="", e
             else f"{len(results)} {'match' if len(results) == 1 else 'matches'}."
         )
         result_markup = f'<section class="stack"><h2>Matches</h2><p role="status">{notices}</p>'
-        result_markup += "".join(_result(row, return_to, region) for row in results) + "</section>"
+        result_markup += "".join(_result(item, row, return_to, region) for row in results) + "</section>"
     upload = (
-        f"<details{' open' if not source else ''}><summary>Load a GEDCOM reference</summary>"
+        f'<details id="load-reference"{" open" if not source or not source["research_indexed"] else ""}><summary>Load a GEDCOM reference</summary>'
         "<p>Choose a UTF-8 .ged export up to 8 MB for this collection. Search shows names, recorded dates and family links.</p>"
         f'<form method="post" action="{LOAD_PATH}" enctype="multipart/form-data" class="stack">{fields}'
         f'{hidden("csrf", request.app.state.csrf)}<label>GEDCOM file <input type="file" name="gedcom" '
@@ -203,5 +211,14 @@ async def load(request):
     return RedirectResponse(_lookup_url(item, region, return_to, source=source["digest"]), status_code=303)
 
 
+def _research_styles(request):
+    return FileResponse(Path(__file__).parent / "curator_assets/person-research.css", media_type="text/css")
+
+
 def genealogy_routes():
-    return [Route(PATH, lookup), Route(LOAD_PATH, load, methods=["POST"])]
+    return [
+        Route(PATH, lookup),
+        Route(PERSON_PATH, person_page),
+        Route("/curator-person-research.css", _research_styles),
+        Route(LOAD_PATH, load, methods=["POST"]),
+    ]

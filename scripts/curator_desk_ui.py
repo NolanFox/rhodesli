@@ -174,7 +174,7 @@ def queue_list(queue, item, filters, csrf, duplicates, matches=None):
 
 
 def review_controls(item, csrf, filters, side_ref, person_selection, person_records):
-    from scripts.curator_genealogy_ui import lookup_link
+    from scripts.curator_genealogy_ui import lookup_link, person_research_link
 
     controls = []
     view_fields = "".join(hidden(key, value) for key, value in filters.items())
@@ -196,6 +196,7 @@ def review_controls(item, csrf, filters, side_ref, person_selection, person_reco
                     f'<p><strong>{e(known["name"])}</strong> · {e(known["filename"])} ({e(known["xref"])})</p>'
                     f'<details><summary>Person record reference</summary><p><code>{e(person)}</code></p></details>'
                 )
+                metadata += person_research_link(item, region, return_to, known["id"])
             elif person:
                 metadata += f'<p>Person record <code>{e(person)}</code></p>'
             metadata += f'<p class="muted">Reviewed by {e(head["reviewer"])}</p>'
