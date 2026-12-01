@@ -1,6 +1,6 @@
 # Design Decisions Log
 
-[DD-020 and DD-021 · Archive gallery and public detail scoping](ops/2026-12-01-archive-relaunch.md)
+[DD-020 through DD-022 · Archive browsing and private curation](ops/2026-12-01-archive-relaunch.md)
 
 Product and UX design decisions for Rhodesli. Each entry uses DD-NNN format
 with full provenance, following the same pattern as ALGORITHMIC_DECISIONS.md

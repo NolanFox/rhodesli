@@ -1,5 +1,7 @@
 # ML & Algorithmic Decisions
 
+[AD-257 · Run optional OCR and text-only translation locally, bind derived wording to its reviewed source](../ops/private-curator-desk.md)
+
 [AD-256 · Evaluate open-set reviewer shortlists offline and retain the current display policy](../assessments/2026-12-01-review-retrieval.md)
 
 All data science and algorithmic decisions for the Rhodesli face recognition pipeline.
