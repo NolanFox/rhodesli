@@ -220,6 +220,25 @@ def _row(connection, row):
     return result
 
 
+def accepted_readings(bundle):
+    """Read current searchable wording once per batch, retaining the existing parent-revision checks."""
+    accepted = {}
+    with _evidence_db(bundle) as connection:
+        if connection is None:
+            return accepted
+        rows = connection.execute(
+            "SELECT p.*, d.reviewed_text FROM proposal p JOIN decision d ON d.proposal_id = p.id "
+            "WHERE p.kind != 'question' AND d.outcome = 'accepted' AND d.revision = "
+            "(SELECT max(revision) FROM decision WHERE proposal_id = p.id) ORDER BY p.created_at, p.id"
+        )
+        for row in rows:
+            if (row["parent_proposal_id"] is not None or row["parent_revision"] is not None) and not _current_parent(connection, row):
+                continue
+            kind = row["kind"].replace("_", " ")
+            accepted.setdefault(row["photo_id"], []).append((f"Reviewed {kind}", row["reviewed_text"]))
+    return accepted
+
+
 def list_proposals(bundle, photo_id):
     with _evidence_db(bundle) as connection:
         if connection is None:

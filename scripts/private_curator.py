@@ -7,7 +7,7 @@ import logging
 import secrets
 import socket
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 import uvicorn
@@ -22,6 +22,7 @@ from starlette.routing import Route
 
 from app.upload_staging import BATCH_LIMIT, IMAGE_FORMATS, ITEM_LIMIT
 from scripts.curator_desk_ui import FILTERS, import_page, item_url, review_page, shell, unlock_page
+from scripts.curator_search import queue_matches
 from scripts.curator_genealogy import MAX_GEDCOM_BYTES, verify_review_reference
 from scripts.curator_workspace import BATCH_ID, CuratorWorkspace, inventory_dimensions, label
 
@@ -110,49 +111,6 @@ def filters_from(source):
     return {key: value(source, key)[:400] for key in FILTERS}
 
 
-def queue_for(items, filters):
-    from scripts.curator_evidence import list_proposals
-
-    needle = " ".join(filters["q"].casefold().split())
-    pair_assets = defaultdict(list)
-    if needle:
-        for item in items:
-            for asset in item.assets:
-                if asset["pair_ref"]:
-                    pair_assets[item.batch_id, asset["pair_ref"]].append(asset)
-    queue = []
-    for item in items:
-        if item.is_companion or (
-            filters["collection"] and item.collection_ref != filters["collection"]
-        ) or (
-            filters["state"] and item.state != filters["state"]
-        ):
-            continue
-        if not any(
-            all(not filters[key] or filters[key] == asset[key] for key in ("album", "branch"))
-            for asset in item.assets
-        ):
-            continue
-        if needle:
-            searchable = [item.display_title, item.title, item.collection]
-            for asset in item.assets:
-                searchable.extend(asset.values())
-                if asset["pair_ref"]:
-                    searchable.extend(pair["path"] for pair in pair_assets[item.batch_id, asset["pair_ref"]])
-            for region in item.regions:
-                head = item.head(region)
-                if head and head["state"] != "retracted":
-                    searchable.extend((head["evidence"], head["vault_person_ref"] or ""))
-            if not any(needle in part.casefold() for part in searchable) and not any(
-                row["state"] == "accepted" and row["kind"] != "question"
-                and needle in " ".join(row["decision"]["reviewed_text"].casefold().split())
-                for row in list_proposals(item.bundle, item.photo_id)
-            ):
-                continue
-        queue.append(item)
-    return queue
-
-
 def display_import(desk, csrf, message=""):
     collections = sorted({(item.collection_ref, item.collection) for item in desk.items()}, key=lambda row: row[1].casefold())
     return import_page(collections, csrf, message)
@@ -173,7 +131,7 @@ def workspace_view(request, message="", status=200):
     data = request.query_params
     filters = filters_from(data)
     items = desk.items()
-    queue = queue_for(items, filters)
+    queue, matches = queue_matches(items, filters, desk.workspace)
     keys = Counter((item.collection_ref, item.primary["sha256"]) for item in items)
     duplicates = {
         item.key for item in items if len(item.assets) > 1 or keys[item.collection_ref, item.primary["sha256"]] > 1
@@ -203,7 +161,7 @@ def workspace_view(request, message="", status=200):
     return HTMLResponse(
         review_page(
             items, queue, selected, side, side_asset, scope, filters, csrf, duplicates, context, message,
-            person_selection=person_selection, person_records=person_records,
+            person_selection=person_selection, person_records=person_records, matches=matches,
         ), status_code=status
     )
 
@@ -307,7 +265,7 @@ def save_bulk(desk, form):
     with desk.locked():
         current = requested_item(desk, form)
         eligible = {
-            item.key: item for item in queue_for(desk.items(), filters)
+            item.key: item for item in queue_matches(desk.items(), filters, desk.workspace)[0]
             if item.state in {"proposed", "unknown"}
         }
         if not selected <= eligible.keys():

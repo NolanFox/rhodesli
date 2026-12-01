@@ -121,8 +121,9 @@ def queue_filters(items, filtered, active):
 <div id="filter-options" class="filter-options">
 {"".join(sections)}
 {filter_select("state", "Review status", [("", "Any"), *STATES.items()], active["state"])}
-<label>Search scans<input type="search" name="q" maxlength="200" placeholder="Filename, source or person" value="{e(active["q"])}"></label>
-<button class="button secondary">Apply filters</button></div>
+</div>
+<div class="desk-search"><label>Search scans<input type="search" name="q" maxlength="200" placeholder="Name, place, date or words from a note" value="{e(active["q"])}"></label>
+<button class="button secondary" type="submit">Search</button></div>
 </form>
 <p class="muted compact">{len(filtered)} {'item' if len(filtered) == 1 else 'items'} in this view</p>"""
 
@@ -133,7 +134,8 @@ def filter_select(name, title, choices, selected):
             f'<select id="{e(key)}" name="{e(name)}">{options(choices, selected)}</select></div>')
 
 
-def queue_list(queue, item, filters, csrf, duplicates):
+def queue_list(queue, item, filters, csrf, duplicates, matches=None):
+    matches = matches or {}
     page_size = 40
     index = next(i for i, entry in enumerate(queue) if entry.key == item.key)
     offset = index // page_size * page_size
@@ -145,8 +147,10 @@ def queue_list(queue, item, filters, csrf, duplicates):
             checkbox = (f'<label class="queue-check"><input type="checkbox" name="items" value="{e(entry.key)}" '
                         f'aria-label="Select {e(entry.display_title)} for batch review"></label>')
         details = " · exact copy" if entry.key in duplicates else ""
+        reason = "".join(f'<span class="queue-match">{e(kind)} · {e(excerpt)}</span>'
+                         for kind, excerpt in matches.get(entry.key, [])[:2])
         entries.append(f"""<li>{checkbox}<a href="{e(item_url(entry, filters))}"{selected}>
-<span class="queue-title">{e(entry.display_title)}</span><span class="queue-status">{STATES[entry.state]}{details}</span></a></li>""")
+<span class="queue-title">{e(entry.display_title)}</span><span class="queue-status">{STATES[entry.state]}{details}</span>{reason}</a></li>""")
     view_fields = "".join(hidden(key, value) for key, value in filters.items())
     navigation = ""
     if len(queue) > page_size:
@@ -305,7 +309,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
 
 def review_page(
     items, queue, item, selected_side, side_asset, companions, filters, csrf, duplicate_keys, context, message="",
-    *, person_selection=None, person_records=None,
+    *, person_selection=None, person_records=None, matches=None,
 ):
     progress = sum(entry.is_reviewed for entry in queue)
     if not items:
@@ -315,7 +319,7 @@ def review_page(
         body = '<section class="panel empty"><h2>No scans match these filters</h2><a class="button secondary" href="/">Clear filters</a></section>'
     else:
         body = (
-            '<div class="review-grid">' + queue_list(queue, item, filters, csrf, duplicate_keys)
+            '<div class="review-grid">' + queue_list(queue, item, filters, csrf, duplicate_keys, matches or {})
             + '<div class="review-body">' + scan_panel(queue, item, selected_side, side_asset, companions, filters, duplicate_keys)
             + review_controls(item, csrf, filters, side_asset["asset_ref"], person_selection, person_records or {})
             + context + "</div></div>"

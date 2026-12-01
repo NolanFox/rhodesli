@@ -294,3 +294,33 @@ def test_partial_region_review_remains_in_queue_until_complete(session, tmp_path
     assert "0 of 1 reviewed" in revert.text
     second = client.post("/review", data={**fields, "region": item.regions[2], "action": "unresolved"}, headers=HEADERS)
     assert "1 of 1 reviewed" in second.text and "2 of 2 regions reviewed" in second.text
+
+
+def test_search_combines_reviewed_words_only_within_one_scoped_photo(session):
+    from bs4 import BeautifulSoup
+    from scripts import curator_evidence as evidence
+
+    client, desk, _ = session
+    import_scans(session, [("Lorraine-front.png", scan("navy")), ("Lorraine-back.png", scan("white")),
+                            ("station.png", scan("red"))])
+    front = next(i for i in desk.items() if i.title == "Lorraine-front.png")
+    back = next(i for i in desk.items() if i.is_companion)
+    row = evidence.propose(front.bundle, back.photo_id, source_photo_id=back.photo_id,
+                           locator="Back, line two", kind="verso", verbatim="Céramic plates",
+                           interpretation="", provenance="human", author="Fixture reader")
+
+    def results(query, **scope):
+        html = client.get("/", params={"q": query, **scope}).text
+        return [li.get_text(" ", strip=True) for li in BeautifulSoup(html, "html.parser").select(".queue-list li")]
+
+    assert results("Lorraine ceramic") == []
+    saved = evidence.decide(front.bundle, row["id"], outcome="accepted", reviewer="Fixture reader",
+                            reviewed_text="Céramic plates on the table")
+    hit, = results('Lorraine "ceramic plates"')
+    assert "Lorraine-front.png" in hit and "Reviewed verso" in hit
+    assert results("station plates") == []
+    assert results('"Lorraine ceramic"') == []
+    assert results("plates", collection="other-collection") == []
+    evidence.decide(front.bundle, row["id"], outcome="undo", reviewer="Fixture reader",
+                    prior_revision=saved["decision"]["revision"])
+    assert results("Lorraine plates") == []
