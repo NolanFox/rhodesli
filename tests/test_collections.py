@@ -76,7 +76,7 @@ def _patch_collections():
     mock_registry._path = None
 
     mock_photo_reg = MagicMock()
-    mock_photo_reg.list_photos = MagicMock(return_value=[])
+    mock_photo_reg.list_photos = MagicMock(return_value=list(_MOCK_PHOTO_INDEX["photos"].values()))
     mock_photo_reg.get_photo_for_face = MagicMock(return_value=None)
 
     import pathlib

@@ -3,7 +3,7 @@
 Tests cover:
 - "Can you help?" CTA for CONFIRMED persons with unknown fields (non-admin)
 - CTA hidden for admin users
-- CTA hidden for non-CONFIRMED persons
+- Non-CONFIRMED records are withheld from public person pages
 - CTA hidden when all fields are known
 - Merge confirmation gate rendered for CONFIRMED persons (admin)
 - Merge confirmation gate NOT rendered for non-CONFIRMED persons
@@ -121,17 +121,19 @@ class TestCanYouHelpCTA:
         html = _render_person_page(identity, is_admin=True)
         assert 'data-testid="can-you-help-cta"' not in html
 
-    def test_cta_hidden_for_proposed_person(self):
-        """PROPOSED persons do not show the CTA."""
+    def test_proposed_person_is_not_public(self):
+        """A proposed person has no public page or CTA."""
         identity = _make_identity(name="Unidentified Person 42", state="PROPOSED", birth_year=None)
-        html = _render_person_page(identity, is_admin=False)
-        assert 'data-testid="can-you-help-cta"' not in html
+        response = _render_person_page(identity, is_admin=False)
+        assert response.status_code == 404
+        assert b"can-you-help-cta" not in response.body and b"Unidentified Person 42" not in response.body
 
-    def test_cta_hidden_for_inbox_person(self):
-        """INBOX persons do not show the CTA."""
+    def test_inbox_person_is_not_public(self):
+        """An inbox person has no public page or CTA."""
         identity = _make_identity(name="Unidentified Person 99", state="INBOX", birth_year=None)
-        html = _render_person_page(identity, is_admin=False)
-        assert 'data-testid="can-you-help-cta"' not in html
+        response = _render_person_page(identity, is_admin=False)
+        assert response.status_code == 404
+        assert b"can-you-help-cta" not in response.body and b"Unidentified Person 99" not in response.body
 
     def test_cta_includes_person_name(self):
         """CTA text includes the person's display name."""

@@ -13,13 +13,14 @@ from pathlib import Path
 
 from fasthtml.common import *
 from starlette.datastructures import UploadFile
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import JSONResponse
 
 from core.ui_safety import ensure_utf8_display
 from core import storage
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
+from app.public_archive_view import archive_staff_session, archive_view, photo_in_scope, public_face_owners
 from app.utils import photo_url
 
 # All other main.py functions accessed via module reference
@@ -55,9 +56,12 @@ def _load_photo_bytes(photo_id: str, filename: str) -> bytes | None:
 
 
 @rt("/api/photo/{photo_id}/ai-sections")
-def get(photo_id: str, sess=None):
+def get(photo_id: str, sess=None, request=None):
     """Return refreshed AI Analysis sections content (used after re-analyze)."""
-    is_admin = not _main_mod._check_admin(sess)
+    is_admin = archive_staff_session(sess)
+    _, scope = archive_view(request, staff=is_admin)
+    if not photo_in_scope(photo_id, scope):
+        return Response("Photo not found", status_code=404)
     section = _main_mod._build_ai_analysis_section(photo_id, is_admin=is_admin)
     if not section:
         return Div()
@@ -73,7 +77,7 @@ def get(photo_id: str, sess=None):
 
 
 @rt("/api/photo/{photo_id}")
-def get(photo_id: str):
+def get(photo_id: str, sess=None, request=None):
     """
     Get photo metadata with face bounding boxes.
 
@@ -82,7 +86,9 @@ def get(photo_id: str):
     - image_width, image_height: Original dimensions
     - faces: List of face objects with bbox, face_id, display_name, identity_id
     """
-    photo = _main_mod.get_photo_metadata(photo_id)
+    is_admin = archive_staff_session(sess)
+    _, scope = archive_view(request, staff=is_admin)
+    photo = _main_mod.get_photo_metadata(photo_id) if photo_in_scope(photo_id, scope) else None
     if not photo:
         return JSONResponse(
             {"error": "Photo not found", "photo_id": photo_id},
@@ -99,6 +105,7 @@ def get(photo_id: str):
 
     # Build face list with identity information
     registry = _main_mod.load_registry()
+    public_owners = public_face_owners(registry) if not is_admin else {}
     faces = []
 
     for face_data in photo["faces"]:
@@ -108,7 +115,7 @@ def get(photo_id: str):
         bbox = face_data["bbox"]  # [x1, y1, x2, y2]
 
         # Find identity for this face
-        identity = _main_mod.get_identity_for_face(registry, face_id)
+        identity = _main_mod.get_identity_for_face(registry, face_id) if is_admin else public_owners.get(face_id)
 
         # Convert bbox from [x1, y1, x2, y2] to {x, y, w, h}
         x1, y1, x2, y2 = bbox
@@ -340,7 +347,7 @@ async def post(photo_id: str, sess=None):
 
 
 @rt("/api/face-alignment/{photo_id}")
-def get(photo_id: str):
+def get(photo_id: str, sess=None, request=None):
     """
     Get stored face alignment results for a photo.
     Returns cached results if available, null if not yet aligned.
@@ -348,6 +355,10 @@ def get(photo_id: str):
     """
     from starlette.responses import JSONResponse as _JSONResponse
     from app.face_alignment import get_cached_alignment, load_alignments
+
+    _, scope = archive_view(request, staff=archive_staff_session(sess))
+    if not photo_in_scope(photo_id, scope):
+        return _JSONResponse({"error": "Photo not found"}, status_code=404)
 
     # Check in-memory cache first
     cached = get_cached_alignment(photo_id)
@@ -362,128 +373,6 @@ def get(photo_id: str):
     return _JSONResponse(
         {"status": "not_aligned", "photo_id": photo_id},
         status_code=200,
-    )
-
-
-# =============================================================================
-# ROUTES — Photo View & Download
-# =============================================================================
-
-
-@rt("/photo/{photo_id}")
-def get(
-    photo_id: str,
-    face: str = None,
-    identity_id: str = None,
-    sort_by: str = "date_asc",
-    seq: bool = False,
-    sess=None,
-    request=None,
-):
-    """
-    Public shareable photo page with face overlays and person cards.
-
-    This is the page people share on Facebook, WhatsApp, email, etc.
-    No authentication required — anyone can view.
-
-    Query params:
-    - face: Optional face_id to highlight
-    - identity_id: Optional person context for prev/next photo navigation
-    - sort_by: Optional person-gallery sort mode for prev/next navigation
-    - seq: If True for admins, enter the standalone speed-loop flow
-    """
-    user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    user_is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
-    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    return _main_mod.public_photo_page(
-        photo_id,
-        selected_face_id=face,
-        identity_id=identity_id,
-        sort_by=sort_by,
-        seq_mode=seq and user_is_admin,
-        user=user,
-        is_admin=user_is_admin,
-        community_slug=community_slug,
-    )
-
-
-@rt("/photo/{photo_id}/partial")
-def get(
-    photo_id: str,
-    face: str = None,
-    prev_id: str = None,
-    next_id: str = None,
-    nav_idx: int = -1,
-    nav_total: int = 0,
-    identity_id: str = None,
-    sort_by: str = "date_asc",
-    from_compare: bool = False,
-    seq: bool = False,
-    sess=None,
-    request=None,
-):
-    """
-    Render photo view partial for HTMX modal injection.
-
-    Optional navigation context:
-    - prev_id/next_id: Adjacent photo IDs for prev/next buttons
-    - nav_idx/nav_total: Current position for "X of Y" display
-    - identity_id: Identity context for computing prev/next from identity's photos
-    - from_compare: If True, show "Back to Compare" button (opened via compare modal)
-    - seq: If True, activate "Name These Faces" sequential mode
-    """
-    user_is_admin = (
-        (_main_mod.get_current_user(sess or {}).is_admin if _main_mod.get_current_user(sess or {}) else False)
-        if _main_mod.is_auth_enabled()
-        else True
-    )
-    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    return _main_mod.photo_view_content(
-        photo_id,
-        selected_face_id=face,
-        is_partial=True,
-        prev_id=prev_id,
-        next_id=next_id,
-        nav_idx=nav_idx,
-        nav_total=nav_total,
-        identity_id=identity_id,
-        sort_by=sort_by,
-        is_admin=user_is_admin,
-        from_compare=from_compare,
-        seq_mode=seq and user_is_admin,
-        community_slug=community_slug,
-    )
-
-
-@rt("/photo/{photo_id}/download")
-def get(photo_id: str):
-    """
-    Download the original full-resolution photo.
-
-    Public endpoint — no auth required.
-    Returns the photo file with Content-Disposition: attachment header.
-    """
-    photo = _main_mod.get_photo_metadata(photo_id)
-    if not photo:
-        return Response("Photo not found", status_code=404)
-
-    filename = photo["filename"]
-    basename = Path(filename).name
-
-    # In R2 mode, redirect to the R2 URL (can't serve local file)
-    if storage.is_r2_mode():
-        download_url = photo_url(filename)
-        return Response(status_code=302, headers={"Location": download_url})
-
-    # Local mode: serve from filesystem
-    photo_path = _main_mod.photos_path / basename
-    if not photo_path.exists():
-        return Response("Photo file not found", status_code=404)
-
-    return FileResponse(
-        str(photo_path),
-        filename=basename,
-        headers={"Content-Disposition": f'attachment; filename="{basename}"'},
     )
 
 
@@ -540,13 +429,14 @@ def post(
 
 
 @rt("/api/photo/{photo_id}/media-group")
-def get(photo_id: str):
+def get(photo_id: str, sess=None, request=None):
     """Return all related media for a photo's media group.
 
     Returns JSON with group_id and items list containing each member's
     photo_id, role (front/back), and URL.
     """
-    photo = _main_mod.get_photo_metadata(photo_id)
+    _, scope = archive_view(request, staff=archive_staff_session(sess))
+    photo = _main_mod.get_photo_metadata(photo_id) if photo_in_scope(photo_id, scope) else None
     if not photo:
         return JSONResponse(
             {"error": "Photo not found", "photo_id": photo_id},

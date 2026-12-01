@@ -15,6 +15,10 @@ from fasthtml.common import *
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from app.auth import get_current_user
+from app.archive_access import community_is_public
+from app.public_archive_view import (
+    active_confirmed, archive_staff, archive_view, named_confirmed, person_faces, photo_in_scope, public_face_owners,
+)
 from core.ui_safety import ensure_utf8_display
 
 # Import route decorator only (bound once, never reassigned)
@@ -40,7 +44,7 @@ def _detect_person_community(person_id: str) -> str | None:
         communities = load_communities() or []
         for comm in communities:
             slug = comm.get("slug", "")
-            if slug == "rhodes":
+            if slug == "rhodes" or not community_is_public(comm):
                 continue  # Skip default — no redirect needed
             comm_ids = _main_mod._get_community_identity_ids(comm)
             if comm_ids and person_id in comm_ids:
@@ -152,6 +156,10 @@ def _photo_context_conflict(photo_meta: dict | None, registry, person_id: str) -
     return False
 
 
+def _unresolved_for_staff(registry, face_id):
+    return not named_confirmed(_main_mod.get_identity_for_face(registry, face_id))
+
+
 def _life_events_section(person_id: str, nav_prefix: str = ""):
     """Build the life events section for person pages (PRD-011). Lazy import to avoid circular."""
     from app.event_routes import person_events_section
@@ -249,6 +257,8 @@ def public_person_page(
     is_admin: bool = False,
     community_slug: str = "rhodes",
     photos_share: bool = False,
+    photo_scope=None,
+    scope_prefix=None,
 ) -> tuple:
     """
     Build the public shareable person page.
@@ -262,7 +272,7 @@ def public_person_page(
     /person/<id>/photos path. The gallery + viewer are otherwise identical.
     """
     registry = _main_mod.load_registry()
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
+    nav_prefix = _main_mod.community_url_prefix(community_slug) if scope_prefix is None else scope_prefix
     try:
         identity = registry.get_identity(person_id)
     except KeyError:
@@ -324,6 +334,10 @@ def public_person_page(
             visited.add(next_id)
             canonical_id = next_id
         # Preserve the /photos share target when redirecting merged identities (PRD-065).
+        if (not is_admin and not active_confirmed(target)) or (
+            photo_scope is not None and (not target or not person_faces(target, photo_scope, staff=is_admin))
+        ):
+            return Response("Person not found", status_code=404)
         canonical_suffix = "/photos" if photos_share else ""
         return RedirectResponse(f"{nav_prefix}/person/{canonical_id}{canonical_suffix}", status_code=301)
 
@@ -367,6 +381,11 @@ def public_person_page(
         )
         return HTMLResponse(page_html, status_code=404)
 
+    all_face_ids = person_faces(identity, photo_scope, staff=is_admin)
+    if (not is_admin and not active_confirmed(identity)) or (photo_scope is not None and not all_face_ids):
+        return Response("Person not found", status_code=404)
+
+    public_owners = public_face_owners(registry)
     raw_name = ensure_utf8_display(identity.get("name"))
     display_name = raw_name or f"Person {person_id[:8]}"
     state = identity.get("state", "INBOX")
@@ -381,19 +400,28 @@ def public_person_page(
         return f"{nav_prefix}/photo/{photo_id}?identity_id={person_id}&sort_by={sort_by}"
 
     # Get all face IDs for this person
-    anchor_ids = identity.get("anchor_ids", [])
-    candidate_ids = identity.get("candidate_ids", [])
-    all_face_ids = anchor_ids + candidate_ids
+    anchor_ids = person_faces(identity, photo_scope, staff=False)
     face_id_strings = [f if isinstance(f, str) else f.get("face_id", "") for f in all_face_ids]
 
     # Get photos where this person appears
     photo_reg = _main_mod.load_photo_registry()
-    photo_ids = photo_reg.get_photos_for_faces(face_id_strings)
+    photo_ids = {
+        pid for pid in photo_reg.get_photos_for_faces(face_id_strings) if photo_in_scope(pid, photo_scope)
+    }
+    public_photo_ids = photo_ids if not is_admin else {
+        pid for pid in photo_reg.get_photos_for_faces([
+            entry if isinstance(entry, str) else entry.get("face_id", "") for entry in anchor_ids
+        ]) if photo_in_scope(pid, photo_scope)
+    }
     crop_files = _main_mod.get_crop_files()
 
     # Get best face crop for avatar
     best_face_id = _main_mod.get_best_face_id(all_face_ids)
     avatar_url = _main_mod.resolve_face_image_url(best_face_id, crop_files) if best_face_id and crop_files else None
+    public_best_face_id = _main_mod.get_best_face_id(anchor_ids)
+    public_avatar_url = (
+        _main_mod.resolve_face_image_url(public_best_face_id, crop_files) if public_best_face_id and crop_files else None
+    )
 
     if sort_by not in {"date_asc", "date_desc", "uploaded_desc", "uploaded_asc"}:
         sort_by = "date_asc"
@@ -401,10 +429,7 @@ def public_person_page(
     date_labels = _main_mod._load_date_labels()
 
     def _is_unresolved_face(face_id: str) -> bool:
-        ident = _main_mod.get_identity_for_face(registry, face_id)
-        ident_state = ident.get("state", "INBOX") if ident else None
-        ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
-        return not (ident_state == "CONFIRMED" and not ident_name.startswith("Unidentified"))
+        return _unresolved_for_staff(registry, face_id)
 
     def _parse_year(value):
         try:
@@ -584,7 +609,7 @@ def public_person_page(
             other_fid = face_data.get("face_id", "")
             if other_fid in face_id_strings:
                 continue  # skip self
-            other_identity = _main_mod.get_identity_for_face(registry, other_fid)
+            other_identity = public_owners.get(other_fid)
             if not other_identity:
                 continue
             other_id = other_identity["identity_id"]
@@ -599,9 +624,7 @@ def public_person_page(
             seen_in_photo.add(other_id)
             companion_counts[other_id] = companion_counts.get(other_id, 0) + 1
             if other_id not in companion_info:
-                other_best_face = _main_mod.get_best_face_id(
-                    other_identity.get("anchor_ids", []) + other_identity.get("candidate_ids", [])
-                )
+                other_best_face = _main_mod.get_best_face_id(person_faces(other_identity, photo_scope, staff=False))
                 other_crop = (
                     _main_mod.resolve_face_image_url(other_best_face, crop_files)
                     if other_best_face and crop_files
@@ -695,6 +718,10 @@ def public_person_page(
                 for rid in rel_ids:
                     try:
                         r_ident = registry.get_identity(rid)
+                        if not is_admin and (not active_confirmed(r_ident) or (
+                            photo_scope is not None and not person_faces(r_ident, photo_scope, staff=False)
+                        )):
+                            continue
                         r_name = ensure_utf8_display(r_ident.get("name", "Unknown"))
                         names.append(
                             A(
@@ -753,10 +780,16 @@ def public_person_page(
             for conn in closest:
                 try:
                     c_ident = registry.get_identity(conn["person_id"])
+                    if not is_admin and (not active_confirmed(c_ident) or (
+                        photo_scope is not None and not person_faces(c_ident, photo_scope, staff=False)
+                    )):
+                        continue
                     c_name = ensure_utf8_display(c_ident.get("name", "Unknown"))
                 except (KeyError, TypeError):
                     continue
                 edge_type = conn.get("edge_type", "indirect")
+                if photo_scope is not None and edge_type in {"photographed_with", "indirect"}:
+                    continue
                 if edge_type == "spouse_of":
                     badge = Span("Spouse", cls="text-[10px] px-1.5 py-0.5 rounded bg-amber-900/40 text-amber-400 ml-2")
                 elif edge_type in ("parent_child", "child_of"):
@@ -859,8 +892,13 @@ def public_person_page(
     og_title = f"{display_name} — Rhodesli Heritage Archive"
     photo_count = len(photo_ids)
     collection_count = len(collections)
-    if photo_count > 0:
-        og_description = f"Appears in {photo_count} {'photo' if photo_count == 1 else 'photos'} across {collection_count} {'collection' if collection_count == 1 else 'collections'}. Help identify more photos of {display_name}."
+    public_photo_count = len(public_photo_ids)
+    public_collection_count = len({
+        photo["collection"] for pid in public_photo_ids
+        if (photo := _main_mod.get_photo_metadata(pid)) and photo.get("collection")
+    })
+    if public_photo_count > 0:
+        og_description = f"Appears in {public_photo_count} {'photo' if public_photo_count == 1 else 'photos'} across {public_collection_count} {'collection' if public_collection_count == 1 else 'collections'}. Help identify more photos of {display_name}."
     else:
         og_description = (
             f"{display_name} in the Rhodesli Heritage Archive. Explore photographs from the Jewish community of Rhodes."
@@ -869,7 +907,7 @@ def public_person_page(
     # PRD-065: the dedicated, unambiguous "Photos of <Name>" share target.
     person_photos_url = f"{_main_mod.SITE_URL}{nav_prefix}/person/{person_id}/photos"
 
-    og_image_url = avatar_url or ""
+    og_image_url = public_avatar_url or ""
     if og_image_url and not og_image_url.startswith("http"):
         og_image_url = f"{_main_mod.SITE_URL}{og_image_url}"
     og_page_url = f"{_main_mod.SITE_URL}{nav_prefix}/person/{person_id}"
@@ -879,11 +917,15 @@ def public_person_page(
     if photos_share:
         og_title = f"Photos of {display_name} — Rhodesli Heritage Archive"
         og_page_url = person_photos_url
-        if photo_count > 0:
+        if public_photo_count > 0:
             og_description = (
-                f"{photo_count} {'photo' if photo_count == 1 else 'photos'} of {display_name} "
+                f"{public_photo_count} {'photo' if public_photo_count == 1 else 'photos'} of {display_name} "
                 f"in the Rhodesli Heritage Archive. Do you recognize this person?"
             )
+
+    if not active_confirmed(identity) or (photo_scope is not None and not anchor_ids):
+        og_title = "Photo review — Rhodesli Heritage Archive"
+        og_description = "Explore the Rhodesli Heritage Archive."
 
     og_image_tags = (Meta(property="og:image", content=og_image_url),) if og_image_url else ()
     twitter_image_tags = (Meta(name="twitter:image", content=og_image_url),) if og_image_url else ()
@@ -1902,7 +1944,7 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     """
     _main_mod.touch_user_activity()  # SWR bot guard (egress reduction)
     user = get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    user_is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
+    user_is_admin = archive_staff(user)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
 
     # FB-063: If no explicit community prefix was used, auto-detect the person's
@@ -1919,8 +1961,10 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
                 redirect_url += f"?{qs}"
             return RedirectResponse(redirect_url, status_code=302)
 
+    prefix, scope = archive_view(request, staff=user_is_admin)
     return public_person_page(
-        person_id, view=view, sort_by=sort_by, user=user, is_admin=user_is_admin, community_slug=community_slug
+        person_id, view=view, sort_by=sort_by, user=user, is_admin=user_is_admin, community_slug=community_slug,
+        photo_scope=scope, scope_prefix=prefix,
     )
 
 
@@ -1936,7 +1980,7 @@ def get(person_id: str, sort_by: str = "date_asc", sess=None, request=None):
     """
     _main_mod.touch_user_activity()  # SWR bot guard (egress reduction)
     user = get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    user_is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
+    user_is_admin = archive_staff(user)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
 
     # FB-063: auto-detect the person's primary community when no explicit prefix
@@ -1953,6 +1997,7 @@ def get(person_id: str, sort_by: str = "date_asc", sess=None, request=None):
                 redirect_url += f"?{qs}"
             return RedirectResponse(redirect_url, status_code=302)
 
+    prefix, scope = archive_view(request, staff=user_is_admin)
     return public_person_page(
         person_id,
         view="photos",
@@ -1961,6 +2006,8 @@ def get(person_id: str, sort_by: str = "date_asc", sess=None, request=None):
         is_admin=user_is_admin,
         community_slug=community_slug,
         photos_share=True,
+        photo_scope=scope,
+        scope_prefix=prefix,
     )
 
 
@@ -1971,9 +2018,10 @@ def get(person_id: str, sort_by: str = "date_asc", sess=None, request=None):
 def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=None, request=None):
     """Return gallery toggle + grid as HTMX partial for fast Faces/Photos switching."""
     user = get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
+    is_admin = archive_staff(user)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
+    prefix, photo_scope = archive_view(request, staff=is_admin)
+    nav_prefix = _main_mod.community_url_prefix(community_slug) if prefix is None else prefix
 
     registry = _main_mod.load_registry()
     try:
@@ -1981,8 +2029,10 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     except KeyError:
         return Response("Not found", status_code=404)
 
+    all_face_ids = person_faces(identity, photo_scope, staff=is_admin)
+    if (not is_admin and not active_confirmed(identity)) or (photo_scope is not None and not all_face_ids):
+        return Response("Not found", status_code=404)
     display_name = ensure_utf8_display(identity.get("name", ""))
-    all_face_ids = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
     crop_files = _main_mod.get_crop_files()
 
     face_id_strings = set()
@@ -1994,17 +2044,14 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     seen_photos = set()
     for fid in face_id_strings:
         pid = _main_mod.get_photo_id_for_face(fid)
-        if pid and pid not in seen_photos:
+        if photo_in_scope(pid, photo_scope) and pid not in seen_photos:
             photo_ids.append(pid)
             seen_photos.add(pid)
 
     date_labels = _main_mod._load_date_labels()
 
     def _is_unresolved_face(face_id: str) -> bool:
-        ident = _main_mod.get_identity_for_face(registry, face_id)
-        ident_state = ident.get("state", "INBOX") if ident else None
-        ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
-        return not (ident_state == "CONFIRMED" and not ident_name.startswith("Unidentified"))
+        return _unresolved_for_staff(registry, face_id)
 
     def _parse_year(value):
         try:

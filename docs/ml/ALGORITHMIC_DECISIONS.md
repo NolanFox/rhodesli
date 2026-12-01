@@ -1,5 +1,7 @@
 # ML & Algorithmic Decisions
 
+[AD-256 · Evaluate open-set reviewer shortlists offline and retain the current display policy](../assessments/2026-12-01-review-retrieval.md)
+
 All data science and algorithmic decisions for the Rhodesli face recognition pipeline.
 **Claude Code: Read this ENTIRE file before modifying any ML code.**
 

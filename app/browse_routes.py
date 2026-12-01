@@ -5,11 +5,8 @@ All /photos, /people, /collections, /collection/* routes plus browse-exclusive h
 Shared helpers (caches, registries, UI components) remain in app.main.
 """
 
-import hashlib
-import json
 import logging
 import re
-from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from fasthtml.common import *
@@ -19,6 +16,8 @@ from core.ui_safety import ensure_utf8_display
 from core import storage
 
 # Import route decorator only (bound once, never reassigned)
+from app.archive_access import hosted_archive
+from app.public_archive_view import archive_staff
 from app.main import rt
 from app.utils import make_css_id, photo_url
 
@@ -35,15 +34,12 @@ logger = logging.getLogger(__name__)
 
 
 def _community_scope_failed(community, community_photo_ids) -> bool:
-    """Fail-closed guard for community photo scoping (Lesson 151).
-
-    Returns True only when a specific community is set, its photo scope could NOT
-    be computed, AND Supabase is reachable — i.e. a transient error where rendering
-    the unscoped corpus would leak other communities' photos. Returns False when
-    community is None (root, no filter) or Supabase is absent (local dev / tests,
-    where scope is legitimately None), preserving existing no-filter behavior there.
-    """
-    if community is None or community_photo_ids is not None:
+    """Hosted and Postgres archives require a known scope; offline JSON can be browsed locally."""
+    if community_photo_ids is not None:
+        return False
+    if hosted_archive() or _main_mod.DATA_SOURCE == "postgres":
+        return True
+    if community is None:
         return False
     from app.supabase_data import get_supabase_client
 
@@ -52,15 +48,22 @@ def _community_scope_failed(community, community_photo_ids) -> bool:
 
 def _confirmed_photo_anchors(registry):
     """Only accepted anchors on active confirmed identities count toward gallery badges."""
-    anchors = set()
-    for identity in registry.list_identities():
-        if identity.get("state") != "CONFIRMED" or identity.get("merged_into"):
-            continue
-        for entry in identity.get("anchor_ids", []):
-            face_id = entry if isinstance(entry, str) else entry.get("face_id")
-            if face_id:
-                anchors.add(face_id)
-    return anchors
+    return set(_confirmed_anchor_owners(registry))
+
+
+def _confirmed_anchor_owners(registry):
+    return {
+        fid: identity
+        for identity in registry.list_identities()
+        if identity.get("state") == "CONFIRMED" and not identity.get("merged_into")
+        for entry in identity.get("anchor_ids", [])
+        if (fid := IdentityRegistry._face_id_from_entry(entry))
+    }
+
+
+def _archive_photo_ids(community):
+    ids = _main_mod._get_community_photo_ids(community)
+    return set() if _community_scope_failed(community, ids) else ids
 
 
 def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = "", is_admin: bool = False) -> list:
@@ -160,11 +163,11 @@ def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = ""
                     style=aspect_style if aspect_style else None,
                 ),
                 Div(
-                    P(photo["collection"] or "", cls="text-sm sm:text-xs text-slate-500 leading-snug")
+                    P(photo["collection"] or "", cls="text-sm sm:text-xs text-slate-400 leading-snug")
                     if photo["collection"]
                     else None,
                     P(provenance["headline"], cls="text-[11px] text-slate-400 leading-tight") if provenance else None,
-                    P(provenance["subline"], cls="text-[10px] text-slate-500 leading-tight")
+                    P(provenance["subline"], cls="text-[10px] text-slate-400 leading-tight")
                     if provenance and provenance.get("subline")
                     else None,
                     cls="p-2 space-y-0.5",
@@ -193,54 +196,37 @@ def _collection_from_slug(slug: str, collections: dict) -> str:
     return ""
 
 
-def _get_collections_data():
-    """Build collection metadata from photo_index."""
-    photo_reg = _main_mod.load_photo_registry()
-    registry = _main_mod.load_registry()
-    photos = photo_reg.list_photos() if hasattr(photo_reg, "list_photos") else []
-
-    # Fall back to raw photo_index if list_photos not available
-    if not photos:
-        pi_path = _main_mod.data_path / "photo_index.json"
-        if pi_path.exists():
-            pi = json.loads(pi_path.read_text(encoding="utf-8"))
-            photos = list(pi.get("photos", {}).values())
-            for p in photos:
-                if "photo_id" not in p:
-                    # Try to generate from path
-                    path = p.get("path", "")
-                    if path:
-                        p["photo_id"] = hashlib.sha256(Path(path).name.encode()).hexdigest()[:16]
-
+def _get_collections_data(community=None):
+    """Group canonical photos and their confirmed anchors within the current archive."""
+    allowed = _archive_photo_ids(community)
+    if allowed == set():
+        return {}
+    photo_registry = _main_mod.load_photo_registry()
+    owners = _confirmed_anchor_owners(_main_mod.load_registry())
+    aliases = _main_mod._photo_id_aliases or {}
     collections = {}
-    for photo in photos:
-        col_name = photo.get("collection", "") or photo.get("source", "")
-        if not col_name:
+    for photo in photo_registry.list_photos():
+        pid = photo["photo_id"]
+        if allowed is not None and pid not in allowed and aliases.get(pid) not in allowed:
             continue
-        if col_name not in collections:
-            collections[col_name] = {
-                "name": col_name,
-                "slug": _collection_slug(col_name),
-                "photos": [],
-                "identified_count": 0,
-                "unidentified_count": 0,
-            }
-        collections[col_name]["photos"].append(photo)
-
-    # Count identified vs unidentified faces per collection
-    for col_name, col_data in collections.items():
-        identified = set()
-        unidentified = 0
-        for photo in col_data["photos"]:
-            for fid in photo.get("face_ids", []):
-                ident = _main_mod.get_identity_for_face(registry, fid)
-                if ident and ident.get("state") == "CONFIRMED" and not ident.get("name", "").startswith("Unidentified"):
-                    identified.add(ident.get("identity_id"))
-                elif ident:
-                    unidentified += 1
-        col_data["identified_count"] = len(identified)
-        col_data["unidentified_count"] = unidentified
-
+        name = photo.get("collection") or photo.get("source")
+        if not name:
+            continue
+        group = collections.setdefault(name, {
+            "name": name, "slug": _collection_slug(name), "photos": [],
+            "people": {}, "identified_count": 0, "unidentified_count": 0,
+        })
+        named = []
+        faces = photo.get("face_ids", ())
+        for face_id in faces:
+            ident = owners.get(face_id)
+            if ident and IdentityRegistry._is_real_name(ident.get("name", "")):
+                named.append(face_id)
+                group["people"][ident["identity_id"]] = ident["name"]
+        unknown = len(faces) - len(named)
+        group["photos"].append({**photo, "named_count": len(named), "unknown_count": unknown})
+        group["identified_count"] = len(group["people"])
+        group["unidentified_count"] += unknown
     return collections
 
 
@@ -378,7 +364,7 @@ def get(
 
     # Build photo cards (paginated — 24 per page for lazy loading)
     PHOTOS_PER_PAGE = 24
-    _is_admin = user and user.is_admin if user else not _main_mod.is_auth_enabled()
+    _is_admin = archive_staff(user)
     photo_cards = _build_photo_cards(photos[:PHOTOS_PER_PAGE], masonry=True, nav_prefix=nav_prefix, is_admin=_is_admin)
 
     # Lazy loading sentinel: loads next page when scrolled into view
@@ -456,7 +442,7 @@ def get(
         A(
             "All",
             href=_filter_url(decade=""),
-            cls="px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
+            cls="inline-flex items-center min-h-[44px] px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
             + (
                 "bg-amber-700 text-white"
                 if not decade
@@ -471,7 +457,7 @@ def get(
                 f"{dec}s ({count})",
                 href=_filter_url(decade="" if is_active else str(dec)),
                 aria_current="true" if is_active else None,
-                cls="px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
+                cls="inline-flex items-center min-h-[44px] px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
                 + (
                     "bg-amber-700 text-white"
                     if is_active
@@ -492,7 +478,7 @@ def get(
                 f"{display_name} ({tag_count})",
                 href=_filter_url(tag=tag_name if not is_active else ""),
                 aria_current="true" if is_active else None,
-                cls="px-4 py-3 sm:px-2.5 sm:py-1 text-[11px] rounded-full transition-colors "
+                cls="inline-flex items-center min-h-[44px] px-3 text-sm sm:text-xs rounded-full transition-colors "
                 + (
                     "bg-indigo-600 text-white"
                     if is_active
@@ -572,7 +558,7 @@ def get(
                         Input(type="hidden", name="decade", value=str(decade)) if decade else None,
                         Input(type="hidden", name="tag", value=tag) if tag else None,
                         Details(
-                            Summary("Filters and sort", cls="inline-flex items-center min-h-[44px] cursor-pointer text-amber-200 underline underline-offset-4"),
+                            Summary("Filters and sort", cls="list-item w-fit min-h-[44px] leading-[44px] cursor-pointer text-amber-200 underline underline-offset-4"),
                             Div(*decade_pills, cls="flex flex-wrap gap-2 mb-3") if decade_counts else None,
                             Div(*tag_pills, cls="flex flex-wrap gap-2 mb-3") if tag_pills else None,
                             Div(*[
@@ -662,7 +648,7 @@ def photos_more(
     from urllib.parse import urlencode as _ue
 
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    _is_admin = user and user.is_admin if user else not _main_mod.is_auth_enabled()
+    _is_admin = archive_staff(user)
 
     PHOTOS_PER_PAGE = 24
 
@@ -823,6 +809,25 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
             ]
         )
 
+    photo_reg = _main_mod.load_photo_registry()
+    photo_scope = _archive_photo_ids(community)
+    scoped_anchors = {}
+    for person in all_confirmed:
+        anchors = {}
+        for entry in person.get("anchor_ids", ()):
+            fid = IdentityRegistry._face_id_from_entry(entry)
+            if not fid:
+                continue
+            pid = photo_reg.get_photo_for_face(fid)
+            if pid and (photo_scope is None or pid in photo_scope or (_main_mod._photo_id_aliases or {}).get(pid) in photo_scope):
+                anchors[fid] = pid
+        scoped_anchors[person["identity_id"]] = anchors
+
+    if photo_scope is not None:
+        all_confirmed = [person for person in all_confirmed if scoped_anchors[person["identity_id"]]]
+        if not photo_scope:
+            awaiting_count = 0
+
     # Apply case-insensitive display-name search before tab filtering/sorting.
     if q:
         q_lc = q.lower()
@@ -844,18 +849,8 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
     else:
         confirmed = all_confirmed
 
-    # Sort
     if sort_by == "photos":
-        photo_reg = _main_mod.load_photo_registry()
-
-        def photo_count(identity):
-            face_ids = [
-                f if isinstance(f, str) else f.get("face_id", "")
-                for f in identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
-            ]
-            return len(photo_reg.get_photos_for_faces(face_ids))
-
-        confirmed.sort(key=photo_count, reverse=True)
+        confirmed.sort(key=lambda person: len(set(scoped_anchors[person["identity_id"]].values())), reverse=True)
     elif sort_by == "newest":
         confirmed.sort(key=lambda x: x.get("updated_at", x.get("created_at", "")), reverse=True)
     else:  # name
@@ -866,10 +861,10 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
     for identity in confirmed:
         identity_id = identity["identity_id"]
         name = ensure_utf8_display(identity.get("name", ""))
-        all_faces = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
-        best_face = _main_mod.get_best_face_id(all_faces)
+        all_faces = scoped_anchors[identity_id]
+        best_face = _main_mod.get_best_face_id(list(all_faces))
         crop_url = _main_mod.resolve_face_image_url(best_face, crop_files) if best_face and crop_files else None
-        face_count = len(all_faces)
+        photo_count = len(set(all_faces.values()))
 
         avatar = (
             Img(
@@ -889,7 +884,7 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
             A(
                 avatar,
                 P(name, cls="text-sm font-medium text-white mt-3 text-center"),
-                P(f"{face_count} {'photo' if face_count == 1 else 'photos'}", cls="text-[10px] text-slate-500 mt-1"),
+                P(f"{photo_count} {'photo' if photo_count == 1 else 'photos'}", cls="text-[10px] text-slate-500 mt-1"),
                 href=f"{nav_prefix}/person/{identity_id}",
                 cls="flex flex-col items-center p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-emerald-500/30 transition-colors group block",
             )
@@ -1638,7 +1633,8 @@ def get(sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
-    collections = _get_collections_data()
+    community = getattr(request.state, "community", None) if request else None
+    collections = _get_collections_data(community)
 
     # Build collection cards
     cards = []
@@ -1728,7 +1724,8 @@ def get(slug: str, sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
-    collections = _get_collections_data()
+    community = getattr(request.state, "community", None) if request else None
+    collections = _get_collections_data(community)
     col_name = _collection_from_slug(slug, collections)
 
     if not col_name or col_name not in collections:
@@ -1753,7 +1750,6 @@ def get(slug: str, sess=None, request=None):
 
     col = collections[col_name]
     photos = col["photos"]
-    registry = _main_mod.load_registry()
 
     # Build photo grid
     photo_cards = []
@@ -1765,15 +1761,8 @@ def get(slug: str, sess=None, request=None):
         url = storage.get_photo_url(photo_path)
 
         # Count faces
-        face_ids = photo.get("face_ids", [])
-        identified = 0
-        unknown = 0
-        for fid in face_ids:
-            ident = _main_mod.get_identity_for_face(registry, fid)
-            if ident and ident.get("state") == "CONFIRMED" and not ident.get("name", "").startswith("Unidentified"):
-                identified += 1
-            elif ident:
-                unknown += 1
+        identified = photo["named_count"]
+        unknown = photo["unknown_count"]
 
         face_badge = ""
         if identified + unknown > 0:
@@ -1805,22 +1794,12 @@ def get(slug: str, sess=None, request=None):
         )
 
     # People in this collection
-    people_in_collection = set()
-    for photo in photos:
-        for fid in photo.get("face_ids", []):
-            ident = _main_mod.get_identity_for_face(registry, fid)
-            if ident and ident.get("state") == "CONFIRMED" and not ident.get("name", "").startswith("Unidentified"):
-                people_in_collection.add(ident.get("identity_id"))
-
+    people_in_collection = col["people"]
     people_section = ""
     if people_in_collection:
         people_items = []
-        for pid in sorted(
-            people_in_collection,
-            key=lambda x: _main_mod._safe_get_identity(registry, x).get("name", "").lower(),
-        ):
-            p_ident = _main_mod._safe_get_identity(registry, pid)
-            p_name = ensure_utf8_display(p_ident.get("name", "Unknown"))
+        for pid, raw_name in sorted(people_in_collection.items(), key=lambda entry: entry[1].casefold()):
+            p_name = ensure_utf8_display(raw_name)
             people_items.append(
                 A(
                     p_name,

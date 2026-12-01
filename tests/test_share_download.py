@@ -147,8 +147,8 @@ class TestDownloadEndpoint:
         """Download endpoint redirects when R2-backed storage is enabled."""
         photo_id = real_photo_id or "test-photo-id"
         with patch("app.main.get_photo_metadata", return_value={"filename": "folder/example.jpg"}), \
-             patch("app.photo_routes.storage.is_r2_mode", return_value=True), \
-             patch("app.photo_routes.photo_url", return_value="https://cdn.example/raw_photos/example.jpg"):
+             patch("core.storage.STORAGE_MODE", "r2"), \
+             patch("core.storage.R2_PUBLIC_URL", "https://cdn.example"):
             response = client.get(f"/photo/{photo_id}/download", follow_redirects=False)
         assert response.status_code == 302
         assert response.headers["location"] == "https://cdn.example/raw_photos/example.jpg"

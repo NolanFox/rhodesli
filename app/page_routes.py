@@ -24,6 +24,10 @@ from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, R
 from core.ui_safety import ensure_utf8_display
 
 from app.main import rt
+from app.public_archive_view import (
+    active_confirmed, archive_staff, archive_staff_session, archive_view, named_confirmed, person_faces,
+    photo_in_scope, public_face_owners,
+)
 from app.utils import photo_url, _section_for_state
 from app.rate_limit import check_rate_limit
 
@@ -3241,72 +3245,6 @@ def get(
 # =============================================================================
 
 
-@rt("/api/photo/{photo_id}")
-def get(photo_id: str):
-    """
-    Get photo metadata with face bounding boxes.
-
-    Returns JSON with:
-    - photo_url: Static path to the photo
-    - image_width, image_height: Original dimensions
-    - faces: List of face objects with bbox, face_id, display_name, identity_id
-    """
-    photo = _main_mod.get_photo_metadata(photo_id)
-    if not photo:
-        return JSONResponse(
-            {"error": "Photo not found", "photo_id": photo_id},
-            status_code=404,
-        )
-
-    # Get image dimensions for face overlay positioning
-    width, height = _main_mod.get_photo_dimensions(photo["filename"])
-    if width == 0 or height == 0:
-        return JSONResponse(
-            {"error": "Could not read photo dimensions", "photo_id": photo_id},
-            status_code=404,
-        )
-
-    # Build face list with identity information
-    registry = _main_mod.load_registry()
-    faces = []
-
-    for face_data in photo["faces"]:
-        face_id = face_data["face_id"]
-        if not _main_mod.has_displayable_face_bbox(face_data):
-            continue
-        bbox = face_data["bbox"]  # [x1, y1, x2, y2]
-
-        # Find identity for this face
-        identity = _main_mod.get_identity_for_face(registry, face_id)
-
-        # Convert bbox from [x1, y1, x2, y2] to {x, y, w, h}
-        x1, y1, x2, y2 = bbox
-        # UI BOUNDARY: sanitize display_name for safe JSON rendering
-        raw_display_name = identity.get("name", "Unidentified") if identity else "Unidentified"
-        face_obj = {
-            "face_id": face_id,
-            "bbox": {
-                "x": x1,
-                "y": y1,
-                "w": x2 - x1,
-                "h": y2 - y1,
-            },
-            "display_name": ensure_utf8_display(raw_display_name),
-            "identity_id": identity["identity_id"] if identity else None,
-            "is_selected": False,
-        }
-        faces.append(face_obj)
-
-    return JSONResponse(
-        {
-            "photo_url": photo_url(photo["filename"]),
-            "image_width": width,
-            "image_height": height,
-            "faces": faces,
-        }
-    )
-
-
 @rt("/api/photo/{photo_id}/collection")
 def post(photo_id: str, sess, collection: str = ""):
     """
@@ -3535,7 +3473,9 @@ def _gallery_sort_key(sort_by: str, sort_meta: dict, stable: str):
     return (0 if sort_meta["has_year"] else 1, year if sort_meta["has_year"] else 9999, uploaded_ts, stable)
 
 
-def _ordered_identity_photo_ids(registry, identity_id: str, sort_by: str = "date_asc") -> tuple[list[str], str]:
+def _ordered_identity_photo_ids(
+    registry, identity_id: str, sort_by: str = "date_asc", *, photo_scope=None, staff=True
+) -> tuple[list[str], str]:
     """Return ordered unique photo IDs for a person's gallery context."""
     if not identity_id:
         return [], ""
@@ -3545,8 +3485,10 @@ def _ordered_identity_photo_ids(registry, identity_id: str, sort_by: str = "date
     except KeyError:
         return [], ""
 
+    if not staff and not active_confirmed(identity):
+        return [], ""
     display_name = ensure_utf8_display(identity.get("name", "")) or "Person"
-    all_faces = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+    all_faces = person_faces(identity, photo_scope, staff=staff)
     face_id_strings = []
     for face_entry in all_faces:
         fid = face_entry if isinstance(face_entry, str) else face_entry.get("face_id", "")
@@ -3571,7 +3513,7 @@ def _ordered_identity_photo_ids(registry, identity_id: str, sort_by: str = "date
         if not pid:
             continue
         pid = _main_mod.canonical_photo_id(pid)
-        if pid and pid not in seen_photo_ids:
+        if photo_in_scope(pid, photo_scope) and pid not in seen_photo_ids:
             seen_photo_ids.add(pid)
             ordered_photo_ids.append(pid)
 
@@ -3582,14 +3524,14 @@ def _ordered_identity_photo_ids(registry, identity_id: str, sort_by: str = "date
             photo_registry = _main_mod.load_photo_registry()
             for pid in photo_registry.get_photos_for_faces(face_id_strings):
                 canonical = _main_mod.canonical_photo_id(pid)
-                if canonical and canonical not in seen_photo_ids:
+                if photo_in_scope(canonical, photo_scope) and canonical not in seen_photo_ids:
                     seen_photo_ids.add(canonical)
                     ordered_photo_ids.append(canonical)
         except Exception:
             ordered_photo_ids = []
 
     if not ordered_photo_ids:
-        return [], display_name
+        return [], display_name if staff and photo_scope is None else ""
 
     date_labels = _main_mod._load_date_labels()
     normalized_sort = _normalize_gallery_sort(sort_by)
@@ -3619,6 +3561,8 @@ def photo_view_content(
     seq_mode: bool = False,
     from_queue: bool = False,
     community_slug: str = "rhodes",
+    photo_scope=None,
+    scope_prefix=None,
 ) -> tuple:
     """
     Build the photo view content with face overlays.
@@ -3630,7 +3574,7 @@ def photo_view_content(
 
     Returns FastHTML elements for the photo viewer.
     """
-    photo = _main_mod.get_photo_metadata(photo_id)
+    photo = _main_mod.get_photo_metadata(photo_id) if photo_in_scope(photo_id, photo_scope) else None
     if not photo:
         error_content = Div(
             P("Photo not found", cls="text-red-400 font-bold"),
@@ -3648,10 +3592,20 @@ def photo_view_content(
     has_dimensions = width > 0 and height > 0
 
     registry = _main_mod.load_registry()
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
+    seq_mode = seq_mode and is_admin
+    face_identities = (
+        {face["face_id"]: _main_mod.get_identity_for_face(registry, face["face_id"]) for face in photo.get("faces", ())}
+        if is_admin else public_face_owners(registry)
+    )
+    nav_prefix = _main_mod.community_url_prefix(community_slug) if scope_prefix is None else scope_prefix
     sort_by = _normalize_gallery_sort(sort_by)
     context_identity_id = identity_id
-    context_photo_ids, context_person_name = _ordered_identity_photo_ids(registry, context_identity_id, sort_by)
+    context_photo_ids, context_person_name = _ordered_identity_photo_ids(
+        registry, context_identity_id, sort_by, photo_scope=photo_scope, staff=is_admin
+    )
+    if (prev_id and not photo_in_scope(prev_id, photo_scope)) or (next_id and not photo_in_scope(next_id, photo_scope)):
+        prev_id = next_id = None
+        nav_idx, nav_total = -1, 0
     # Normalize the incoming photo_id to canonical space so the membership check
     # below matches regardless of which entry link (faces gallery → canonical,
     # photos gallery → inbox_*) the viewer arrived from (Session 165, Lesson 25).
@@ -3683,11 +3637,7 @@ def photo_view_content(
     total_face_count = len(photo.get("faces", []))
     for fd in photo.get("faces", []):
         fid = fd["face_id"]
-        ident = _main_mod.get_identity_for_face(registry, fid)
-        ident_state = ident.get("state", "INBOX") if ident else None
-        ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
-        is_named = ident_state == "CONFIRMED" and not ident_name.startswith("Unidentified")
-        if not is_named:
+        if not named_confirmed(face_identities.get(fid)):
             unidentified_face_ids.append(fid)
 
     # Sort unidentified faces left-to-right by bbox x1
@@ -3759,10 +3709,12 @@ def photo_view_content(
             queue_photo = _main_mod.get_photo_metadata(queued_photo_id) or {}
             unresolved = 0
             for queued_face in queue_photo.get("faces", []):
-                queued_identity = _main_mod.get_identity_for_face(registry, queued_face.get("face_id", ""))
-                queued_state = queued_identity.get("state", "INBOX") if queued_identity else None
-                queued_name = queued_identity.get("name", "Unidentified") if queued_identity else "Unidentified"
-                if queued_state != "CONFIRMED" or queued_name.startswith("Unidentified"):
+                queued_identity = (
+                    face_identities.get(queued_face.get("face_id"))
+                    if queued_photo_id == canonical_pid
+                    else _main_mod.get_identity_for_face(registry, queued_face.get("face_id", ""))
+                )
+                if not named_confirmed(queued_identity):
                     unresolved += 1
             unresolved_counts[queued_photo_id] = unresolved
 
@@ -3799,7 +3751,7 @@ def photo_view_content(
             height_pct = ((y2 - y1) / height) * 100
 
             # Get identity info
-            identity = _main_mod.get_identity_for_face(registry, face_id)
+            identity = face_identities.get(face_id)
             # UI BOUNDARY: sanitize display_name for safe rendering
             raw_name = identity.get("name", "Unidentified") if identity else "Unidentified"
             display_name = ensure_utf8_display(raw_name)
@@ -11393,6 +11345,8 @@ def public_photo_page(
     user=None,
     is_admin: bool = False,
     community_slug: str = "rhodes",
+    photo_scope=None,
+    scope_prefix=None,
 ) -> tuple:
     """
     Build the public shareable photo page.
@@ -11401,8 +11355,8 @@ def public_photo_page(
     Shows the photo with face overlays, person cards, and a call to action.
     No authentication required.
     """
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
-    photo = _main_mod.get_photo_metadata(photo_id)
+    nav_prefix = _main_mod.community_url_prefix(community_slug) if scope_prefix is None else scope_prefix
+    photo = _main_mod.get_photo_metadata(photo_id) if photo_in_scope(photo_id, photo_scope) else None
     if not photo:
         # Gentle 404 page with correct HTTP status
         style_404 = Style("html, body { margin: 0; } body { background-color: #0f172a; }")
@@ -11451,12 +11405,15 @@ def public_photo_page(
             seq_mode=True,
             from_queue=from_queue,
             community_slug=community_slug,
+            photo_scope=photo_scope,
+            scope_prefix=scope_prefix,
         )
 
     filename = photo["filename"]
     width, height = _main_mod.get_photo_dimensions(filename)
     has_dimensions = width > 0 and height > 0
     registry = _main_mod.load_registry()
+    public_owners = public_face_owners(registry)
     from urllib.parse import quote as _url_quote
 
     if sort_by not in {"date_asc", "date_desc", "uploaded_desc", "uploaded_asc"}:
@@ -11529,7 +11486,9 @@ def public_photo_page(
         # paths now build the person photo set in the SAME canonical ID space so
         # person-scoped navigation no longer leaks into the whole collection
         # (FB-004, Session 165, Lesson 25 / Lesson 63).
-        identity_photo_ids, person_nav_name = _ordered_identity_photo_ids(registry, identity_id, sort_by)
+        identity_photo_ids, person_nav_name = _ordered_identity_photo_ids(
+            registry, identity_id, sort_by, photo_scope=photo_scope, staff=is_admin
+        )
         if person_nav_name:
             context_person_name = person_nav_name
         if canonical_pid in identity_photo_ids:
@@ -11547,7 +11506,10 @@ def public_photo_page(
     # (FB-004 / Codex P1, Session 165). Off-person → no arrows (nav_total stays 0).
     if nav_total == 0 and not identity_id and collection_name and _main_mod._photo_cache:
         collection_photos = sorted(
-            [pid for pid, pdata in _main_mod._photo_cache.items() if pdata.get("collection", "") == collection_name],
+            [
+                pid for pid, pdata in _main_mod._photo_cache.items()
+                if pdata.get("collection", "") == collection_name and photo_in_scope(pid, photo_scope)
+            ],
             key=lambda pid: _main_mod._photo_cache[pid].get("filename", ""),
         )
         nav_total = len(collection_photos)
@@ -11602,17 +11564,20 @@ def public_photo_page(
     for face_data in photo.get("faces", []):
         face_id = face_data["face_id"]
         bbox = face_data.get("bbox", [])
-        identity = _main_mod.get_identity_for_face(registry, face_id)
+        identity = public_owners.get(face_id)
+        is_public_identity = identity is not None
+        if is_admin and not identity:
+            identity = _main_mod.get_identity_for_face(registry, face_id)
         raw_name = identity.get("name", "Unidentified") if identity else "Unidentified"
         display_name = ensure_utf8_display(raw_name)
         face_identity_id = identity["identity_id"] if identity else None
         state = identity.get("state", "INBOX") if identity else None
-        is_identified = state == "CONFIRMED" and not display_name.startswith("Unidentified")
+        is_identified = is_public_identity or (is_admin and named_confirmed(identity))
 
         # Get crop URL for person card
         crop_url = _main_mod.resolve_face_image_url(face_id, crop_files) if crop_files else None
 
-        if is_identified:
+        if is_public_identity:
             identified_names.append(display_name)
         else:
             unidentified_count += 1
@@ -11927,6 +11892,8 @@ def public_photo_page(
                     href=f"{nav_prefix}/person/{fi['identity_id']}",
                     cls="text-[10px] text-indigo-400 hover:text-indigo-300 mt-1 transition-colors",
                 )
+        elif is_admin and card_href:
+            see_all_link = A("Review identity", href=card_href, cls="no-underline text-[10px] text-indigo-400 mt-1")
 
         # Quick-identify button for admin on unidentified faces
         quick_id_btn = None
@@ -13112,8 +13079,9 @@ def get(
     """
     _main_mod.touch_user_activity()  # SWR bot guard (egress reduction)
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    user_is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
+    user_is_admin = archive_staff(user)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    prefix, scope = archive_view(request, staff=user_is_admin)
     return _main_mod.public_photo_page(
         photo_id,
         selected_face_id=face,
@@ -13124,6 +13092,8 @@ def get(
         user=user,
         is_admin=user_is_admin,
         community_slug=community_slug,
+        photo_scope=scope,
+        scope_prefix=prefix,
     )
 
 
@@ -13152,12 +13122,11 @@ def get(
     - from_compare: If True, show "Back to Compare" button (opened via compare modal)
     - seq: If True, activate "Name These Faces" sequential mode
     """
-    user_is_admin = (
-        (_main_mod.get_current_user(sess or {}).is_admin if _main_mod.get_current_user(sess or {}) else False)
-        if _main_mod.is_auth_enabled()
-        else True
-    )
+    user_is_admin = archive_staff_session(sess)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    prefix, scope = archive_view(request, staff=user_is_admin)
+    if not photo_in_scope(photo_id, scope):
+        return Response("Photo not found", status_code=404)
     return _main_mod.photo_view_content(
         photo_id,
         selected_face_id=face,
@@ -13172,18 +13141,21 @@ def get(
         from_compare=from_compare,
         seq_mode=seq and user_is_admin,
         community_slug=community_slug,
+        photo_scope=scope,
+        scope_prefix=prefix,
     )
 
 
 @rt("/photo/{photo_id}/download")
-def get(photo_id: str):
+def get(photo_id: str, sess=None, request=None):
     """
     Download the original full-resolution photo.
 
     Public endpoint — no auth required.
     Returns the photo file with Content-Disposition: attachment header.
     """
-    photo = _main_mod.get_photo_metadata(photo_id)
+    _, scope = archive_view(request, staff=archive_staff_session(sess))
+    photo = _main_mod.get_photo_metadata(photo_id) if photo_in_scope(photo_id, scope) else None
     if not photo:
         return Response("Photo not found", status_code=404)
 

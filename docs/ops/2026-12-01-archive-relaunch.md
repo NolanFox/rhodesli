@@ -24,3 +24,9 @@ The saved production listing yielded 364 structurally complete directory listing
 4. Only a rights-reviewed, named and digest-pinned batch with recorded custody can proceed to offline preparation. Use the separate public-release approval and destination gate for publication. Keep unresolved jobs staged and the live intake switch paused.
 
 The packaged synthetic rehearsal preserves one job identity across browser intake, PostgreSQL pending and processed receipts, restoration, offline preparation, create-only publication, retry and a clean browser reload. The restored pair consisted of the staged original and its metadata. Three assets decoded, including an existing photo and the new crop. The preparation path now suppresses canonical history syncing inside the offline bundle; its local identity history is retained. [Run the rehearsal](../../scripts/rehearsals/archive_publication/README.md)
+
+## DD-021 · Follow an archive from its gallery to a shared photograph
+
+Collections now read the loaded canonical photo registry. The directory, its previews and its people counts use the same archive membership. A named person's public photos, portrait and share preview require an accepted anchor on an active confirmed identity. A proposed face can still be inspected in staff review. Legacy bare photo and person links continue to work for publicly visible archive membership. Explicit archive links retain their scope through the detail page, image download, gallery and lightbox.
+
+Independent Chromium checks at 375, 390, 768 and 1280 pixels found the first photograph 289 pixels from the top in the candidate fixture. The previous production gallery started at 1,050 pixels on the 390-pixel phone and 364 pixels on desktop. The fixtures differ in catalog content; the measurements describe the space consumed by the controls and navigation.

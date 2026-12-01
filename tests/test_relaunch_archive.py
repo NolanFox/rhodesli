@@ -57,3 +57,71 @@ def test_gallery_counts_only_active_anchors():
         {"state": "PROPOSED", "anchor_ids": ["e"]},
     ]
     assert _confirmed_photo_anchors(SimpleNamespace(list_identities=lambda: records)) == {"a", "b"}
+
+
+def test_archive_directory_and_collection_share_only_scoped_anchors(client, monkeypatch):
+    from core.photo_registry import PhotoRegistry
+    from core.registry import IdentityRegistry
+
+    photos = PhotoRegistry()
+    for pid, name, faces in [
+        ("other", "outside.jpg", ["anchor-outside"]),
+        ("inbox-this", "inside.jpg", ["anchor-one", "anchor-two", "candidate-only"]),
+    ]:
+        for fid in faces:
+            photos.register_face(pid, name, fid, collection="School album")
+    registry = IdentityRegistry()
+    for pid, name, anchors, candidates in [
+        ("person-one", "Known reader", ["anchor-one", "anchor-two"], []),
+        ("person-two", "Outside reader", ["anchor-outside"], ["candidate-only"]),
+    ]:
+        registry._identities[pid] = {
+            "identity_id": pid, "name": name, "state": "CONFIRMED",
+            "anchor_ids": anchors, "candidate_ids": candidates,
+        }
+    community = {"slug": "sample", "id": "sample"}
+    monkeypatch.setattr("app.supabase_data.get_community_by_slug", lambda slug: community)
+    monkeypatch.setattr(main, "load_registry", lambda: registry)
+    monkeypatch.setattr(main, "load_photo_registry", lambda: photos)
+    monkeypatch.setattr(main, "_get_community_identity_ids", lambda c: {"person-one", "person-two"})
+    monkeypatch.setattr(main, "_get_community_photo_ids", lambda c: {"hashed-this"})
+    monkeypatch.setattr(main, "_photo_id_aliases", {"inbox-this": "hashed-this"})
+    monkeypatch.setattr(main, "get_crop_files", lambda: {})
+    for url in ("/collections", "/collection/school-album", "/people"):
+        response = client.get("/c/sample" + url)
+        assert response.status_code == 200
+        assert "outside.jpg" not in response.text and "Outside reader" not in response.text
+        assert "person-two" not in response.text
+        dom = BeautifulSoup(response.text, "html.parser")
+        if url.startswith("/collection"):
+            assert "inside.jpg" in response.text
+        if url == "/collection/school-album":
+            assert "inside.jpg" in dom.select_one('meta[property="og:image"]')["content"]
+            assert dom.select_one('[data-testid="collection-photo"]')["href"] == "/c/sample/photo/inbox-this"
+            assert "2 named, 1 unknown" in dom.get_text()
+        if url == "/people":
+            person = dom.select_one('a[href="/c/sample/person/person-one"]')
+            assert "1 photo" in person.get_text()
+
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    monkeypatch.setattr(main, "_get_community_photo_ids", lambda c: None)
+    for url in ("/c/sample/people", "/c/sample/collections", "/c/sample/collection/school-album"):
+        response = client.get(url)
+        assert "Known reader" not in response.text and "inside.jpg" not in response.text
+
+
+def test_gallery_with_unconfigured_hosted_auth_keeps_upload_provenance_private(client, monkeypatch):
+    from app import browse_routes
+
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    monkeypatch.setattr(main, "is_auth_enabled", lambda: False)
+    monkeypatch.setattr("app.supabase_data.get_community_by_slug", lambda slug: {"slug": "sample", "id": "sample"})
+    monkeypatch.setattr(main, "_get_community_photo_ids", lambda community: set())
+    roles = []
+    original = browse_routes._build_photo_cards
+    def record_role(photos, **kwargs):
+        roles.append(kwargs["is_admin"])
+        return original(photos, **kwargs)
+    monkeypatch.setattr(browse_routes, "_build_photo_cards", record_role)
+    assert client.get("/c/sample/photos").status_code == 200
+    assert roles and not any(roles)

@@ -242,6 +242,8 @@ class TestPhotoPageEstimateBadge:
 
     def test_photo_page_has_estimate_badge(self, client):
         """Photo page renders date badge section when estimate exists."""
+        from core.registry import IdentityRegistry
+
         mock_labels = {
             "test_photo_id": {
                 "estimated_decade": 1940,
@@ -260,7 +262,7 @@ class TestPhotoPageEstimateBadge:
         with patch("app.main.is_auth_enabled", return_value=False), \
              patch("app.main.get_photo_metadata", return_value=mock_photo), \
              patch("app.main.get_photo_dimensions", return_value=(800, 600)), \
-             patch("app.main.load_registry", return_value={"identities": {}}), \
+             patch("app.main.load_registry", return_value=IdentityRegistry()), \
              patch("app.main.get_crop_files", return_value={}), \
              patch("app.main._load_date_labels", return_value=mock_labels), \
              patch("app.main._load_search_index", return_value=[]), \

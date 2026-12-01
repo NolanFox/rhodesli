@@ -55,6 +55,13 @@ class PhotoRegistry:
         self._filename_to_photo_id: dict[str, str] = {}  # basename -> photo_id
         self._sha256_to_photo_id: dict[str, str] = {}  # SHA256(basename)[:16] -> photo_id
 
+    def list_photos(self) -> list[dict]:
+        """Snapshot the loaded canonical catalog, retaining its stable photo IDs."""
+        return [
+            {**photo, "photo_id": photo_id, "face_ids": sorted(photo.get("face_ids", ()))}
+            for photo_id, photo in self._photos.items()
+        ]
+
     def register_photo(self, photo_id: str, path: str, source: str = "", collection: str = "") -> None:
         """Register a photo without any faces (e.g., documents, buildings, far-away groups)."""
         if photo_id not in self._photos:
