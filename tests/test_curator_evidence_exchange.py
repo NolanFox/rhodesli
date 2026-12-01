@@ -766,6 +766,11 @@ def test_album_reply_inbox_is_scoped_and_keeps_promotion_explicit(archive):
         fields = {control["name"]: control["value"] for control in form.select('input[type="hidden"]')}
         fields.update(reviewer="Private curator", outcome="accepted" if target == first else "rejected",
                       note="Compared with the scan", text="Tram terminus")
+        failed = operator.post(form["action"], headers=_HEADERS, data={**fields, "outcome": "rejected", "note": ""})
+        assert failed.status_code == 400 and "Return to family replies" in failed.text
+        failed_form = BeautifulSoup(failed.text, "html.parser").form
+        assert failed_form.select_one('[name=reviewer]')["value"] == fields["reviewer"]
+        assert failed_form.select_one('[name=text]').get_text() == fields["text"]
         assert operator.post(form["action"], headers=_HEADERS, data={**fields, "inbox_scope": outside.collection_ref}).status_code == 404
         assert operator.post(form["action"], headers=_HEADERS, data=fields).headers["location"] == link["href"]
     assert "All family replies have been reviewed" in operator.get(link["href"]).text

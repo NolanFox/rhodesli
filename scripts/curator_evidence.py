@@ -235,7 +235,10 @@ def accepted_readings(bundle):
             if (row["parent_proposal_id"] is not None or row["parent_revision"] is not None) and not _current_parent(connection, row):
                 continue
             kind = row["kind"].replace("_", " ")
-            accepted.setdefault(row["photo_id"], []).append((f"Reviewed {kind}", row["reviewed_text"]))
+            fields = accepted.setdefault(row["photo_id"], [])
+            fields.append((f"Reviewed {kind}", row["reviewed_text"]))
+            if row["citation"]:
+                fields.append(("Cited reference", row["citation"]))
     return accepted
 
 

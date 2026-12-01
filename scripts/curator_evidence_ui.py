@@ -641,7 +641,8 @@ def _portable_returns(invites, fields):
     )
 
 
-def _feedback_cards(rows, fields, promoted, return_to, *, embedded=False):
+def _feedback_cards(rows, fields, promoted, return_to, *, embedded=False, draft=None):
+    draft = draft or {}
     if not rows:
         return ""
     cards = []
@@ -664,10 +665,10 @@ def _feedback_cards(rows, fields, promoted, return_to, *, embedded=False):
             review = (
                 '<form method="post" action="/curator-evidence/feedback">'
                 f"{fields}{_hidden('feedback', row['id'])}"
-                '<label>Reviewer<input name="reviewer" required maxlength="150"></label>'
-                f'<label>Reviewed wording<textarea name="text" maxlength="4000">{escape(row["text"])}</textarea></label>'
+                f'<label>Reviewer<input name="reviewer" required maxlength="150" value="{escape(draft.get("reviewer", ""))}"></label>'
+                f'<label>Reviewed wording<textarea name="text" maxlength="4000">{escape(draft.get("text", row["text"]))}</textarea></label>'
                 '<label>Review note <span class="muted">Required when rejecting</span>'
-                '<textarea name="note" maxlength="4000"></textarea></label>'
+                f'<textarea name="note" maxlength="4000">{escape(draft.get("note", ""))}</textarea></label>'
                 '<button name="outcome" value="accepted">Accept suggestion</button> '
                 '<button name="outcome" value="rejected">Reject suggestion</button></form>'
             )
@@ -907,6 +908,15 @@ async def exchange_action(request):
                 return _not_found()
         except (OSError, ValueError) as error:
             message = "The approved image copy could not be made." if isinstance(error, OSError) else str(error)
+            if inbox_scope and action == "feedback":
+                rows = [row for row in exchange.list_feedback(workspace, scope, item.batch_id, item.photo_id)
+                        if row["id"] == _text(form, "feedback")]
+                fields = _operator_fields(item, request.app.state.csrf) + _hidden("inbox_scope", scope) + _hidden("inbox_page", str(inbox_page))
+                back = escape(family_inbox.url(scope, page=inbox_page))
+                card = _feedback_cards(rows, fields, set(), return_to, embedded=True,
+                                       draft={key: _text(form, key) for key in ("reviewer", "text", "note")})
+                return _page("Review family reply", f'<p role="alert">{escape(message)}</p><h2>{escape(item.display_title)}</h2>{card}'
+                             f'<p><a href="{back}">Return to family replies</a></p>', status_code=400)
             return _operator_error(item, message, exchange_page=True)
     return _safe_redirect(
         _destination(item, exchange_page=True) + "&" + urlencode({"return_to": return_to}) + f"#{anchor}"

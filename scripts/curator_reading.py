@@ -276,8 +276,18 @@ def translated_wording(text, result):
     if not isinstance(translation, str) or len(translation) > 3500:
         raise ValueError("The translation could not be read. No proposal was saved.")
     translation = translation.strip()
+    if not translation:
+        return ""
     if set(re.findall(r"\d+", translation)) - set(re.findall(r"\d+", text)):
         raise ValueError("The translation introduced a number absent from the inscription. Review the wording by hand.")
+    if sorted(re.findall(r"\d+", text)) != sorted(re.findall(r"\d+", translation)):
+        raise ValueError("The translation changed or omitted an original number. Review the wording by hand.")
+    def markers(words):
+        # Bracketed words may be translated. Preserve every editorial blank and question mark in order.
+        return [(mark[0], "word" if any(c.isalpha() for c in mark) else "", mark.count("?"))
+                for mark in re.findall(r"\[[^\]\n]*\]|\(\s*\?+\s*\)", words)]
+    if markers(text) != markers(translation):
+        raise ValueError("The translation changed an uncertainty marker. Review the inscription by hand.")
     return translation
 
 

@@ -71,3 +71,7 @@ def test_draft_translation_rejects_a_new_year_and_preserves_source_uncertainty()
     with pytest.raises(ValueError, match="number absent"):
         reading.translated_wording(text, {"translation": "At the port in 1933."})
     assert reading.translated_wording(text, {"translation": ""}) == ""
+    with pytest.raises(ValueError, match="uncertainty marker"):
+        reading.translated_wording("Leon [?]anviller (?)", {"translation": "Leonanviller (?)"})
+    with pytest.raises(ValueError, match="original number"):
+        reading.translated_wording("Été 1888", {"translation": "Summer"})

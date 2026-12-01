@@ -56,10 +56,18 @@ resume.addEventListener('change', async () => {
       }
       changes.set(field, row.text);
     }
-    changes.forEach((text, field) => { field.value = text; });
+    const alreadySent = document.getElementById('already-sent').checked;
+    changes.forEach((text, field) => {
+      field.value = text;
+      if (alreadySent) {
+        field.readOnly = true;
+        field.closest('article').querySelector('[data-returned]').hidden = false;
+      }
+    });
     const firstBlank = fields.findIndex(f => !f.value.trim());
     if (cards.length > 1) showCard(firstBlank < 0 ? 0 : firstBlank, false);
-    report('Restored ' + changes.size + (changes.size === 1 ? ' reply.' : ' replies.'));
+    report(alreadySent ? 'Earlier replies restored. Saving will include only new replies.'
+                       : 'Restored ' + changes.size + (changes.size === 1 ? ' reply.' : ' replies.'));
   } catch {
     report('Choose a saved reply from this photo copy. Your current wording is still here.');
   } finally {
@@ -68,7 +76,7 @@ resume.addEventListener('change', async () => {
 });
 form.addEventListener('submit', event => {
   event.preventDefault();
-  const suggestions = Array.from(form.querySelectorAll('textarea')).filter(field => field.value.trim()).map(field => ({
+  const suggestions = fields.filter(field => !field.readOnly && field.value.trim()).map(field => ({
     item: field.name,
     text: field.value,
   }));
@@ -121,7 +129,8 @@ def render_packet(packet, code, expires_at, recipient, rows):
             f'<article><h2 tabindex="-1">Photo {index}</h2>'
             f"<figure>{image}<figcaption>{caption}{credit}</figcaption></figure>"
             f'<label for="reply-{index}">What do you recognize or want to correct in photo {index}? '
-            f'<textarea id="reply-{index}" name="{row["id"]}" maxlength="2000"></textarea></label></article>'
+            f'<textarea id="reply-{index}" name="{row["id"]}" maxlength="2000"></textarea></label>'
+            '<p data-returned hidden>You marked this reply as already sent.</p></article>'
         )
     policy = f"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-{_HASH}'; form-action 'none'; base-uri 'none'"
     return (
@@ -133,10 +142,11 @@ def render_packet(packet, code, expires_at, recipient, rows):
         f"<p>This copy stays on your device. Return a reply privately by {expiry}. The curator may close replies sooner.</p>"
         "<p>If you recognize something or have a caption suggestion, write a reply below. Saving it only downloads a file.</p>"
         f'<form data-schema="{_REPLY_SCHEMA}" data-packet="{packet}" data-code="{code}">'
+        + "".join(cards) +
         '<nav id="pager" aria-label="Photos in this copy" hidden><button type="button" data-prev>Previous</button>'
         '<output aria-live="polite"></output><button type="button" data-next>Next</button></nav>'
-        + "".join(cards) +
         '<button>Save private reply</button><p role="status" tabindex="-1" id="status"></p><details><summary>Continue a saved reply</summary>'
+        '<label><input id="already-sent" type="checkbox"> I already sent this file. Save only replies for additional photos.</label>'
         '<label>Saved reply file<input id="resume" type="file" accept=".json,application/json"></label>'
         '<p>Open a reply saved from this copy to continue writing on this device.</p></details></form>'
         "<noscript><p>Enable JavaScript to save a reply file. You can still read the approved items.</p></noscript></main>"

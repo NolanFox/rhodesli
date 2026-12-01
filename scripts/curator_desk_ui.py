@@ -235,7 +235,7 @@ def region_progress(item):
     return f"{sum(bool(state) for state in states)} of {len(states)} regions reviewed" if states else ""
 
 
-def scan_panel(queue, item, side, current, required, filters, duplicates):
+def scan_panel(queue, item, side, current, required, filters, duplicates, match_reasons=()):
     from scripts.curator_similar_ui import comparison_link
     from scripts.curator_regions_ui import mark_link
 
@@ -290,6 +290,10 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
         if side.image() else '<p class="placeholder">Scan file is missing from this bundle.</p>'
     )
     progress = region_progress(item)
+    match = ""
+    if match_reasons:
+        excerpts = "".join(f"<li><strong>{e(label)}</strong> · {e(words)}</li>" for label, words in match_reasons)
+        match = f'<div class="scan-match"><strong>Why this scan matched</strong><ul>{excerpts}</ul></div>'
     return f"""<section id="photo" class="panel scan" aria-labelledby="scan-title">
 <div class="scan-head"><div><p class="eyebrow">{scope}</p>
 <h2 id="scan-title">{e(scan_title)}</h2>{source_label}<span class="status">{STATES[item.state]}</span>
@@ -297,7 +301,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
 <nav class="stepper" aria-label="Review controls">{"".join(buttons)}<span class="muted">{index + 1} of {len(queue)}</span>
 <a class="review-jump" href="#review">Human review</a></nav></div>
 {f'<nav class="sides" aria-label="Scan sides">{sides}</nav>' if sides else ""}
-<figure class="image-well">{image}</figure>
+{match}<figure class="image-well">{image}</figure>
 <nav class="quick-actions" aria-label="Selected scan"><a href="#context">Context and sharing</a>
 {mark_link(item, current, filters)}{organize_link(item, current["asset_ref"], filters=filters)}<a class="queue-jump" href="#queue">Queue</a></nav>
 {marker}
@@ -321,7 +325,7 @@ def review_page(
     else:
         body = (
             '<div class="review-grid">' + queue_list(queue, item, filters, csrf, duplicate_keys, matches or {})
-            + '<div class="review-body">' + scan_panel(queue, item, selected_side, side_asset, companions, filters, duplicate_keys)
+            + '<div class="review-body">' + scan_panel(queue, item, selected_side, side_asset, companions, filters, duplicate_keys, (matches or {}).get(item.key, ()))
             + review_controls(item, csrf, filters, side_asset["asset_ref"], person_selection, person_records or {})
             + context + "</div></div>"
         )

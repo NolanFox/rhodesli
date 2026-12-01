@@ -44,3 +44,15 @@ def test_relative_can_resume_only_the_matching_file_and_keep_new_wording(page, t
     restore.set_input_files(destination)
     page.get_by_text("This file has different wording", exact=False).wait_for()
     assert page.locator("textarea:visible").input_value() == "New detail from memory" and not external
+    page.reload()
+    page.get_by_text("Continue a saved reply", exact=True).click()
+    page.get_by_label("I already sent this file", exact=False).check()
+    restore.set_input_files(destination)
+    page.get_by_text("Earlier replies restored", exact=False).wait_for()
+    assert page.locator("textarea[readonly]").count() == 2
+    page.locator("textarea:visible").fill("A third viewpoint")
+    with page.expect_download() as addition:
+        page.get_by_role("button", name="Save private reply").click()
+    extra = tmp_path / "addition.json"
+    addition.value.save_as(extra)
+    assert read_reply(extra.read_bytes())[2] == [(ids[2], "A third viewpoint")]
