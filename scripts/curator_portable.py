@@ -13,14 +13,65 @@ from scripts.curator_exchange import MAX_ITEMS
 
 MAX_REPLY_BYTES = 128 * 1024
 _REPLY_SCHEMA = "rhodesli-relative-reply/1"
-_SCRIPT = """document.querySelector('form').addEventListener('submit', event => {
+_SCRIPT = """const form = document.querySelector('form');
+const cards = Array.from(form.querySelectorAll('article'));
+const status = document.getElementById('status');
+const fields = Array.from(form.querySelectorAll('textarea'));
+let position = 0;
+const pager = document.getElementById('pager');
+function showCard(index, focus) {
+  position = index;
+  cards.forEach((card, n) => { card.hidden = n !== index; });
+  pager.querySelector('[data-prev]').disabled = index === 0;
+  pager.querySelector('[data-next]').disabled = index === cards.length - 1;
+  pager.querySelector('output').textContent = 'Photo ' + (index + 1) + ' of ' + cards.length;
+  if (focus) cards[index].querySelector('h2').focus();
+}
+if (cards.length > 1) {
+  pager.hidden = false;
+  pager.querySelector('[data-prev]').addEventListener('click', () => showCard(position - 1, true));
+  pager.querySelector('[data-next]').addEventListener('click', () => showCard(position + 1, true));
+  showCard(0, false);
+}
+function report(message) {
+  status.textContent = message;
+  status.focus();
+}
+const resume = document.getElementById('resume');
+resume.addEventListener('change', async () => {
+  const file = resume.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 131072) throw Error();
+    const reply = JSON.parse(await file.text());
+    if (reply.schema !== form.dataset.schema || reply.packet !== form.dataset.packet || reply.code !== form.dataset.code
+        || !Array.isArray(reply.suggestions) || !reply.suggestions.length || reply.suggestions.length > fields.length) throw Error();
+    const changes = new Map();
+    for (const row of reply.suggestions) {
+      const field = fields.find(f => f.name === row.item);
+      if (!field || changes.has(field) || typeof row.text !== 'string' || !row.text.trim() || row.text.length > 2000) throw Error();
+      if (field.value.trim() && field.value !== row.text) {
+        report('This file has different wording for a reply you already typed. Your current wording is still here.');
+        return;
+      }
+      changes.set(field, row.text);
+    }
+    changes.forEach((text, field) => { field.value = text; });
+    const firstBlank = fields.findIndex(f => !f.value.trim());
+    if (cards.length > 1) showCard(firstBlank < 0 ? 0 : firstBlank, false);
+    report('Restored ' + changes.size + (changes.size === 1 ? ' reply.' : ' replies.'));
+  } catch {
+    report('Choose a saved reply from this photo copy. Your current wording is still here.');
+  } finally {
+    resume.value = '';
+  }
+});
+form.addEventListener('submit', event => {
   event.preventDefault();
-  const form = event.currentTarget;
   const suggestions = Array.from(form.querySelectorAll('textarea')).filter(field => field.value.trim()).map(field => ({
     item: field.name,
     text: field.value,
   }));
-  const status = document.getElementById('status');
   if (!suggestions.length) {
     status.textContent = 'Write at least one suggestion before saving.';
     status.focus();
@@ -46,6 +97,10 @@ figure {margin:0;} figcaption {margin-top:.55rem;} img {display:block; width:aut
 p {overflow-wrap:anywhere;} .credit {color:#63594d;} label {display:block;margin-top:.75rem;}
 textarea {display:block;width:100%;min-height:5rem;margin-top:.35rem;padding:.55rem;font:inherit;color:inherit;
   background:#fffdfa;border:1px solid #796e60;border-radius:4px;}
+nav[hidden],article[hidden] {display:none;}
+nav {display:flex;align-items:center;justify-content:space-between;gap:.5rem;}
+nav button {background:#f2e9dc;color:inherit;} button:disabled {opacity:.55;}
+summary {cursor:pointer;min-height:2.75rem;padding-top:.45rem;}
 button {min-height:2.75rem;background:#623815;color:white;padding:.5rem 1rem;border:0;border-radius:4px;font:inherit;}
 :focus-visible {outline:3px solid #007271;outline-offset:3px;}
 """
@@ -63,7 +118,8 @@ def render_packet(packet, code, expires_at, recipient, rows):
         caption = f"<p>{escape(row['caption'])}</p>" if row["caption"] else ""
         credit = f"<p class=credit>{escape(row['credit'])}</p>"
         cards.append(
-            f"<article><h2>Photo {index}</h2><figure>{image}<figcaption>{caption}{credit}</figcaption></figure>"
+            f'<article><h2 tabindex="-1">Photo {index}</h2>'
+            f"<figure>{image}<figcaption>{caption}{credit}</figcaption></figure>"
             f'<label for="reply-{index}">What do you recognize or want to correct in photo {index}? '
             f'<textarea id="reply-{index}" name="{row["id"]}" maxlength="2000"></textarea></label></article>'
         )
@@ -76,8 +132,13 @@ def render_packet(packet, code, expires_at, recipient, rows):
         f"<p>Prepared for {escape(recipient)}.</p>"
         f"<p>This copy stays on your device. Return a reply privately by {expiry}. The curator may close replies sooner.</p>"
         "<p>If you recognize something or have a caption suggestion, write a reply below. Saving it only downloads a file.</p>"
-        f'<form data-schema="{_REPLY_SCHEMA}" data-packet="{packet}" data-code="{code}">{"".join(cards)}'
-        '<button>Save private reply</button><p role="status" tabindex="-1" id="status"></p></form>'
+        f'<form data-schema="{_REPLY_SCHEMA}" data-packet="{packet}" data-code="{code}">'
+        '<nav id="pager" aria-label="Photos in this copy" hidden><button type="button" data-prev>Previous</button>'
+        '<output aria-live="polite"></output><button type="button" data-next>Next</button></nav>'
+        + "".join(cards) +
+        '<button>Save private reply</button><p role="status" tabindex="-1" id="status"></p><details><summary>Continue a saved reply</summary>'
+        '<label>Saved reply file<input id="resume" type="file" accept=".json,application/json"></label>'
+        '<p>Open a reply saved from this copy to continue writing on this device.</p></details></form>'
         "<noscript><p>Enable JavaScript to save a reply file. You can still read the approved items.</p></noscript></main>"
         f"<script>{_SCRIPT}</script></html>"
     ).encode("utf-8")

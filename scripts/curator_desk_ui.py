@@ -309,7 +309,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
 
 def review_page(
     items, queue, item, selected_side, side_asset, companions, filters, csrf, duplicate_keys, context, message="",
-    *, person_selection=None, person_records=None, matches=None,
+    *, person_selection=None, person_records=None, matches=None, family_replies="",
 ):
     progress = sum(entry.is_reviewed for entry in queue)
     if not items:
@@ -326,4 +326,4 @@ def review_page(
         )
     return shell("Review", f"""<div class="page-heading review-heading"><h1>Review scans</h1>
 {f'<div class="progress"><span>Identification review · {progress} of {len(queue)} reviewed</span><progress value="{progress}" max="{max(len(queue), 1)}" aria-label="Identification review progress"></progress></div>' if items else ""}
-</div>{queue_filters(items, queue, filters) if items else ""}{body}""", tab="review", message=message)
+</div>{family_replies}{queue_filters(items, queue, filters) if items else ""}{body}""", tab="review", message=message)

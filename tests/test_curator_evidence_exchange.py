@@ -730,3 +730,50 @@ def test_pre_citation_ledger_keeps_reviewed_wording(archive):
     row, = evidence.list_proposals(front.bundle, front.photo_id)
     assert row["decision"] == accepted["decision"] and row["state"] == "accepted"
     assert row["citation"] == row["source_excerpt"] == ""
+
+
+def test_album_reply_inbox_is_scoped_and_keeps_promotion_explicit(archive):
+    from bs4 import BeautifulSoup
+    from scripts.curator_family_inbox import url
+
+    app, operator, items = archive
+    first, second, outside = (items[name] for name in ("postcard-front.jpg", "station.jpg", "private-street.jpg"))
+    workspace = app.state.desk.workspace
+
+    def reply(*photos):
+        scope = photos[0].collection_ref
+        approvals = [_approval(app, photo, purpose="relative_copy") for photo in photos]
+        packet, code, _, _ = exchange.issue_portable(workspace, scope, approvals, recipient="Fixture relative", days=2)
+        inputs = [(ref, "Recollection of " + photo.title) for ref, photo in zip(approvals, photos, strict=True)]
+        return exchange.import_portable_feedback(workspace, scope, packet, code, inputs)
+
+    assert reply(first, second) == 2 and reply(outside) == 1
+    desk = BeautifulSoup(operator.get("/", params={"collection": first.collection_ref}).text, "html.parser")
+    link = desk.select_one('[aria-label="Family replies"] a')
+    assert link["href"] == url(first.collection_ref) and "2 pending" in link.get_text()
+    page = operator.get(link["href"])
+    assert outside.title not in page.text
+    assert _client(app).get(link["href"]).status_code == 401
+    photos = BeautifulSoup(page.text, "html.parser").select("section")
+    assert {s.h2.a.get_text() for s in photos} == {first.title, second.title}
+    for section in photos:
+        target = first if section.h2.a.get_text() == first.title else second
+        image = section.img["src"]
+        assert operator.get(image).content == exchange.derivative(target, "photo")
+        assert operator.get(image.replace(target.collection_ref, outside.collection_ref)).status_code == 404
+        assert _client(app).get(image).status_code == 401
+        form = section.form
+        fields = {control["name"]: control["value"] for control in form.select('input[type="hidden"]')}
+        fields.update(reviewer="Private curator", outcome="accepted" if target == first else "rejected",
+                      note="Compared with the scan", text="Tram terminus")
+        assert operator.post(form["action"], headers=_HEADERS, data={**fields, "inbox_scope": outside.collection_ref}).status_code == 404
+        assert operator.post(form["action"], headers=_HEADERS, data=fields).headers["location"] == link["href"]
+    assert "All family replies have been reviewed" in operator.get(link["href"]).text
+    assert "No scans match" in operator.get("/", params={"q": "Tram terminus"}).text
+    reviewed = BeautifulSoup(operator.get(url(first.collection_ref, reviewed=True)).text, "html.parser")
+    form = reviewed.select_one('form[action$="/promote-feedback"]')
+    fields = {control["name"]: control["value"] for control in form.select('input[type="hidden"]')}
+    response = operator.post(form["action"], headers=_HEADERS, data=fields)
+    assert response.headers["location"] == url(first.collection_ref, reviewed=True)
+    assert "View in evidence" in operator.get(response.headers["location"]).text
+    assert "Reviewed caption" in operator.get("/", params={"q": "Tram terminus"}).text

@@ -125,6 +125,7 @@ def requested_item(desk, source, batch="b", photo="p"):
 
 def workspace_view(request, message="", status=200):
     from scripts.curator_evidence_ui import context_panel
+    from scripts.curator_family_inbox import pending_links
     from scripts.curator_genealogy_ui import confirmed_records, selected_record
 
     desk = request.app.state.desk
@@ -162,6 +163,7 @@ def workspace_view(request, message="", status=200):
         review_page(
             items, queue, selected, side, side_asset, scope, filters, csrf, duplicates, context, message,
             person_selection=person_selection, person_records=person_records, matches=matches,
+            family_replies=pending_links(desk.workspace, filters["collection"], items),
         ), status_code=status
     )
 

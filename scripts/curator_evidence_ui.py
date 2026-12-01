@@ -18,6 +18,7 @@ from starlette.routing import Route
 
 from scripts import curator_evidence as evidence
 from scripts import curator_exchange as exchange
+from scripts import curator_family_inbox as family_inbox
 from scripts import curator_portable as portable
 
 
@@ -625,7 +626,7 @@ def _portable_returns(invites, fields):
     )
 
 
-def _feedback_cards(rows, fields, promoted, return_to):
+def _feedback_cards(rows, fields, promoted, return_to, *, embedded=False):
     if not rows:
         return ""
     cards = []
@@ -656,6 +657,8 @@ def _feedback_cards(rows, fields, promoted, return_to):
                 '<button name="outcome" value="rejected">Reject suggestion</button></form>'
             )
         cards.append(f"<article><h3>{escape(row['recipient'])}</h3><pre>{escape(row['text'])}</pre>{review}</article>")
+    if embedded:
+        return "".join(cards)
     return '<section id="feedback"><h2>Private feedback for this photo</h2>' + "".join(cards) + "</section>"
 
 
@@ -674,6 +677,7 @@ def exchange_page(request):
         "Sharing and feedback",
         (
             f"{_back(item, return_to=return_to)}<p>{escape(_asset_label(item.assets[0]))} · {escape(item.collection)}</p>"
+            + f'<p><a href="{escape(family_inbox.url(item.collection_ref))}">Review family replies for this collection</a></p>'
             + _approval_form(item, fields, request.app.state.session)
             + _approval_history(rows, item, fields)
             + _bulk_form(rows, item, fields, "relative_copy")
@@ -745,7 +749,9 @@ async def import_return(request):
             return _operator_error(item, str(error), exchange_page=True)
     message = f"Saved for private review. New suggestions: {added}." if added else "This reply was already imported."
     return _page(
-        "Reply imported", f'<p role="status">{message}</p>{_back(item, exchange_page=True, return_to=return_to)}'
+        "Reply imported", f'<p role="status">{message}</p>'
+        f'<p><a href="{escape(family_inbox.url(item.collection_ref))}">Review family replies</a></p>'
+        + _back(item, exchange_page=True, return_to=return_to)
     )
 
 
@@ -757,6 +763,11 @@ async def exchange_action(request):
         workspace = desk.workspace
         action = request.path_params["action"]
         scope = item.collection_ref
+        inbox_scope = _text(form, "inbox_scope")
+        if inbox_scope and (inbox_scope != scope or action not in {"feedback", "promote-feedback"}):
+            return _not_found()
+        inbox_page = _text(form, "inbox_page")
+        inbox_page = int(inbox_page) if inbox_page.isascii() and inbox_page.isdigit() and len(inbox_page) < 8 else 1
         try:
             return_to = _return_path(item, _text(form, "return_to"))
             if action == "approve":
@@ -866,6 +877,8 @@ async def exchange_action(request):
                     _text(form, "feedback"),
                     **{key: _text(form, key) for key in ("outcome", "reviewer", "text", "note")},
                 )
+                if inbox_scope:
+                    return _safe_redirect(family_inbox.url(scope, page=inbox_page))
                 anchor = "feedback"
             elif action == "promote-feedback":
                 reviewed_at = _text(form, "reviewed_at")
@@ -874,7 +887,7 @@ async def exchange_action(request):
                 await run_in_threadpool(
                     exchange.promote_feedback, workspace, item, _text(form, "feedback"), int(reviewed_at)
                 )
-                return _safe_redirect(return_to)
+                return _safe_redirect(family_inbox.url(scope, reviewed=True, page=inbox_page) if inbox_scope else return_to)
             else:
                 return _not_found()
         except (OSError, ValueError) as error:
@@ -983,6 +996,7 @@ def evidence_routes():
     return [
         Route("/curator-evidence/propose", propose, methods=["POST"]),
         Route("/curator-evidence/review", review, methods=["POST"]),
+        *family_inbox.routes(),
         Route("/curator-evidence/exchange", exchange_page),
         Route("/curator-evidence/preview", preview),
         Route("/curator-evidence/import-return", import_return, methods=["POST"]),
