@@ -5,6 +5,7 @@ All /photos, /people, /collections, /collection/* routes plus browse-exclusive h
 Shared helpers (caches, registries, UI components) remain in app.main.
 """
 
+import json
 import logging
 import re
 from urllib.parse import quote, urlencode
@@ -181,6 +182,26 @@ def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = ""
             )
         )
     return cards
+
+
+_FILTERED_PHOTO_HANDOFF = """
+    (() => {
+        const grid = document.getElementById('photo-grid');
+        const paths = JSON.parse(grid.dataset.orderedPhotoPaths);
+        grid.addEventListener('click', event => {
+            const link = event.target.closest('a[href]');
+            if (!link || event.defaultPrevented || event.button || event.metaKey ||
+                event.ctrlKey || event.shiftKey || event.altKey) return;
+            const target = link.getAttribute('href');
+            if (!paths.includes(target)) return;
+            try {
+                sessionStorage.setItem('rhodesli.filteredPhoto', JSON.stringify({
+                    paths, target, depth: 1, sentAt: Date.now(),
+                }));
+            } catch (_) { /* Canonical links also work without browser storage. */ }
+        });
+    })();
+"""
 
 
 def _collection_slug(name: str) -> str:
@@ -502,6 +523,7 @@ def get(
         active_filters.append({"has_back": "has a back image", "front_only": "fronts only"}[media_filter])
     if search_q:
         active_filters.append(f'"{search_q}"')
+    keep_photo_order = bool(photos and (active_filters or sort_by != "newest"))
     subtitle = f"Showing {len(photos)} photo{'s' if len(photos) != 1 else ''}"
     if active_filters:
         subtitle += f" matching {' + '.join(active_filters)}"
@@ -516,6 +538,7 @@ def get(
 
     return (
         Title("Photos — Rhodesli Heritage Archive"),
+        Meta(name="referrer", content="no-referrer"),
         *_main_mod.og_tags(
             "Photos — Rhodesli Heritage Archive",
             f"{len(photos)} historical photographs from the Jewish community of Rhodes.",
@@ -582,7 +605,16 @@ def get(
                         action=f"{nav_prefix}/photos", method="get", cls="mb-3",
                     ),
                     # Photo grid — masonry layout via CSS columns
-                    Div(*photo_cards, id="photo-grid", cls="masonry-grid")
+                    Div(
+                        *photo_cards,
+                        id="photo-grid",
+                        cls="masonry-grid",
+                        data_ordered_photo_paths=(
+                            json.dumps([f"{nav_prefix}/photo/{p['photo_id']}" for p in photos])
+                            if keep_photo_order
+                            else None
+                        ),
+                    )
                     if photo_cards
                     # Empty state for non-Rhodes community
                     else (
@@ -612,6 +644,7 @@ def get(
                             ),
                         )
                     ),
+                    Script(_FILTERED_PHOTO_HANDOFF) if keep_photo_order else None,
                     cls="max-w-6xl mx-auto px-6 pb-10",
                 ),
             ),

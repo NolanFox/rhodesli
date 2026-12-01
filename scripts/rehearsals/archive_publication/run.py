@@ -395,6 +395,28 @@ def browser_flow(browser, base, objects, port, state, stage_parent, api, store, 
     assert publication.stage_manifest_sha256 == stage_manifest_digest(db_intake['manifest']) and publication.complete_batch
     catalog = SupabasePublicationCatalog(api)
     native_checks = native.check_conflict(publication, catalog, port) if native else {}
+    if native:
+        # Simulate a worker stopping after object creation and before the catalog transaction.
+        apply_catalog = catalog.apply
+
+        def interrupt_write(publication, *, verify_only, check_only=False):
+            if verify_only:
+                return apply_catalog(publication, verify_only=verify_only, check_only=check_only)
+            raise InterruptedError('synthetic publication interruption')
+
+        with patch.object(catalog, 'apply', side_effect=interrupt_write):
+            try:
+                publish(publication, store, catalog)
+            except InterruptedError:
+                pass
+            else:
+                raise AssertionError('Expected publication to stop before catalog commit.')
+        assert all(sha256(store.read(item)).hexdigest() == item.sha256 for item in publication.objects)
+        assert query(port, 'SELECT photo_id FROM public.photos WHERE job_id=%s', (job,)) == []
+        assert query(port, 'SELECT id,status,processing_result FROM public.pending_uploads WHERE job_id=%s',
+                     (job,)) == [staged_row]
+        native_checks['interrupted_before_catalog_objects_verified'] = len(publication.objects)
+        native_checks['interrupted_job_receipt_unchanged'] = True
     receipt = publish(publication, store, catalog)
     new_id, = receipt['photo_ids']
     assert publish(publication, store, catalog)['objects'] == receipt['objects']

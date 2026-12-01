@@ -100,5 +100,5 @@ ENV OPENBLAS_NUM_THREADS=1
 ENV DATA_DIR=data
 ENV STORAGE_MODE=local
 
-# Start: init volume if needed, then run app
-CMD python scripts/init_railway_volume.py && python app/main.py
+# Verify the existing hosted mount before serving. Local first-run images can still initialize.
+CMD python scripts/init_railway_volume.py --preserve-hosted && python app/main.py

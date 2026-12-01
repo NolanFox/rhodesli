@@ -185,8 +185,11 @@ class TestPhotoCarousel:
         assert "touchstart" in html
         assert "touchend" in html
         assert ".photo-hero-container" in html
-        assert 'var prevUrl = "", nextUrl = "/photo/photo-2";' in html
-        assert "if (dx < 0 && nextUrl) window.location.href = nextUrl;" in html
+        from bs4 import BeautifulSoup
+
+        carousel = BeautifulSoup(html, "html.parser").select_one("#public-photo-carousel")
+        assert not carousel.select_one('[data-photo-move="previous"]').has_attr("href")
+        assert carousel.select_one('[data-photo-move="next"]')["href"] == "/photo/photo-2"
 
 
 class TestFaceClickBehavior:

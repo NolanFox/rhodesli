@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from app.auth import _check_origin
+from core.config import existing_archive_host as hosted_archive
 
 # These routes have their own account, read-only query, or sync-token boundary.
 _POST_EXEMPTIONS = {
@@ -46,10 +47,6 @@ _BACK_IMAGE = re.compile(r"/api/photo/[^/]+/back-image")
 
 def archive_uploads_paused():
     return os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").strip().lower() != "false"
-
-
-def hosted_archive():
-    return bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR"))
 
 
 def legacy_custody_hold(upload):

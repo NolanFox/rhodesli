@@ -84,6 +84,7 @@ def test_import_front_back_dedup_provenance_and_download(session):
     url = f"/?b={front.batch_id}&p={front.photo_id}&side={back.primary['asset_ref']}"
     shown = client.get(url)
     assert f'alt="Back scan of {back.title}"' in shown.text
+    assert f'<h2 id="scan-title">{back.title}</h2>' in shown.text
     assert "Box A" in shown.text
     assert "Summer album" in shown.text
     assert "1 of 1" in shown.text

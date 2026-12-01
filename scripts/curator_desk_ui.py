@@ -4,10 +4,10 @@ from html import escape
 from urllib.parse import quote, urlencode
 from uuid import uuid4
 
-from scripts.curator_workspace import SIDE_ORDER
+from scripts.curator_workspace import SIDE_ORDER, asset_source_title
 
 STATES = {
-    "unknown": "Unknown", "proposed": "Proposed regions", "partial": "Review in progress",
+    "unknown": "Identification not reviewed", "proposed": "Proposed regions", "partial": "Review in progress",
     "unresolved": "Reviewed · unresolved", "confirmed": "Human confirmed",
 }
 FILTERS = ("collection", "album", "branch", "state", "q")
@@ -143,10 +143,10 @@ def queue_list(queue, item, filters, csrf, duplicates):
         checkbox = ""
         if entry.state in {"unknown", "proposed"}:
             checkbox = (f'<label class="queue-check"><input type="checkbox" name="items" value="{e(entry.key)}" '
-                        f'aria-label="Select {e(entry.title)} for batch review"></label>')
+                        f'aria-label="Select {e(entry.display_title)} for batch review"></label>')
         details = " · exact copy" if entry.key in duplicates else ""
         entries.append(f"""<li>{checkbox}<a href="{e(item_url(entry, filters))}"{selected}>
-<span class="queue-title">{e(entry.title)}</span><span class="queue-status">{STATES[entry.state]}{details}</span></a></li>""")
+<span class="queue-title">{e(entry.display_title)}</span><span class="queue-status">{STATES[entry.state]}{details}</span></a></li>""")
     view_fields = "".join(hidden(key, value) for key, value in filters.items())
     navigation = ""
     if len(queue) > page_size:
@@ -272,6 +272,12 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
     )
     breadcrumb = [item.collection, item.primary["album"], item.primary["branch"]]
     scope = " / ".join(e(value) for value in breadcrumb if value)
+    source_title = asset_source_title(current)
+    scan_title = source_title or current["path"]
+    source_label = (
+        f'<p class="muted compact">Source title · {e(current["custodian"])}<br>Original file · {e(current["path"])}</p>'
+        if source_title and source_title != current["path"] else ""
+    )
     image = (
         f'<a href="{e(media_url(side))}" target="_blank" rel="noopener" '
         f'aria-label="Open larger scan of {e(current["path"])} in a new tab">'
@@ -281,7 +287,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
     progress = region_progress(item)
     return f"""<section id="photo" class="panel scan" aria-labelledby="scan-title">
 <div class="scan-head"><div><p class="eyebrow">{scope}</p>
-<h2 id="scan-title">{e(item.title)}</h2><span class="status">{STATES[item.state]}</span>
+<h2 id="scan-title">{e(scan_title)}</h2>{source_label}<span class="status">{STATES[item.state]}</span>
 {f'<span class="muted region-progress">{progress}</span>' if progress else ""}</div>
 <nav class="stepper" aria-label="Review controls">{"".join(buttons)}<span class="muted">{index + 1} of {len(queue)}</span>
 <a class="review-jump" href="#review">Human review</a></nav></div>
@@ -315,5 +321,5 @@ def review_page(
             + context + "</div></div>"
         )
     return shell("Review", f"""<div class="page-heading review-heading"><h1>Review scans</h1>
-{f'<div class="progress"><span>{progress} of {len(queue)} reviewed</span><progress value="{progress}" max="{max(len(queue), 1)}" aria-label="Review progress"></progress></div>' if items else ""}
+{f'<div class="progress"><span>Identification review · {progress} of {len(queue)} reviewed</span><progress value="{progress}" max="{max(len(queue), 1)}" aria-label="Identification review progress"></progress></div>' if items else ""}
 </div>{queue_filters(items, queue, filters) if items else ""}{body}""", tab="review", message=message)

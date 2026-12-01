@@ -165,8 +165,10 @@ def checked_manifest(value, files):
             pairs.setdefault(pair, []).append(side)
         refs.add(ref)
         names.add(name)
+        source_title = label(row.get("source_title", ""), "Source title")
         result["assets"].append({
             "asset_ref": ref, "path": name, "sha256": digest, "side": side, "pair_ref": pair,
+            **({"source_title": source_title} if source_title else {}),
             **{
                 key: label(row.get(key, result[key]), key, required=key in {"source", "custodian", "rights"})
                 for key in FIELDS
@@ -177,6 +179,28 @@ def checked_manifest(value, files):
     if any(sides.count("front") != 1 or sides.count("back") > 1 for sides in pairs.values()):
         raise ValueError("Each group needs one front scan and can include one back scan and attachments.")
     return result
+
+
+def asset_source_title(asset):
+    title = asset.get("source_title", "")
+    if title:
+        return title
+    # The original museum adapter stored structured catalog fields in Source.
+    # Recover those already-approved titles without rewriting existing intakes.
+    ref = re.fullmatch(r"CMA:([1-9][0-9]*)", asset.get("asset_ref", ""))
+    if not ref or asset.get("custodian") != "The Cleveland Museum of Art":
+        return ""
+    object_id = ref[1]
+    if asset.get("path") != f"cma-{object_id}.jpg":
+        return ""
+    accession, _, fields = asset.get("source", "").partition(f" · {object_id} · ")
+    if not accession.startswith("CMA ") or not fields:
+        return ""
+    for host in ("clevelandart.org", "www.clevelandart.org"):
+        title, separator, credit = fields.rpartition(f" · https://{host}/art/{accession[4:]} · ")
+        if separator and title and credit:
+            return title
+    return ""
 
 
 @dataclass
@@ -201,6 +225,10 @@ class Item:
     @property
     def primary(self):
         return self.assets[0]
+
+    @property
+    def display_title(self):
+        return asset_source_title(self.primary) or self.title
 
     @property
     def is_companion(self):

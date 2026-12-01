@@ -408,6 +408,19 @@ def _approval_form(item, fields, csrf):
         for row in evidence.list_proposals(item.bundle, item.photo_id)
         if row["kind"] == "caption" and row["state"] == "accepted"
     )
+    reviewed = [row for row in evidence.list_proposals(item.bundle, item.photo_id) if row["state"] == "accepted"]
+    source_choices = "".join(
+        f'<label class="check"><input type="checkbox" name="evidence_selection" '
+        f'value="{row["id"]}|{row["decision"]["revision"]}"><span>{escape(_KIND[row["kind"]])} · '
+        f'{escape(row["decision"]["reviewed_text"])}<br>{escape(row["locator"])}'
+        f'{(" · " + escape(row["citation"])) if row["citation"] else ""}</span></label>'
+        for row in reviewed
+    )
+    source_fields = (
+        f'<details><summary>Include reviewed source evidence in a private handoff</summary>'
+        f'<p>Selected wording, locator, citation, source checksums, confidence and review references '
+        f'will go to the named destination.</p>{source_choices}</details>' if source_choices else ""
+    )
     variants = list(_derivative_choices(item, csrf))
     image_options = _option("", "No image") + "".join(_option(key, value) for key, value in variants)
     previews = "".join(
@@ -430,10 +443,12 @@ def _approval_form(item, fields, csrf):
             f'<label>Current human confirmation<select name="association">{_option("", "No association")}'
             + "".join(associations)
             + "</select></label>"
-            '<label>Separate association permission reference<input name="association_consent" maxlength="500"></label></details>'
+            '<label>Separate association permission reference<input name="association_consent" maxlength="500"></label>'
+            '<label class="check"><input type="checkbox" name="include_association_note" value="yes"> '
+            '<span>Include the evidence note recorded for this identification.</span></label></details>'
         )
     return (
-        "<section><h2>Approve an item</h2><p>Select a reviewed caption, an image copy, or both. "
+        "<section><h2>Approve an item</h2><p>Choose a reviewed caption, image copy or private source evidence. "
         "Each approval keeps the exact version you select. Withdraw an old approval before sharing a correction.</p>"
         f"<details><summary>Preview image copies</summary><ul>{previews}</ul></details>"
         '<form method="post" action="/curator-evidence/approve">'
@@ -448,11 +463,23 @@ def _approval_form(item, fields, csrf):
         '<label>Source credit shown with the item<input name="credit" required maxlength="500"></label>'
         '<label>Permission reference<input name="consent" required maxlength="500"></label>'
         '<label>Approved by<input name="approver" required maxlength="150"></label></div>'
-        + association_fields
+        + association_fields + source_fields
         + '<label class="check"><input type="checkbox" name="approved" value="yes" required> '
         "<span>I reviewed these exact selections and have permission for the selected use.</span></label>"
         "<button>Save sharing approval</button></form></section>"
     )
+
+
+def _withdrawal_form(rows, fields):
+    destinations = sorted({r["authorized_destination"] for r in rows
+                           if r["purpose"] == "private_handoff" and r["revoked_at"]})
+    if not destinations:
+        return ""
+    choices = "".join(_option(d, d) for d in destinations)
+    return (f'<section><h2>Send handoff withdrawals</h2><p>Import the notice at the receiving desk '
+            f'to retire previously transferred approvals.</p><form method="post" action="/curator-evidence/withdrawals">'
+            f'{fields}<label>Handoff destination<select name="destination">{choices}</select></label>'
+            f'<button>Download withdrawal notice</button></form></section>')
 
 
 def _item_label(row):
@@ -461,12 +488,14 @@ def _item_label(row):
         description = description[:89] + "…"
     caption = f" · {description}" if description else ""
     photo = (
-        "region crop" if row["variant"].startswith("crop:") else ("full photo" if row["variant"] else "caption only")
+        f"region crop {row['variant'].removeprefix('crop:')}"
+        if row["variant"].startswith("crop:") else ("full photo" if row["variant"] else "text only")
     )
     destination = f" · {row['authorized_destination']}" if row["authorized_destination"] else ""
     association = " · genealogy association" if row["person_ref"] else ""
     label = row["private_label"] or "Earlier approval"
-    return f"{label} · {photo}{caption}{destination}{association}"
+    source = " · reviewed source evidence" if row["has_source_evidence"] else ""
+    return f"{label} · {photo}{caption}{destination}{association}{source}"
 
 
 def _bulk_form(rows, item, fields, purpose):
@@ -651,6 +680,7 @@ def exchange_page(request):
             + _portable_returns(invites, fields)
             + _bulk_form(rows, item, fields, "family_review")
             + _bulk_form(rows, item, fields, "private_handoff")
+            + _withdrawal_form(rows, fields)
             + _invite_history(invites, fields)
             + _feedback_cards(
                 exchange.list_feedback(workspace, item.collection_ref, item.batch_id, item.photo_id),
@@ -720,7 +750,7 @@ async def import_return(request):
 
 
 async def exchange_action(request):
-    async with request.form(max_files=0, max_fields=28) as form:
+    async with request.form(max_files=0, max_fields=40) as form:
         if not _check_operator(request, form) or not (item := _item(request, form)):
             return _not_found()
         desk = request.app.state.desk
@@ -757,6 +787,8 @@ async def exchange_action(request):
                         "expected_image_sha256": digest,
                         "association_region": region,
                         "association_revision": revision,
+                        "evidence_selection": form.getlist("evidence_selection"),
+                        "include_association_note": _text(form, "include_association_note") == "yes",
                         "caption_id": caption_id,
                         "caption_revision": int(caption_revision) if caption_revision else None,
                     },
@@ -803,10 +835,14 @@ async def exchange_action(request):
                         + _back(item, exchange_page=True, return_to=return_to)
                     ),
                 )
-            elif action == "export":
-                packet = await run_in_threadpool(
-                    _export_current, desk, scope, form.getlist("selected"), _text(form, "destination")
-                )
+            elif action in {"export", "withdrawals"}:
+                if action == "withdrawals":
+                    packet = await run_in_threadpool(exchange.export_bundle, workspace, scope, [],
+                                                     destination=_text(form, "destination"), withdrawals_only=True)
+                else:
+                    packet = await run_in_threadpool(
+                        _export_current, desk, scope, form.getlist("selected"), _text(form, "destination")
+                    )
                 return Response(
                     packet,
                     media_type="application/zip",

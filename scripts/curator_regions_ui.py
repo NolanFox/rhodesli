@@ -29,9 +29,25 @@ def _position(region, size):
             f'height:{100 * (region["y2"] - region["y1"]) / height:.7f}%')
 
 
+def box_picker(size, image_url, label, *, description, prefilled=None, outlines=""):
+    width, height = size
+    prefilled = prefilled or {}
+    fields = "".join(
+        f'<label>{title}<input type="number" inputmode="numeric" step="1" min="0" '
+        f'max="{width if key.startswith("x") else height}" name="{key}" value="{e(prefilled.get(key, ""))}" required></label>'
+        for key, title in COORDINATES
+    )
+    return f'''{hidden("width", width)}{hidden("height", height)}
+<figure class="region-figure">
+<div class="region-surface" style="width:min(100%, {60 * width / height:.7f}vh)">
+<img class="region-scan" src="{e(image_url)}" alt="Scan of {e(label)}" width="{width}" height="{height}" draggable="false">
+{outlines}<span class="region-box region-draft" data-region-draft hidden aria-hidden="true"></span>
+</div></figure>
+<fieldset class="field-grid" aria-describedby="{e(description)}"><legend>Region bounds ({width} × {height} pixels)</legend>{fields}</fieldset>'''
+
+
 def page(item, asset, filters, csrf, *, edit="", saved=""):
     size = displayed_size(item)
-    width, height = size
     if edit:
         candidate = item.manual_regions.get(edit)
         if not candidate or candidate["action"] == "withdrawn" or candidate["source_sha256"] != asset["sha256"]:
@@ -43,14 +59,9 @@ def page(item, asset, filters, csrf, *, edit="", saved=""):
     back = item_url(item, filters, side=asset["asset_ref"], anchor="#photo")
     pinned_fields = {
         **filters, "b": item.batch_id, "p": item.photo_id, "asset": asset["asset_ref"], "csrf": csrf,
-        "digest": asset["sha256"], "revision": latest_revision(item.manual_regions), "width": width, "height": height,
+        "digest": asset["sha256"], "revision": latest_revision(item.manual_regions),
     }
     fields = "".join(hidden(k, v) for k, v in pinned_fields.items())
-    bounds = "".join(
-        f'<label>{title}<input type="number" inputmode="numeric" step="1" min="0" '
-        f'max="{width if key.startswith("x") else height}" name="{key}" value="{candidate.get(key, "")}" required></label>'
-        for key, title in COORDINATES
-    )
     outlines, rows = [], []
     for index, region in enumerate(item.manual_regions.values(), 1):
         if region["source_sha256"] != asset["sha256"]:
@@ -66,7 +77,7 @@ def page(item, asset, filters, csrf, *, edit="", saved=""):
         else:
             edit_link = (f'<a href="/regions?{e(urlencode({**filters, "b": item.batch_id, "p": item.photo_id, "asset": asset["asset_ref"], "edit": region["id"]}))}">Edit bounds</a>' if active else "")
             action = edit_link + f'''<form action="/regions" method="post" class="stack">
-{fields}{hidden("region", region["id"])}
+{fields}{hidden("region", region["id"])}{hidden("width", size[0])}{hidden("height", size[1])}
 <label>Curator<input name="operator" value="{e(item.reviewer)}" required maxlength="150"></label>
 <button class="button secondary" name="action" value="{'withdraw' if active else 'restore'}">{'Withdraw mark' if active else 'Restore mark'}</button></form>'''
         coords = f'{region["x1"]}, {region["y1"]} to {region["x2"]}, {region["y2"]}'
@@ -83,12 +94,7 @@ def page(item, asset, filters, csrf, *, edit="", saved=""):
 {fields}{hidden("region", edit)}
 <p id="mark-help">Drag over one person, or enter the edges in displayed pixels. The top-left corner is 0, 0.
 {'Changing the bounds creates a replacement and keeps the prior mark in the history.' if edit else 'This creates a region for human review.'}</p>
-<figure class="region-figure">
-<div class="region-surface" style="width:min(100%, {60 * width / height:.7f}vh)">
-<img class="region-scan" src="{e(media_url(item))}" alt="Scan of {e(asset['path'])}" width="{width}" height="{height}" draggable="false">
-{''.join(outlines)}<span class="region-box region-draft" data-region-draft hidden aria-hidden="true"></span>
-</div></figure>
-<fieldset class="field-grid" aria-describedby="mark-help"><legend>Region bounds ({width} × {height} pixels)</legend>{bounds}</fieldset>
+{box_picker(size, media_url(item), asset["path"], description="mark-help", prefilled=candidate, outlines="".join(outlines))}
 <label>Curator<input name="operator" value="{e(item.reviewer)}" required maxlength="150"></label>
 <button class="button" name="action" value="{'replace' if edit else 'propose'}">{submit}</button></form>
 {f'<details class="prior-regions"><summary>Manage marked regions ({len(rows)})</summary><ul>{"".join(rows)}</ul></details>' if rows else ''}

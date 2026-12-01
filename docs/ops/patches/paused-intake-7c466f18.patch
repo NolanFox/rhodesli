@@ -1,0 +1,282 @@
+diff --git a/Dockerfile b/Dockerfile
+index 6e771398..52bd93d4 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -100,5 +100,5 @@ ENV OPENBLAS_NUM_THREADS=1
+ ENV DATA_DIR=data
+ ENV STORAGE_MODE=local
+
+-# Start: init volume if needed, then run app
+-CMD python scripts/init_railway_volume.py && python app/main.py
++# Verify the existing hosted mount before serving. Local first-run images can still initialize.
++CMD python scripts/init_railway_volume.py --preserve-hosted && python app/main.py
+diff --git a/app/main.py b/app/main.py
+index a61084c3..a7fde12b 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -64,6 +64,7 @@ project_root = Path(__file__).resolve().parent.parent
+ from core.registry import IdentityRegistry, IdentityState
+ from core.config import (
+     HOST,
++    existing_archive_host,
+     PORT,
+     DEBUG,
+     PROCESSING_ENABLED,
+@@ -258,6 +259,11 @@ def posthog_capture(event: str, distinct_id: str = "server", properties: dict |
+ @asynccontextmanager
+ async def lifespan(app):
+     """Lifespan context manager replacing deprecated @app.on_event("startup"/"shutdown")."""
++    if existing_archive_host():
++        # Hosted startup must preserve retained uploads, mirrors and identity decisions.
++        logging.info("Serving the existing archive without startup repairs or backup rotation.")
++        yield
++        return
+     await startup_event()
+     yield
+     await shutdown_event()
+@@ -811,7 +817,10 @@ class CommunityMiddleware(BaseHTTPMiddleware):
+
+ from starlette.middleware.gzip import GZipMiddleware
+
++from app.paused_intake import PausedIntakeMiddleware
++
+ app.add_middleware(GZipMiddleware, minimum_size=1000)
++app.add_middleware(PausedIntakeMiddleware)
+ app.add_middleware(CommunityMiddleware)
+
+
+@@ -8187,14 +8196,14 @@ if __name__ == "__main__":
+         print("[data] WARNING: photo_index.json not found")
+
+     # Ensure staging directory exists for production uploads
+-    staging_dir = data_path / "staging"
+-    staging_dir.mkdir(parents=True, exist_ok=True)
++    if not existing_archive_host():
++        (data_path / "staging").mkdir(parents=True, exist_ok=True)
+
+     # Eagerly load hybrid models at startup to avoid 502 timeout on first request.
+     # Only load det_500m + w600k_r50 (hybrid path) — NOT full buffalo_l FaceAnalysis,
+     # which would double memory usage and OOM on Railway 512MB (AD-119).
+     # buffalo_l FaceAnalysis is lazy-loaded only if hybrid models are unavailable.
+-    if PROCESSING_ENABLED:
++    if PROCESSING_ENABLED and not existing_archive_host():
+         import time as _startup_time
+
+         try:
+diff --git a/app/paused_intake.py b/app/paused_intake.py
+new file mode 100644
+index 00000000..ce6da20b
+--- /dev/null
++++ b/app/paused_intake.py
+@@ -0,0 +1,42 @@
++"""Apply the deployed upload pause before FastHTML reads a media submission."""
++
++import os
++import re
++
++from starlette.responses import PlainTextResponse
++
++from core.config import existing_archive_host
++
++
++IMAGE_SUBMISSIONS = frozenset({
++    "/upload", "/api/upload/stream", "/api/compare/upload", "/api/compare/upload-multiple",
++    "/api/compare/pair/upload", "/api/estimate/upload", "/api/facecompare/upload",
++})
++CUSTODY_ACTIONS = {
++    "/admin/pending/batch-approve", "/api/sync/staged/clear",
++    "/api/sync/staged/mark-processed", "/api/sync/repair-upload",
++}
++BATCH_CHANGE = re.compile(r"/admin/pending/[^/]+/(?:approve|reject|mark-processed)")
++BACK_IMAGE = re.compile(r"/api/photo/[^/]+/back-image")
++
++
++class PausedIntakeMiddleware:
++    def __init__(self, app):
++        self.app = app
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] == "http" and scope["method"] == "POST":
++            path = scope["path"].rstrip("/")
++            held = path in CUSTODY_ACTIONS or BATCH_CHANGE.fullmatch(path)
++            if held or path in IMAGE_SUBMISSIONS or BACK_IMAGE.fullmatch(path):
++                paused = os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").strip().lower() != "false"
++                if existing_archive_host() and paused:
++                    if held:
++                        return await PlainTextResponse("Staged originals are held for custody review.", status_code=409)(
++                            scope, receive, send
++                        )
++                    return await PlainTextResponse(
++                        "Photo uploads are temporarily paused. Existing archive photos remain available.",
++                        status_code=503,
++                    )(scope, receive, send)
++        await self.app(scope, receive, send)
+diff --git a/core/config.py b/core/config.py
+index 52547f08..7d44292f 100644
+--- a/core/config.py
++++ b/core/config.py
+@@ -42,6 +42,11 @@ else:
+     DATA_DIR = os.getenv("DATA_DIR", "data")
+     PHOTOS_DIR = os.getenv("PHOTOS_DIR", "raw_photos")
+
++def existing_archive_host():
++    """Identify the already provisioned hosted archive mount."""
++    return bool(os.getenv("STORAGE_DIR") or os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
++
++
+ # Processing mode: when False, uploads are staged but not processed
+ # Set to False in production (Railway) where ML deps aren't installed
+ PROCESSING_ENABLED = os.getenv("PROCESSING_ENABLED", "true").lower() == "true"
+diff --git a/scripts/init_railway_volume.py b/scripts/init_railway_volume.py
+index 94c34d52..35b0bf9c 100644
+--- a/scripts/init_railway_volume.py
++++ b/scripts/init_railway_volume.py
+@@ -533,13 +533,27 @@ def _run_r2_backup():
+         print(f"[init] WARNING: Startup backup failed (non-fatal): {e}")
+
+
+-if __name__ == "__main__":
++def start_volume(*, existing_only=False):
++    if existing_only:
++        # A containment deploy must never reseed the mounted archive or rotate backups.
++        data_dir = Path(VOLUME_DATA_DIR)
++        required = [Path(MARKER_DIR) / ".initialized", *(data_dir / name for name in REQUIRED_DATA_FILES)]
++        ready = all(path.is_file() and not path.is_symlink() for path in required)
++        print("[init] Existing volume verified." if ready else "[init] Expected an initialized archive volume.")
++        return ready
+     success = init_volume()
+-
+-    # Run R2 backup after successful volume init
+     if success:
+         _run_r2_backup()
++    return success
++
++
++if __name__ == "__main__":
++    import argparse
++
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--existing-only", action="store_true")
++    parser.add_argument("--preserve-hosted", action="store_true")
++    args = parser.parse_args()
++    from core.config import existing_archive_host
+
+-    # Exit with error code if initialization failed
+-    # This helps Railway detect failed deploys
+-    exit(0 if success else 1)
++    exit(0 if start_volume(existing_only=args.existing_only or (args.preserve_hosted and existing_archive_host())) else 1)
+diff --git a/tests/test_hosted_archive_boot.py b/tests/test_hosted_archive_boot.py
+new file mode 100644
+index 00000000..1554a773
+--- /dev/null
++++ b/tests/test_hosted_archive_boot.py
+@@ -0,0 +1,46 @@
++"""An existing archive serves without automatic repair or backup rotation during restart."""
++
++import asyncio
++from pathlib import Path
++from unittest.mock import AsyncMock, Mock
++
++import pytest
++
++
++def test_containment_start_only_verifies_an_existing_volume(monkeypatch, tmp_path):
++    from scripts import init_railway_volume as boot
++
++    root = tmp_path / "existing"
++    monkeypatch.setattr(boot, "VOLUME_DATA_DIR", str(root))
++    monkeypatch.setattr(boot, "MARKER_DIR", str(root))
++    init, backup = Mock(), Mock()
++    monkeypatch.setattr(boot, "init_volume", init)
++    monkeypatch.setattr(boot, "_run_r2_backup", backup)
++    assert not boot.start_volume(existing_only=True) and not root.exists()
++    root.mkdir()
++    for name in [".initialized", *boot.REQUIRED_DATA_FILES]:
++        (root / name).write_bytes(b"existing")
++    manifest = {p.name:(p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()}
++    assert boot.start_volume(existing_only=True)
++    assert manifest == {p.name:(p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()}
++    init.assert_not_called()
++    backup.assert_not_called()
++    assert "--preserve-hosted" in (Path(__file__).resolve().parents[1] / "Dockerfile").read_text().split("CMD ")[-1]
++
++
++@pytest.mark.parametrize("host_marker", ["STORAGE_DIR", "RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT"])
++def test_hosted_lifespan_has_no_startup_or_shutdown_side_effects(monkeypatch, host_marker):
++    from app import main
++
++    monkeypatch.setenv(host_marker, "synthetic-host")
++    start, stop = AsyncMock(), AsyncMock()
++    monkeypatch.setattr(main, "startup_event", start)
++    monkeypatch.setattr(main, "shutdown_event", stop)
++
++    async def restart():
++        async with main.lifespan(main.app):
++            pass
++
++    asyncio.run(restart())
++    start.assert_not_awaited()
++    stop.assert_not_awaited()
+diff --git a/tests/test_paused_media_intake.py b/tests/test_paused_media_intake.py
+new file mode 100644
+index 00000000..e44cc3ed
+--- /dev/null
++++ b/tests/test_paused_media_intake.py
+@@ -0,0 +1,57 @@
++"""Origin-level pause works on both archive URL forms without consuming a request body."""
++
++import asyncio
++
++from unittest.mock import AsyncMock
++
++import pytest
++from starlette.testclient import TestClient
++
++from app.paused_intake import CUSTODY_ACTIONS, IMAGE_SUBMISSIONS, PausedIntakeMiddleware
++
++
++@pytest.mark.parametrize("path", sorted(IMAGE_SUBMISSIONS | {"/api/photo/fixture/back-image"}))
++def test_pause_precedes_body_and_handler(monkeypatch, path):
++    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
++    monkeypatch.delenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", raising=False)
++    app, receive, send = AsyncMock(), AsyncMock(), AsyncMock()
++    asyncio.run(PausedIntakeMiddleware(app)({"type": "http", "path": path + "/", "method": "POST"}, receive, send))
++    assert send.await_args_list[0].args[0]["status"] == 503
++    receive.assert_not_called()
++    app.assert_not_called()
++
++
++def test_pause_preserves_browsing_and_explicit_local_or_open_state(monkeypatch):
++    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
++    monkeypatch.setenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true")
++    app = AsyncMock()
++    middleware = PausedIntakeMiddleware(app)
++    for method, path in [("GET", "/photos"), ("GET", "/api/photo/fixture/back-image"), ("POST", "/login")]:
++        asyncio.run(middleware({"type": "http", "path": path, "method": method}, AsyncMock(), AsyncMock()))
++    monkeypatch.setenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "false")
++    asyncio.run(middleware({"type": "http", "path": "/upload", "method": "POST"}, AsyncMock(), AsyncMock()))
++    assert app.await_count == 4
++
++
++def test_real_app_community_prefix_and_read_route(monkeypatch):
++    from app.main import app
++
++    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
++    monkeypatch.setenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true")
++    with TestClient(app) as client:
++        assert client.post("/api/compare/upload").status_code == 503
++        assert client.post("/c/rhodes/api/compare/upload").status_code == 503
++        assert client.get("/photos").status_code == 200
++
++@pytest.mark.parametrize("path", sorted(CUSTODY_ACTIONS | {
++    "/admin/pending/synthetic-only/approve", "/admin/pending/synthetic-only/reject",
++    "/admin/pending/synthetic-only/mark-processed",
++}))
++def test_existing_custody_hold_precedes_handlers_and_body(monkeypatch, path):
++    monkeypatch.setenv("STORAGE_DIR", "/synthetic-volume")
++    monkeypatch.setenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true")
++    handler, read_body, send = AsyncMock(), AsyncMock(), AsyncMock()
++    asyncio.run(PausedIntakeMiddleware(handler)({"type": "http", "path": path, "method": "POST"}, read_body, send))
++    assert send.await_args_list[0].args[0]["status"] == 409
++    read_body.assert_not_called()
++    handler.assert_not_called()

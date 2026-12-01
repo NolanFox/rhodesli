@@ -1,4 +1,6 @@
 """Archive controls and catalog behavior exercised with synthetic records."""
+import json
+
 from bs4 import BeautifulSoup
 import pytest
 
@@ -33,10 +35,13 @@ def test_gallery_scopes_filters_and_removes_active_tag(client, monkeypatch):
     monkeypatch.setattr(main, "_get_community_photo_ids", lambda c: {"inbox-one"})
     monkeypatch.setattr(main, "_build_caches", lambda: None)
     monkeypatch.setattr(main, "_photo_id_aliases", {"inbox-one": "one"})
-    monkeypatch.setattr(main, "_photo_cache", {"one": {"filename": "one.jpg", "faces": []}})
+    monkeypatch.setattr(main, "_photo_cache", {
+        "one": {"filename": "one.jpg", "faces": []},
+        "two": {"filename": "two.jpg", "faces": []},
+    })
     monkeypatch.setattr(main, "_load_search_index", lambda: [
         {"photo_id": "inbox-one", "cache_photo_id": "one", "controlled_tags": ["studio"], "estimated_decade": 1920},
-        {"photo_id": "two", "controlled_tags": ["elsewhere"], "estimated_decade": 1940},
+        {"photo_id": "two", "controlled_tags": ["studio", "elsewhere"], "estimated_decade": 1940},
     ])
     monkeypatch.setattr(main, "_load_date_labels", lambda: {})
     page = BeautifulSoup(client.get("/c/sample/photos?tag=studio&media_filter=front_only").text, "html.parser")
@@ -45,6 +50,9 @@ def test_gallery_scopes_filters_and_removes_active_tag(client, monkeypatch):
     tag, = page.select('[data-testid="tag-pill"]')
     assert tag.text == "studio (1)" and "tag=" not in tag["href"]
     assert [a.text for a in page.select('[data-testid="decade-pill"]')] == ["1920s (1)"]
+    grid = page.select_one("#photo-grid")
+    assert json.loads(grid["data-ordered-photo-paths"]) == ["/c/sample/photo/one"]
+    assert [a["href"] for a in grid.select("a")] == ["/c/sample/photo/one"]
 
 
 def test_gallery_counts_only_active_anchors():

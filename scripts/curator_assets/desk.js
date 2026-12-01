@@ -44,6 +44,17 @@ if (filters) {
   });
 }
 
+const filing = document.querySelector("[data-filing]");
+if (filing) {
+  filing.addEventListener("change", (event) => {
+    if (event.target.name !== "selected") return;
+    const count = filing.querySelectorAll("input[name=selected]:checked").length;
+    for (const label of filing.querySelectorAll("[data-filing-count]")) {
+      label.textContent = `${count} selected`;
+    }
+  });
+}
+
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest("input, textarea, select, button, summary, [contenteditable]")) return;

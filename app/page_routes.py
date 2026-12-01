@@ -11122,6 +11122,90 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     )
 
 
+_PHOTO_CAROUSEL_SCRIPT = """
+    (() => {
+        const carousel = document.getElementById('public-photo-carousel');
+        const {photoPrefix} = carousel.dataset;
+        const previous = carousel.querySelector('[data-photo-move="previous"]');
+        const next = carousel.querySelector('[data-photo-move="next"]');
+        const current = location.pathname;
+        const storageKey = 'rhodesli.filteredPhoto';
+        const valid = entry => Boolean(
+            photoPrefix && !location.search && entry && entry.target === current &&
+            Number.isSafeInteger(entry.depth) && entry.depth > 0 &&
+            Array.isArray(entry.paths) && entry.paths.includes(current) &&
+            entry.paths.every(path => typeof path === 'string' && path.startsWith(photoPrefix) &&
+                /^[a-z0-9_-]+$/i.test(path.slice(photoPrefix.length)))
+        );
+        let entry = history.state?.rhodesliFilteredPhoto;
+        try {
+            const sent = JSON.parse(sessionStorage.getItem(storageKey));
+            sessionStorage.removeItem(storageKey);
+            if (!valid(entry) && valid(sent) && Date.now() - sent.sentAt < 60000) {
+                history.replaceState({...history.state, rhodesliFilteredPhoto: sent}, '');
+                entry = sent;
+            }
+        } catch (_) { /* The permalink and default carousel remain usable. */ }
+
+        if (valid(entry)) {
+            const index = entry.paths.indexOf(current);
+            const update = (element, path, label) => {
+                element.toggleAttribute('hidden', !path);
+                element.nextElementSibling.toggleAttribute('hidden', Boolean(path));
+                if (path) {
+                    element.setAttribute('href', path);
+                    element.setAttribute('title', label);
+                    element.setAttribute('aria-label', label);
+                } else {
+                    element.removeAttribute('href');
+                    element.removeAttribute('title');
+                    element.removeAttribute('aria-label');
+                }
+            };
+            update(previous, entry.paths[index - 1], 'Previous photo');
+            update(next, entry.paths[index + 1], 'Next photo');
+            carousel.hidden = entry.paths.length < 2;
+            carousel.querySelector('[data-photo-position]').textContent = `Photo ${index + 1} of ${entry.paths.length}`;
+            const button = document.getElementById('back-to-filtered-photos');
+            button.hidden = false;
+            document.querySelector('[data-testid="back-to-photos"]').hidden = true;
+            button.addEventListener('click', () => history.go(-entry.depth));
+            carousel.addEventListener('click', event => {
+                const link = event.target.closest('[data-photo-move][href]');
+                if (!link || event.defaultPrevented || event.button || event.metaKey ||
+                    event.ctrlKey || event.shiftKey || event.altKey) return;
+                try {
+                    sessionStorage.setItem(storageKey, JSON.stringify({
+                        ...entry, target: link.getAttribute('href'), depth: entry.depth + 1, sentAt: Date.now(),
+                    }));
+                } catch (_) { /* Continue to the canonical photo link. */ }
+            });
+        }
+
+        const go = link => { if (link.hasAttribute('href')) link.click(); };
+        document.addEventListener('keydown', event => {
+            if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey ||
+                event.target.closest('input, textarea, select, [contenteditable]')) return;
+            if (event.key === 'ArrowLeft') go(previous);
+            if (event.key === 'ArrowRight') go(next);
+        });
+        const hero = document.querySelector('.photo-hero-container');
+        if (!hero) return;
+        let start;
+        hero.addEventListener('touchstart', event => {
+            start = event.touches.length === 1 ? event.touches[0] : null;
+        }, {passive: true});
+        hero.addEventListener('touchend', event => {
+            if (!start || event.changedTouches.length !== 1) return;
+            const dx = event.changedTouches[0].clientX - start.clientX;
+            const dy = event.changedTouches[0].clientY - start.clientY;
+            start = null;
+            if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) go(dx > 0 ? previous : next);
+        }, {passive: true});
+    })();
+"""
+
+
 def public_photo_page(
     photo_id: str,
     selected_face_id: str = None,
@@ -11860,6 +11944,7 @@ def public_photo_page(
     page_style = Style("""
         html, body { margin: 0; }
         body { background-color: #0f172a; }
+        #public-photo-carousel[hidden], #public-photo-carousel [hidden] { display: none; }
         .photo-hero-container {
             position: relative;
             display: inline-block;
@@ -12062,49 +12147,13 @@ def public_photo_page(
         }
     """)
 
-    # Keyboard navigation script for carousel
-    keyboard_nav_script = None
-    touch_nav_script = None
-    if prev_photo_id or next_photo_id:
-        # Build the query with urlencode (never raw f-string interpolation) and
-        # serialize the URLs into the inline JS via json.dumps so untrusted
-        # identity_id/sort_by can never break out of the JS string literal
-        # (reflected-XSS hardening — Codex P1, Session 165).
-        identity_qs = "?" + urlencode({"identity_id": identity_id, "sort_by": sort_by}) if identity_id else ""
-        prev_url = f"{nav_prefix}/photo/{quote(str(prev_photo_id))}{identity_qs}" if prev_photo_id else ""
-        next_url = f"{nav_prefix}/photo/{quote(str(next_photo_id))}{identity_qs}" if next_photo_id else ""
-        prev_url_js = json.dumps(prev_url)
-        next_url_js = json.dumps(next_url)
-        keyboard_nav_script = Script(f"""
-            document.addEventListener('keydown', function(e) {{
-                if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-                var prevUrl = {prev_url_js}, nextUrl = {next_url_js};
-                if (e.key === 'ArrowLeft' && prevUrl) window.location.href = prevUrl;
-                if (e.key === 'ArrowRight' && nextUrl) window.location.href = nextUrl;
-            }});
-        """)
-        touch_nav_script = Script(f"""
-            (function() {{
-                var hero = document.querySelector('.photo-hero-container');
-                if (!hero) return;
-                var sx = 0;
-                var sy = 0;
-                hero.addEventListener('touchstart', function(e) {{
-                    if (!e.touches || e.touches.length !== 1) return;
-                    sx = e.touches[0].clientX;
-                    sy = e.touches[0].clientY;
-                }}, {{ passive: true }});
-                hero.addEventListener('touchend', function(e) {{
-                    if (!e.changedTouches || e.changedTouches.length !== 1) return;
-                    var dx = e.changedTouches[0].clientX - sx;
-                    var dy = e.changedTouches[0].clientY - sy;
-                    if (Math.abs(dx) < 50 || Math.abs(dx) <= Math.abs(dy)) return;
-                    var prevUrl = {prev_url_js}, nextUrl = {next_url_js};
-                    if (dx > 0 && prevUrl) window.location.href = prevUrl;
-                    if (dx < 0 && nextUrl) window.location.href = nextUrl;
-                }}, {{ passive: true }});
-            }})();
-        """)
+    identity_qs = "?" + urlencode({"identity_id": identity_id, "sort_by": sort_by}) if identity_id else ""
+    prev_url = f"{nav_prefix}/photo/{quote(str(prev_photo_id))}{identity_qs}" if prev_photo_id else None
+    next_url = f"{nav_prefix}/photo/{quote(str(next_photo_id))}{identity_qs}" if next_photo_id else None
+    photo_arrow_cls = (
+        "inline-flex items-center justify-center min-h-[44px] min-w-[44px] bg-black/60 hover:bg-black/80 "
+        "text-white rounded-full backdrop-blur-sm transition-colors"
+    )
 
     return (
         Title(f"{page_title} — Rhodesli Heritage Archive"),
@@ -12135,6 +12184,14 @@ def public_photo_page(
                         ),
                         cls="text-slate-400 hover:text-white text-sm transition-colors",
                         data_testid="back-to-photos",
+                    ),
+                    Button(
+                        "← Back to filtered photos",
+                        id="back-to-filtered-photos",
+                        data_testid="back-to-filtered-photos",
+                        type="button",
+                        cls="min-h-[44px] text-slate-400 hover:text-white text-sm transition-colors",
+                        hidden=True,
                     ),
                     Span(" / ", cls="text-slate-600 mx-2") if collection_name else None,
                     A(
@@ -12293,42 +12350,38 @@ def public_photo_page(
                     Div(
                         A(
                             NotStr(
-                                '<svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>'
+                                '<svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>'
                             ),
-                            href=(
-                                f"{nav_prefix}/photo/{prev_photo_id}?identity_id={identity_id}&sort_by={sort_by}"
-                                if identity_id
-                                else f"{nav_prefix}/photo/{prev_photo_id}"
-                            ),
-                            cls="p-2 bg-black/60 hover:bg-black/80 text-white rounded-full backdrop-blur-sm transition-colors",
-                            title="Previous photo",
-                        )
-                        if prev_photo_id
-                        else Span(cls="w-9"),
+                            href=prev_url,
+                            cls=photo_arrow_cls,
+                            title="Previous photo" if prev_url else None,
+                            aria_label="Previous photo" if prev_url else None,
+                            data_photo_move="previous",
+                            hidden=not prev_url,
+                        ),
+                        Span(cls="w-[44px]", hidden=bool(prev_url)),
                         Span(
-                            f"Photo {nav_position} of {nav_total}",
+                            f"Photo {nav_position} of {nav_total}" if nav_total > 1 else "",
                             cls="text-sm sm:text-xs text-slate-400",
-                        )
-                        if nav_total > 1
-                        else None,
+                            data_photo_position="1",
+                        ),
                         A(
                             NotStr(
-                                '<svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>'
+                                '<svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>'
                             ),
-                            href=(
-                                f"{nav_prefix}/photo/{next_photo_id}?identity_id={identity_id}&sort_by={sort_by}"
-                                if identity_id
-                                else f"{nav_prefix}/photo/{next_photo_id}"
-                            ),
-                            cls="p-2 bg-black/60 hover:bg-black/80 text-white rounded-full backdrop-blur-sm transition-colors",
-                            title="Next photo",
-                        )
-                        if next_photo_id
-                        else Span(cls="w-9"),
+                            href=next_url,
+                            cls=photo_arrow_cls,
+                            title="Next photo" if next_url else None,
+                            aria_label="Next photo" if next_url else None,
+                            data_photo_move="next",
+                            hidden=not next_url,
+                        ),
+                        Span(cls="w-[44px]", hidden=bool(next_url)),
+                        id="public-photo-carousel",
+                        data_photo_prefix=f"{nav_prefix}/photo/" if not identity_id else None,
                         cls="flex items-center justify-center gap-4 mt-3",
-                    )
-                    if nav_total > 1
-                    else None,
+                        hidden=nav_total <= 1,
+                    ),
                     # Action bar: Share, Download, Flip (if back image)
                     Div(
                         Button(
@@ -12835,8 +12888,7 @@ def public_photo_page(
             """),
             cls="min-h-screen bg-slate-900 photo-page-container",
         ),
-        keyboard_nav_script,
-        touch_nav_script,
+        Script(_PHOTO_CAROUSEL_SCRIPT),
     )
 
 

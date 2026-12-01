@@ -102,6 +102,31 @@ summary, .quick-actions a, .side-tab { min-height: 44px; padding: .65rem 0; colo
 .import-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 1rem; align-items: start; }
 .import-grid form { margin-top: 1rem; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.filing-heading { padding-block: 1.4rem 1rem; }
+.filing-heading h1 { margin-top: .35rem; }
+.filing-search { display: grid; grid-template-columns: minmax(0, 25rem) auto; gap: .55rem; align-items: end; margin-bottom: 1rem; }
+.filing-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, .34fr); gap: 1rem; align-items: start; }
+.filing-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+.filing-scan { border: 1px solid var(--line); background: var(--white); border-radius: .45rem; min-width: 0; overflow-wrap: anywhere; }
+.filing-scan:has(input:checked) { outline: 2px solid var(--accent); background: var(--wash); }
+.filing-pick { cursor: pointer; gap: 0; }
+.filing-thumb { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #26302a; border-radius: .4rem .4rem 0 0; }
+.filing-name { display: flex; align-items: center; gap: .4rem; padding: .25rem .55rem; min-height: 44px; line-height: 1.25; }
+.filing-name input { width: 1.1rem; height: 1.1rem; flex: none; }
+.filing-summary { margin: 0 .55rem; font-size: .76rem; color: var(--muted); }
+.filing-open { display: flex; align-items: center; min-height: 44px; padding-inline: .55rem; font-size: .76rem; }
+.filing-pages { margin-top: .85rem; }
+.filing-editor { position: sticky; top: .8rem; }
+.filing-editor h2 { margin-bottom: .25rem; }
+.filing-editor .compact { margin: 0; }
+.filing-editor [data-filing-count] { color: var(--accent); font-weight: 650; }
+.filing-editor summary { padding-block: .45rem; }
+.filing-editor fieldset { border: 1px solid var(--line); border-radius: .35rem; padding-inline: .6rem; }
+.filing-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.filing-edit-link, .filing-return { display: none; }
+@media (max-width: 1000px) {
+  .filing-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -123,6 +148,13 @@ summary, .quick-actions a, .side-tab { min-height: 44px; padding: .65rem 0; colo
   .stepper { font-size: .8rem; }
   .stepper .button { padding-inline: .62rem; }
   .image-well { height: 61vw; }
+  .filing-layout { grid-template-columns: minmax(0, 1fr); }
+  .filing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filing-editor { position: static; }
+  .filing-return { display: inline-flex; min-height: 44px; align-items: center; }
+  .filing-edit-link { display: inline-flex; position: fixed; bottom: max(.65rem, env(safe-area-inset-bottom)); right: 1rem; z-index: 1; gap: .65rem; box-shadow: 0 2px 6px #242c2940; }
+  .filing-layout:has(#filing-edits:target) + .filing-edit-link { display: none; }
+  main:has(.filing-edit-link) { padding-bottom: 5rem; }
 }
 @media (max-width: 390px) {
   .top nav { gap: .65rem; }

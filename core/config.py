@@ -42,6 +42,11 @@ else:
     DATA_DIR = os.getenv("DATA_DIR", "data")
     PHOTOS_DIR = os.getenv("PHOTOS_DIR", "raw_photos")
 
+def existing_archive_host():
+    """Identify the already provisioned hosted archive mount."""
+    return bool(os.getenv("STORAGE_DIR") or os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
+
+
 # Processing mode: when False, uploads are staged but not processed
 # Set to False in production (Railway) where ML deps aren't installed
 PROCESSING_ENABLED = os.getenv("PROCESSING_ENABLED", "true").lower() == "true"

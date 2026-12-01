@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rhodesli private handoff receipt",
+  "type": "object",
+  "required": ["schema", "purpose", "collection_ref", "destination", "exported_at", "assets"],
+  "properties": {
+    "schema": {"const": "rhodesli-private-exchange/1"},
+    "purpose": {"const": "private_handoff"},
+    "collection_ref": {"type": "string", "minLength": 1, "maxLength": 200},
+    "destination": {"type": "string", "minLength": 1, "maxLength": 200},
+    "exported_at": {"type": "integer", "minimum": 0},
+    "withdrawn_approvals": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "assets": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/asset"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "provenance": {"enum": ["human", "local_tool", "recipient_feedback"]},
+    "review": {
+      "type": "object", "required": ["proposal", "revision"],
+      "properties": {"proposal": {"$ref": "#/$defs/id"}, "revision": {"type": "integer", "minimum": 1}}
+    },
+    "evidence": {
+      "allOf": [{"$ref": "#/$defs/review"}],
+      "type": "object", "required": ["kind", "wording", "source_asset_ref", "source_sha256", "locator", "citation", "provenance", "confidence"],
+      "properties": {
+        "kind": {"enum": ["transcription", "verso", "caption", "translation", "date_hypothesis", "location_hypothesis", "historical_context", "question"]},
+        "wording": {"$ref": "#/$defs/text"}, "source_asset_ref": {"$ref": "#/$defs/text"},
+        "source_sha256": {"$ref": "#/$defs/digest"}, "locator": {"$ref": "#/$defs/text"},
+        "citation": {"type": "string", "maxLength": 1200}, "provenance": {"$ref": "#/$defs/provenance"},
+        "confidence": {"enum": ["", "uncertain", "likely", "clear"]}
+      }
+    },
+    "association": {
+      "type": "object", "required": ["person_ref", "region_ref", "review_revision", "association_permission"],
+      "properties": {
+        "person_ref": {"$ref": "#/$defs/text"}, "region_ref": {"$ref": "#/$defs/text"},
+        "review_revision": {"$ref": "#/$defs/text"}, "association_permission": {"$ref": "#/$defs/text"}
+      }
+    },
+    "asset": {
+      "type": "object", "additionalProperties": false,
+      "required": ["asset_ref", "approval_ref", "approved_caption", "caption_provenance", "caption_review", "derivative", "sha256", "source_credit", "derivative_type", "genealogy_association", "consent"],
+      "properties": {
+        "asset_ref": {"type": "string", "minLength": 1, "maxLength": 200},
+        "approval_ref": {"$ref": "#/$defs/id"},
+        "approved_caption": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+        "caption_provenance": {"anyOf": [{"$ref": "#/$defs/provenance"}, {"type": "null"}]},
+        "caption_review": {"anyOf": [{"$ref": "#/$defs/review"}, {"type": "null"}]},
+        "derivative": {"anyOf": [{"type": "string", "pattern": "^photos/photo-[1-9][0-9]*\\.jpg$"}, {"type": "null"}]},
+        "sha256": {"anyOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}]},
+        "source_credit": {"type": "string", "minLength": 1, "maxLength": 500},
+        "derivative_type": {"enum": ["full_photo", "region_crop", null]},
+        "crop_ref": {"type": "string", "minLength": 1, "maxLength": 200},
+        "genealogy_association": {"anyOf": [{"$ref": "#/$defs/association"}, {"type": "null"}]},
+        "source_context": {
+          "type": "object", "required": ["original_sha256", "evidence"],
+          "properties": {
+            "original_sha256": {"$ref": "#/$defs/digest"}, "identification_note": {"$ref": "#/$defs/text"},
+            "evidence": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/evidence"}}
+          }
+        },
+        "consent": {
+          "type": "object", "required": ["reference", "approved_by", "approved_at"],
+          "properties": {
+            "reference": {"type": "string", "minLength": 1, "maxLength": 500},
+            "approved_by": {"type": "string", "minLength": 1, "maxLength": 150},
+            "approved_at": {"type": "integer", "minimum": 0, "maximum": 253402300799}
+          }
+        }
+      }
+    }
+  }
+}

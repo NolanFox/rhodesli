@@ -67,19 +67,27 @@ def _undo_target(db, key, current):
     return db.execute("SELECT target FROM filing_undo WHERE revision=?", (current,)).fetchone()["target"]
 
 
-def refile(workspace, selection, *, field, text, editor, undo=False):
-    """Apply one field atomically to all selected items or restore each previous snapshot."""
+def _filing_updates(updates):
+    if not updates or not updates.keys() <= FIELDS.keys():
+        raise ValueError("Choose an organization field.")
+    normalized = {}
+    for field, value in updates.items():
+        value = bounded_text(value, FIELDS[field], maximum=400, required=False).strip()
+        if field == "sequence" and value:
+            if not value.isascii() or not value.isdigit() or not 1 <= int(value) <= 999999:
+                raise ValueError("Album position must be a whole number from 1 through 999999.")
+            value = str(int(value))
+        normalized[field] = value
+    return normalized
+
+
+def refile(workspace, selection, *, editor, updates=None, field=None, text="", undo=False):
+    """Apply a filing edit atomically to all selected items or restore each previous snapshot."""
     editor = bounded_text(editor, "Curator", maximum=150).strip()
     if not 1 <= len(selection) <= 200:
         raise ValueError("Choose between 1 and 200 scans.")
     if not undo:
-        if field not in FIELDS:
-            raise ValueError("Choose an organization field.")
-        text = bounded_text(text, FIELDS[field], maximum=400, required=False).strip()
-        if field == "sequence" and text:
-            if not text.isascii() or not text.isdigit() or not 1 <= int(text) <= 999999:
-                raise ValueError("Album position must be a whole number from 1 through 999999.")
-            text = str(int(text))
+        updates = _filing_updates(updates if updates is not None else {field: text})
     with ledger(workspace, write=True) as db:
         db.execute(_CURSOR_SCHEMA)
         for key, expected in selection.items():
@@ -101,9 +109,9 @@ def refile(workspace, selection, *, field, text, editor, undo=False):
                         raise ValueError("This scan's filing history is incomplete.")
                     labels, target = json.loads(earlier["labels"]), _undo_target(db, key, restore)
             else:
-                if labels.get(field) == text:
+                if all(labels.get(field) == value for field, value in updates.items()):
                     continue
-                labels[field] = text
+                labels.update(updates)
             inserted = db.execute("INSERT INTO filing(item, previous, labels, editor, recorded_at) VALUES(?,?,?,?,?)",
                                   (key, previous, json.dumps(labels, ensure_ascii=False), editor, datetime.now(UTC).isoformat()))
             db.execute("INSERT INTO filing_undo VALUES(?,?)", (inserted.lastrowid, target))

@@ -143,3 +143,22 @@ def test_hosted_legacy_queue_stays_held(client, auth_enabled, admin_user, monkey
     assert f"uploads/pending/{job}" not in result.text
     assert "/raw_photos/withheld.jpg" not in result.text
     save.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["same_size_mutation", "missing_file"])
+def test_restore_refuses_damaged_copy_and_preserves_source(tmp_path, damage):
+    tmp = tmp_path.resolve()
+    root, snapshot, listing, pin = source(tmp)
+    copy = tmp / "custody"
+    with staging_server(root, listing, []) as base, requests.Session() as http:
+        http.headers.update(Authorization="Bearer synthetic-only")
+        custody.capture(copy, listing, snapshot, pin, listing["total_size_bytes"], base=base, session=http)
+    victim = copy / "originals" / "abcdef01" / "original scan.jpg"
+    if damage == "same_size_mutation":
+        victim.write_bytes(b"X" * victim.stat().st_size)
+    else:
+        victim.unlink()
+    with pytest.raises(ValueError, match="Custody changed before restore"):
+        custody.restore(copy, tmp / "restore", snapshot, pin)
+    assert not (tmp / "restore").exists()
+    assert _checksums(read_local_copy(root)) == snapshot

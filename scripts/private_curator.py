@@ -113,7 +113,7 @@ def filters_from(source):
 def queue_for(items, filters):
     from scripts.curator_evidence import list_proposals
 
-    needle = filters["q"].strip().casefold()
+    needle = " ".join(filters["q"].casefold().split())
     pair_assets = defaultdict(list)
     if needle:
         for item in items:
@@ -134,7 +134,7 @@ def queue_for(items, filters):
         ):
             continue
         if needle:
-            searchable = [item.title, item.collection]
+            searchable = [item.display_title, item.title, item.collection]
             for asset in item.assets:
                 searchable.extend(asset.values())
                 if asset["pair_ref"]:
@@ -145,7 +145,7 @@ def queue_for(items, filters):
                     searchable.extend((head["evidence"], head["vault_person_ref"] or ""))
             if not any(needle in part.casefold() for part in searchable) and not any(
                 row["state"] == "accepted" and row["kind"] != "question"
-                and needle in row["decision"]["reviewed_text"].casefold()
+                and needle in " ".join(row["decision"]["reviewed_text"].casefold().split())
                 for row in list_proposals(item.bundle, item.photo_id)
             ):
                 continue

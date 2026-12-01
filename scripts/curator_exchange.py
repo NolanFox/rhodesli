@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS approval (
     caption_provenance TEXT NOT NULL, variant TEXT NOT NULL, image_sha256 TEXT NOT NULL,
     image BLOB NOT NULL, revoked_at INTEGER, authorized_destination TEXT NOT NULL,
     association_region TEXT NOT NULL, association_revision TEXT NOT NULL, person_ref TEXT NOT NULL,
-    association_consent TEXT NOT NULL, private_label TEXT NOT NULL
+    association_consent TEXT NOT NULL, private_label TEXT NOT NULL, handoff_context TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS approvals_collection ON approval(collection_ref, purpose, revoked_at);
 CREATE TABLE IF NOT EXISTS invite (
@@ -63,6 +63,7 @@ _MIGRATIONS = {
             "person_ref",
             "association_consent",
             "private_label",
+            "handoff_context",
         )
     },
     "invite": {"mode": "TEXT NOT NULL DEFAULT 'loopback'"},
@@ -71,11 +72,12 @@ _APPROVAL_FIELDS = (
     "id, collection_ref, batch_id, photo_id, asset_ref, purpose, credit, consent, approver, approved_at, "
     "caption, caption_proposal, caption_revision, caption_provenance, variant, image_sha256, revoked_at, "
     "authorized_destination, association_region, association_revision, person_ref, association_consent, private_label"
+    ", instr(handoff_context, '\"evidence\":') > 0 AS has_source_evidence"
 )
 
 
 def _db(workspace, write=False):
-    return local_database(workspace, _NAME, _SCHEMA, _MIGRATIONS, write=write)
+    return local_database(workspace, _NAME, _SCHEMA, _MIGRATIONS, write=write, version=4)
 
 
 def _hash_token(value):
@@ -176,6 +178,8 @@ def approve(
     association_region="",
     association_revision="",
     association_consent="",
+    evidence_selection=(),
+    include_association_note=False,
 ):
     asset = next((row for row in stable_assets(item.bundle, item.photo_id) if row["asset_ref"] == asset_ref), None)
     private_asset = next((row for row in item.assets if row["asset_ref"] == asset_ref), None)
@@ -184,8 +188,8 @@ def approve(
     scope = collection_ref(item.bundle)
     if scope != item.collection_ref:
         raise ValueError("The photo's intake and preparation collection references disagree.")
-    if purpose not in PURPOSES or (not caption_id and not variant):
-        raise ValueError("Choose a permitted use and at least one accepted caption or photo copy.")
+    if purpose not in PURPOSES or not (caption_id or variant or evidence_selection or include_association_note):
+        raise ValueError("Choose a permitted use and at least one reviewed item.")
     approved_caption = None
     if caption_id:
         approved_caption = next(
@@ -211,6 +215,21 @@ def approve(
     elif authorized_destination.strip():
         raise ValueError("Choose private handoff to approve a named export destination.")
     person_ref = _association(item, association_region, association_revision, association_consent, variant, purpose)
+    projection = {}
+    if evidence_selection or include_association_note:
+        if purpose != "private_handoff":
+            raise ValueError("Reviewed source details require a private genealogy handoff.")
+        from scripts.curator_handoff_source import selected_evidence
+
+        records = selected_evidence(item, evidence_selection)
+        projection = {"original_sha256": asset["sha256"], "evidence": records}
+        if include_association_note:
+            if not person_ref:
+                raise ValueError("Choose the reviewed identity and its separate permission before including its note.")
+            projection["identification_note"] = item.head(association_region)["evidence"]
+    if purpose == "private_handoff" and variant.startswith("crop:"):
+        projection["crop_ref"] = variant.removeprefix("crop:")
+    handoff_context = json.dumps(projection, ensure_ascii=False) if projection else ""
     image = reviewed_derivative(item, variant, expected_image_sha256) if variant else b""
     approval_id = uuid4().hex
     values = (
@@ -246,14 +265,15 @@ def approve(
             )
             if part
         ),
+        handoff_context,
     )
     with _db(workspace, write=True) as connection:
         connection.execute(
             "INSERT INTO approval (id, collection_ref, batch_id, photo_id, asset_ref, purpose, "
             "credit, consent, approver, approved_at, caption, caption_proposal, caption_revision, caption_provenance, "
             "variant, image_sha256, image, authorized_destination, association_region, association_revision, "
-            "person_ref, association_consent, private_label)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "person_ref, association_consent, private_label, handoff_context)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             values,
         )
     return approval_id
@@ -295,7 +315,11 @@ def _approve_selection(connection, scope, ids, purpose, fields):
     found = {row["id"]: row for row in rows}
     if found.keys() != set(ids):
         raise ValueError("Every selected approval must be active, from this collection and for this purpose.")
-    if len({found[id]["asset_ref"] for id in ids}) != len(ids):
+    if purpose == "private_handoff":
+        copies = {(r["asset_ref"], r["variant"]) for r in found.values()}
+        if len(copies) != len(ids):
+            raise ValueError("Pick one current approval per source copy.")
+    elif len({found[id]["asset_ref"] for id in ids}) != len(ids):
         raise ValueError("Pick one approval per asset.")
     return [found[id] for id in ids]
 
@@ -554,10 +578,9 @@ def promote_feedback(workspace, item, feedback_id, reviewed_at):
     )
 
 
-def _export_association(row, lookup):
+def _export_association(row, item):
     if not row["person_ref"]:
         return None
-    item = lookup(row["batch_id"], row["photo_id"]) if lookup else None
     current = item.head(row["association_region"]) if item and item.collection_ref == row["collection_ref"] else None
     if (
         not current
@@ -576,24 +599,45 @@ def _export_association(row, lookup):
     }
 
 
-def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None):
+def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None, withdrawals_only=False):
     """Create a scoped private ZIP containing only re-encoded approvals and a hash receipt."""
     destination = bounded_text(destination, "Authorized destination", maximum=200).strip()
     output = io.BytesIO()
     with _db(workspace) as connection, ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
-        rows = _approve_selection(connection, scope, approval_ids, "private_handoff", _APPROVAL_FIELDS + ", image")
+        rows = [] if withdrawals_only else _approve_selection(
+            connection, scope, approval_ids, "private_handoff", _APPROVAL_FIELDS + ", image, handoff_context"
+        )
+        withdrawn = [row[0] for row in connection.execute(
+            "SELECT id FROM approval WHERE collection_ref=? AND authorized_destination=? "
+            "AND purpose='private_handoff' AND revoked_at IS NOT NULL ORDER BY id", (scope, destination)
+        )] if connection is not None else []
+        if withdrawals_only and (approval_ids or not withdrawn):
+            raise ValueError("No withdrawals are available for that destination.")
         receipt = {
             "schema": "rhodesli-private-exchange/1",
             "purpose": "private_handoff",
             "collection_ref": scope,
             "destination": destination,
             "exported_at": int(time.time()),
+            "withdrawn_approvals": withdrawn,
             "assets": [],
         }
         for index, row in enumerate(rows, 1):
             if destination != row["authorized_destination"]:
                 raise ValueError("Every selected approval must match this authorized destination.")
-            association = _export_association(row, lookup)
+            item = lookup(row["batch_id"], row["photo_id"]) if lookup else None
+            association = _export_association(row, item)
+            context = json.loads(row["handoff_context"]) if row["handoff_context"] else {}
+            crop_ref = context.pop("crop_ref", "")
+            if context:
+                from scripts.curator_handoff_source import check_current
+
+                check_current(item, context)
+            if row["caption_proposal"]:
+                if not item or not any(entry["id"] == row["caption_proposal"] and entry["state"] == "accepted"
+                                       and entry["decision"]["revision"] == row["caption_revision"]
+                                       for entry in list_proposals(item.bundle, item.photo_id)):
+                    raise ValueError("The approved caption changed. Review its current wording and approve again.")
             digest = row["image_sha256"]
             filename = None
             if digest:
@@ -621,6 +665,8 @@ def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None):
                         else None
                     ),
                     "genealogy_association": association,
+                    **({"crop_ref": crop_ref} if crop_ref else {}),
+                    **({"source_context": context} if context else {}),
                     "consent": {
                         "reference": row["consent"],
                         "approved_by": row["approver"],

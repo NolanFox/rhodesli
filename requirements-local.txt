@@ -11,3 +11,5 @@ transformers
 open-clip-torch
 pytest-xdist
 pytest-timeout
+# Private genealogy source dossiers and story staging manifests
+PyYAML>=6

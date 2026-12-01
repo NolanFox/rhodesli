@@ -31,7 +31,7 @@ Run from a clean committed candidate to tie verification to its recorded checkou
 
 ## Native PostgreSQL, PostgREST and S3 rehearsal
 
-The native option runs the same browser workflow with the `supabase-py` and `boto3` clients against disposable PostgreSQL, PostgREST and SeaweedFS services. It checks the same-job receipt, verifies direct anonymous and authenticated RPC and receipt-read denials, compares HTTP 412 and preserved bytes after a conditional write, and verifies that conflicting object or catalog contents cannot replace the original. It uses a fixture login and region detector.
+The native option runs the same browser workflow with the `supabase-py` and `boto3` clients against disposable PostgreSQL, PostgREST and SeaweedFS services. It checks the same-job receipt, verifies direct anonymous and authenticated RPC and receipt-read denials, compares HTTP 412 and preserved bytes after a conditional write, and verifies that conflicting object or catalog contents cannot replace the original. It also interrupts the worker after real object creation, confirms its queue and catalog remain unadvanced, and resumes the same publication against the existing bytes. It uses a fixture login and region detector.
 
 Prepare the binaries outside the checkout. The tested packages for Intel macOS are below. Verify downloaded archives against these digests before extracting. The PostgREST digest records the tested GitHub release asset, whose release metadata predates published digests.
 

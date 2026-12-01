@@ -233,7 +233,7 @@ def exercise(arguments, state, env):
         with patch.dict(os.environ, {**env, 'PGPASSWORD': admin_password}, clear=True):
             s3 = boto3.client('s3', endpoint_url=s3_url, aws_access_key_id=access_key, aws_secret_access_key=s3_secret,
                               region_name='us-east-1', config=Config(s3={'addressing_style': 'path'},
-                                                                     connect_timeout=2, read_timeout=4,
+                                                                     connect_timeout=2, read_timeout=30,
                                                                      retries={'total_max_attempts': 1}))
             stack.callback(s3.close)
             ready(s3.list_buckets, object_server, EndpointConnectionError, 'SeaweedFS')

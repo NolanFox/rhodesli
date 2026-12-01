@@ -40,3 +40,15 @@ A group photograph can contain a human-marked region for each sitter. Bind its c
 FamilySearch's selection of private family groups, Immich's permissions and expiry controls, and digiKam's batch metadata tools informed the choices to approve individual derivatives, close replies independently, and file multiple scans together. [FamilySearch visibility](https://articles.familysearch.org/hc/en-us/articles/57918335270427-Guide-to-memory-visibility-settings) · [Immich sharing](https://docs.immich.app/features/sharing/) · [digiKam batch metadata](https://docs.digikam.org/en/batch_queue/metadata_tools.html)
 
 A subsequent read-only pass examined all 364 size-checked metadata sidecars in the saved listing (101,270 bytes total). Every sidecar named its listed job and media, and every one carried the legacy Compare marker. None included the checked manifest/checksum or explicit rights/release fields. No media was downloaded in this pass. Byte duplicates, decodability and rights remain unverified.
+
+## OD-021 · Preserve retained uploads on restart
+
+Treat unmanifested legacy staging as withheld. Verify the already initialized hosted volume and serve without automatic cleanup, reseeding, identity repair or backup rotation. The independent containment patch can be assessed on the live base. A rights decision applies only to its named destination. [Continuation and release dependencies](../assessments/2026-12-01-relaunch-continuation.md)
+
+## DD-023 · Keep album and source context visible
+
+File visually selected scans in reversible groups. Show an approved source title and its institution alongside the original filename. Label identification progress separately from accepted catalog wording. Keep gallery navigation inside the visible filter and sort order.
+
+## AD · Evaluate local OCR alternatives and historical region workload
+
+Offer a second independent reading of a curator-selected area as a pending draft. Keep source-bound human acceptance authoritative. Tiling increased the number of small proposals requiring review, with no exhaustive human truth for those photographs. The recognition model remains frozen. [Measurements and limits](../assessments/2026-12-01-historical-ocr.md)

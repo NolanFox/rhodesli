@@ -1,0 +1,235 @@
+{
+  "schema": "rhodesli-historical-ocr-public/1",
+  "collection": "Library of Congress Prints and Photographs Division, World War I Posters",
+  "rights_url": "https://www.loc.gov/rr/print/res/243_wwipos.html",
+  "rights_scope": "public_domain_us",
+  "reference_kind": "independent_loc_catalog_selected_printed_phrases",
+  "assets": [
+    {
+      "file": "cooper.jpg",
+      "item_url": "https://www.loc.gov/item/2002708935/",
+      "reproduction": "LC-USZC4-9740",
+      "source_url": "https://tile.loc.gov/storage-services/service/pnp/cph/3g00000/3g09000/3g09700/3g09740v.jpg",
+      "published": 1917,
+      "sha256": "a8f0d19e71d31c5dd4d6057b0101e4589177f81827a12aba6c2fa77c8a397df0",
+      "display_size": [
+        821,
+        1024
+      ],
+      "regions": [
+        {
+          "region": "food-instruction",
+          "bounds": [
+            284,
+            397,
+            559,
+            436
+          ],
+          "catalog_reference": "use more corn",
+          "catalog_locator": "Notes: food and substitution list",
+          "query": "more corn"
+        },
+        {
+          "region": "freedom-slogan",
+          "bounds": [
+            143,
+            756,
+            682,
+            866
+          ],
+          "catalog_reference": "and serve the cause of freedom",
+          "catalog_locator": "Title: text following the omission",
+          "query": "cause of freedom"
+        },
+        {
+          "region": "food-agency",
+          "bounds": [
+            274,
+            865,
+            550,
+            893
+          ],
+          "catalog_reference": "U.S. Food Administration",
+          "catalog_locator": "Notes: issuing agency",
+          "query": "food administration"
+        }
+      ]
+    },
+    {
+      "file": "forsythe.jpg",
+      "item_url": "https://www.loc.gov/item/2002712328/",
+      "reproduction": "LC-USZC4-10221",
+      "source_url": "https://tile.loc.gov/storage-services/service/pnp/cph/3g10000/3g10000/3g10200/3g10221v.jpg",
+      "published": 1919,
+      "sha256": "888e9b14e4614fa9d8d75427c10869b9e401aa2c1ebca17378ad54230e25bd89",
+      "display_size": [
+        823,
+        1024
+      ],
+      "regions": [
+        {
+          "region": "side-slogan",
+          "bounds": [
+            461,
+            260,
+            639,
+            402
+          ],
+          "catalog_reference": "And they thought we couldn't fight",
+          "catalog_locator": "Title: phrase before the separator",
+          "query": "thought we couldn't"
+        },
+        {
+          "region": "loan-slogan",
+          "bounds": [
+            141,
+            813,
+            643,
+            899
+          ],
+          "catalog_reference": "Victory Liberty Loan",
+          "catalog_locator": "Title: phrase after the separator",
+          "query": "liberty loan"
+        }
+      ]
+    },
+    {
+      "file": "loaf.jpg",
+      "item_url": "https://www.loc.gov/item/2002708923/",
+      "reproduction": "LC-USZC4-9732",
+      "source_url": "https://tile.loc.gov/storage-services/service/pnp/cph/3g00000/3g09000/3g09700/3g09732v.jpg",
+      "published": 1917,
+      "sha256": "cba706fd47eebb8d3d7eb7f947aa43a155d9e79f8323a6c5ae567afd96a92d91",
+      "display_size": [
+        815,
+        1024
+      ],
+      "regions": [
+        {
+          "region": "bread-slogan",
+          "bounds": [
+            140,
+            387,
+            674,
+            810
+          ],
+          "catalog_reference": "Save a loaf a week - help win the war",
+          "catalog_locator": "Title",
+          "query": "loaf a week"
+        },
+        {
+          "region": "food-agency",
+          "bounds": [
+            263,
+            857,
+            545,
+            885
+          ],
+          "catalog_reference": "U.S. Food Administration",
+          "catalog_locator": "Notes: issuing agency",
+          "query": "food administration"
+        }
+      ]
+    },
+    {
+      "file": "penfield.jpg",
+      "item_url": "https://www.loc.gov/item/94510050/",
+      "reproduction": "LC-USZC4-3014",
+      "source_url": "https://tile.loc.gov/storage-services/service/pnp/cph/3g00000/3g03000/3g03000/3g03014v.jpg",
+      "published": 1918,
+      "sha256": "b767f82211d792f5479a4d2c9a04b089f73c4eda6acbb4168468259bed807d91",
+      "display_size": [
+        1024,
+        811
+      ],
+      "regions": [
+        {
+          "region": "france-question",
+          "bounds": [
+            98,
+            120,
+            921,
+            176
+          ],
+          "catalog_reference": "Will you help the women of France?",
+          "catalog_locator": "Title: first phrase",
+          "query": "women of france"
+        },
+        {
+          "region": "wheat-slogan",
+          "bounds": [
+            573,
+            231,
+            891,
+            386
+          ],
+          "catalog_reference": "Save wheat",
+          "catalog_locator": "Title: second phrase",
+          "query": "save wheat"
+        },
+        {
+          "region": "food-agency",
+          "bounds": [
+            282,
+            680,
+            714,
+            699
+          ],
+          "catalog_reference": "United States Food Administration",
+          "catalog_locator": "Notes: agency for which it was designed",
+          "query": "food administration"
+        }
+      ]
+    },
+    {
+      "file": "treidler.jpg",
+      "item_url": "https://www.loc.gov/item/2002699351/",
+      "reproduction": "LC-USZC4-8351",
+      "source_url": "https://tile.loc.gov/storage-services/service/pnp/cph/3g00000/3g08000/3g08300/3g08351v.jpg",
+      "published": 1917,
+      "sha256": "76a261bfede05140dc4ba9655f8b0926fece56deadc57e6b6a6cd9965023d1b1",
+      "display_size": [
+        1024,
+        826
+      ],
+      "regions": [
+        {
+          "region": "grain-slogan",
+          "bounds": [
+            147,
+            437,
+            593,
+            588
+          ],
+          "catalog_reference": "Eat more cornmeal, rye flour, oatmeal, and barley",
+          "catalog_locator": "Title: phrase before the separator",
+          "query": "rye flour"
+        },
+        {
+          "region": "wheat-slogan",
+          "bounds": [
+            602,
+            472,
+            855,
+            596
+          ],
+          "catalog_reference": "Save the wheat for the fighters",
+          "catalog_locator": "Title: phrase after the separator",
+          "query": "for the fighters"
+        },
+        {
+          "region": "food-agency",
+          "bounds": [
+            713,
+            580,
+            865,
+            622
+          ],
+          "catalog_reference": "United States Food Administration",
+          "catalog_locator": "Notes: issuing agency",
+          "query": "food administration"
+        }
+      ]
+    }
+  ]
+}

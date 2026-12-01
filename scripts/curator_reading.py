@@ -126,6 +126,30 @@ def read_scan(item, source, asset_ref, language="en-US"):
     return f"{min(32, len(lines))} of {len(lines)} detected text lines are available for review."
 
 
+def compare_scan_area(item, source, asset_ref, language, bounds, size):
+    from scripts.curator_ocr_area import compare_area
+
+    original = CuratorWorkspace.original(source, asset_ref)
+    if original is None:
+        raise ValueError("The source scan could not be verified against its intake digest.")
+    with TemporaryDirectory(dir=item.bundle.parent) as draft:
+        revision, options = compare_area(original, bounds, size, Path(draft), language)
+    if any(len(text) > 4000 for _, text in options):
+        raise ValueError("This area contains too much text. Select a shorter inscription.")
+    if not options:
+        return "Neither reading found text in this area. You can still record it by hand."
+    left, top, right, bottom = bounds
+    width, height = size
+    locator = f"Displayed pixel area ({left}, {top}) to ({right}, {bottom}) on a {width} × {height} scan"
+    labels = {"whole_then_filter": "Whole scan, limited to this area", "crop_2x": "Enlarged crop alternative"}
+    method = f"Apple Vision {language} text revision {revision}, macOS {platform.mac_ver()[0]}, no language correction"
+    for variant, text in options:
+        record(item, source_photo_id=source.photo_id, source_asset_ref=asset_ref, kind="transcription",
+               locator=f"{locator} · {labels[variant]}", verbatim=text, interpretation="", method=method)
+    return ("Two different drafts are ready. Compare them with the scan before accepting a reading."
+            if len(options) == 2 else "One distinct draft is ready to review against the scan.")
+
+
 def reviewed_inscriptions(item):
     return [row for row in evidence.list_proposals(item.bundle, item.photo_id)
             if row["state"] == "accepted" and row["kind"] in {"transcription", "verso"}]
