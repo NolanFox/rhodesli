@@ -313,15 +313,13 @@ class TestFindCrossBatchMatches:
 class TestReclusterIncludesCrossBatch:
     """Test that recluster endpoint returns cross_batch_matches."""
 
-    @pytest.mark.slow
-    @pytest.mark.timeout(120)
-    def test_recluster_response_has_cross_batch_key(self, client, admin_user):
-        """Recluster dry run should include cross_batch_matches in response.
-        Uses real data (3446 identities), so needs extended timeout."""
+    def test_recluster_response_has_cross_batch_key(self, client, admin_user, synthetic_recluster_catalog):
+        """Exercise real matching against a generated, isolated catalog."""
         response = client.post("/api/admin/recluster?dry_run=true")
         assert response.status_code == 200
         data = response.json()
-        assert "cross_batch_matches" in data
+        assert data["cross_batch_matches"] >= 1
+        assert not (synthetic_recluster_catalog / "proposals.json").exists()
 
 
 class TestJamesFieldsScenario:

@@ -128,9 +128,10 @@ class IdentityRegistry:
     All changes are recorded in an append-only event log.
     """
 
-    def __init__(self):
+    def __init__(self, *, sync_history: bool = True):
         self._identities: dict[str, dict] = {}
         self._history: list[dict] = []
+        self._sync_history = sync_history
 
     def create_identity(
         self,
@@ -2014,8 +2015,8 @@ class IdentityRegistry:
             return None
 
     @classmethod
-    def load(cls, path: Path) -> "IdentityRegistry":
-        """Load registry from JSON file.
+    def load(cls, path: Path, *, sync_history: bool = True) -> "IdentityRegistry":
+        """Load registry from JSON, optionally keeping new history local.
 
         Raises:
             ValueError: If the file contains invalid JSON or is missing required keys.
@@ -2033,7 +2034,7 @@ class IdentityRegistry:
             raise ValueError(f"Schema version mismatch: expected {SCHEMA_VERSION}, got {data.get('schema_version')}")
 
         try:
-            registry = cls()
+            registry = cls(sync_history=sync_history)
             registry._identities = data["identities"]
             registry._history = data["history"]
         except KeyError as e:
@@ -2065,6 +2066,8 @@ class IdentityRegistry:
             "metadata": metadata or {},
         }
         self._history.append(event)
+        if not self._sync_history:
+            return
         try:
             from app.supabase_data import sync_identity_history_event
 

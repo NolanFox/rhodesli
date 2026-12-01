@@ -343,3 +343,31 @@ def google_oauth_disabled():
     """Mock Google OAuth as unavailable."""
     with patch("app.main.get_oauth_url", return_value=None):
         yield
+
+
+@pytest.fixture
+def synthetic_recluster_catalog(tmp_path, monkeypatch):
+    """Compare two generated regions through the real recluster endpoint and IO."""
+    import numpy as np
+    from app import main
+    from core.embeddings_io import atomic_append_embeddings
+    from core.photo_registry import PhotoRegistry
+    from core.registry import IdentityRegistry, IdentityState
+
+    registry = IdentityRegistry(sync_history=False)
+    catalog = PhotoRegistry()
+    entries = []
+    for number, state in enumerate((IdentityState.CONFIRMED, IdentityState.INBOX)):
+        photo_id = f"fixture-{number}"
+        face_id = f"{photo_id}:face0"
+        name = f"{photo_id}.jpg"
+        catalog.register_face(photo_id, name, face_id)
+        registry.create_identity([face_id], user_source="test", name=f"Fixture {number}", state=state)
+        mu = np.zeros(512, dtype=np.float32)
+        mu[0], mu[1] = 1.0, number * 0.02
+        entries.append({"face_id": face_id, "filename": name, "mu": mu, "sigma_sq": np.ones_like(mu)})
+    registry.save(tmp_path / "identities.json")
+    catalog.save(tmp_path / "photo_index.json")
+    atomic_append_embeddings(tmp_path / "embeddings.npy", entries)
+    monkeypatch.setattr(main, "data_path", tmp_path)
+    return tmp_path

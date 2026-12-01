@@ -1,0 +1,9 @@
+{
+  "name": "rhodesli-archive-publication-rehearsal",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "@electric-sql/pglite-socket": "0.3.1"
+  }
+}
