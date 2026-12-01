@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS filing_undo (
     revision INTEGER PRIMARY KEY REFERENCES filing(revision), target INTEGER NOT NULL
 )
 """
+_ALBUM_ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS album_orders (
+    id INTEGER PRIMARY KEY, collection_ref TEXT NOT NULL, album TEXT NOT NULL,
+    members TEXT NOT NULL, effects TEXT NOT NULL, editor TEXT NOT NULL, recorded_at TEXT NOT NULL,
+    restores INTEGER UNIQUE REFERENCES album_orders(id)
+)
+"""
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS filing (
     revision INTEGER PRIMARY KEY, item TEXT NOT NULL, previous INTEGER REFERENCES filing,
@@ -21,6 +28,10 @@ CREATE TABLE IF NOT EXISTS filing (
 );
 CREATE INDEX IF NOT EXISTS filing_item_revision ON filing(item, revision);
 """
+
+
+class AlbumOrderConflict(ValueError):
+    """The browser's ordering snapshot is no longer current."""
 
 
 def ledger(workspace, *, write=False):
@@ -81,6 +92,34 @@ def _filing_updates(updates):
     return normalized
 
 
+def _head(db, key, expected):
+    head = db.execute("SELECT * FROM filing WHERE item=? ORDER BY revision DESC LIMIT 1", (key,)).fetchone()
+    if (head["revision"] if head else 0) != expected:
+        raise AlbumOrderConflict("A selected scan changed. Reload before saving.")
+    return head
+
+
+def _restore_filing(db, key, revision):
+    restore = _undo_target(db, key, revision) if revision else -1
+    if restore < 0:
+        raise ValueError("A selected scan has no earlier filing to restore.")
+    if restore == 0:
+        return {}, -1
+    earlier = db.execute("SELECT labels FROM filing WHERE item=? AND revision=?", (key, restore)).fetchone()
+    if earlier is None:
+        raise ValueError("This scan's filing history is incomplete.")
+    return json.loads(earlier["labels"]), _undo_target(db, key, restore)
+
+
+def _write_filing(db, key, previous, labels, editor, target):
+    inserted = db.execute(
+        "INSERT INTO filing(item, previous, labels, editor, recorded_at) VALUES(?,?,?,?,?)",
+        (key, previous, json.dumps(labels, ensure_ascii=False), editor, datetime.now(UTC).isoformat()),
+    )
+    db.execute("INSERT INTO filing_undo VALUES(?,?)", (inserted.lastrowid, target))
+    return inserted.lastrowid
+
+
 def refile(workspace, selection, *, editor, updates=None, field=None, text="", undo=False):
     """Apply a filing edit atomically to all selected items or restore each previous snapshot."""
     editor = bounded_text(editor, "Curator", maximum=150).strip()
@@ -91,30 +130,86 @@ def refile(workspace, selection, *, editor, updates=None, field=None, text="", u
     with ledger(workspace, write=True) as db:
         db.execute(_CURSOR_SCHEMA)
         for key, expected in selection.items():
-            head = db.execute("SELECT * FROM filing WHERE item=? ORDER BY revision DESC LIMIT 1", (key,)).fetchone()
-            if (head["revision"] if head else 0) != expected:
-                raise ValueError("A selected scan changed. Reopen Organize scans and check the selection.")
+            head = _head(db, key, expected)
             previous = head["revision"] if head else None
             labels = json.loads(head["labels"]) if head else {}
             target = previous or 0
             if undo:
-                restore = _undo_target(db, key, previous) if head else -1
-                if restore < 0:
-                    raise ValueError("A selected scan has no earlier filing to restore.")
-                if restore == 0:
-                    labels, target = {}, -1
-                else:
-                    earlier = db.execute("SELECT labels FROM filing WHERE item=? AND revision=?", (key, restore)).fetchone()
-                    if earlier is None:
-                        raise ValueError("This scan's filing history is incomplete.")
-                    labels, target = json.loads(earlier["labels"]), _undo_target(db, key, restore)
+                labels, target = _restore_filing(db, key, previous)
             else:
                 if all(labels.get(field) == value for field, value in updates.items()):
                     continue
                 labels.update(updates)
-            inserted = db.execute("INSERT INTO filing(item, previous, labels, editor, recorded_at) VALUES(?,?,?,?,?)",
-                                  (key, previous, json.dumps(labels, ensure_ascii=False), editor, datetime.now(UTC).isoformat()))
-            db.execute("INSERT INTO filing_undo VALUES(?,?)", (inserted.lastrowid, target))
+            _write_filing(db, key, previous, labels, editor, target)
+
+
+def _latest_album_order(db, collection_ref, album):
+    return db.execute(
+        "SELECT * FROM album_orders a WHERE a.collection_ref=? AND a.album=? AND a.restores IS NULL "
+        "AND NOT EXISTS(SELECT 1 FROM album_orders r WHERE r.restores=a.id) ORDER BY id DESC LIMIT 1",
+        (collection_ref, album),
+    ).fetchone()
+
+
+def latest_album_order_id(workspace, collection_ref, album):
+    with ledger(workspace) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='album_orders'").fetchone():
+            return None
+        row = _latest_album_order(db, collection_ref, album)
+        return row["id"] if row else None
+
+
+def _undo_album_order(db, order, heads, editor):
+    effects = {}
+    for key, edit in json.loads(order["effects"]).items():
+        expected = db.execute("SELECT labels FROM filing WHERE item=? AND revision=?", (key, edit)).fetchone()
+        head = heads[key]
+        if not expected or not head or json.loads(head["labels"]) != json.loads(expected["labels"]):
+            raise AlbumOrderConflict("A scan has been refiled since this order was saved. Its newer filing has been kept.")
+        labels, target = _restore_filing(db, key, edit)
+        effects[key] = _write_filing(db, key, head["revision"], labels, editor, target)
+    return effects
+
+
+def set_album_positions(workspace, *, collection_ref, album, items, revisions, positions, editor, undo_order=None):
+    """Apply distinct or tied positions as one edit under the caller's workspace lock."""
+    editor = bounded_text(editor, "Curator", maximum=150).strip()
+    if not 1 <= len(items) <= 200:
+        raise ValueError("Choose an album with 1 to 200 scans.")
+    members = {item.key: item for item in items if item.collection_ref == collection_ref
+               and item.primary["album"] == album and not item.is_companion}
+    if len(members) != len(items) or members.keys() != revisions.keys() or members.keys() != positions.keys():
+        raise AlbumOrderConflict("The album has changed. Reload and check its current scans.")
+    if undo_order is None:
+        positions = {key: _filing_updates({"sequence": value})["sequence"] for key, value in positions.items()}
+    with ledger(workspace, write=True) as db:
+        db.execute(_CURSOR_SCHEMA)
+        db.execute(_ALBUM_ORDER_SCHEMA)
+        heads = {key: _head(db, key, revisions[key]) for key in members}
+        if undo_order is None:
+            effects = {}
+            for key, position in positions.items():
+                if position == members[key].primary.get("sequence", ""):
+                    continue
+                head = heads[key]
+                previous = head["revision"] if head else None
+                labels = json.loads(head["labels"]) if head else {}
+                labels["sequence"] = position
+                effects[key] = _write_filing(db, key, previous, labels, editor, previous or 0)
+            if not effects:
+                return False
+        else:
+            order = _latest_album_order(db, collection_ref, album)
+            if not order or undo_order != order["id"] or sorted(members) != json.loads(order["members"]):
+                raise AlbumOrderConflict("The album order has changed. Reload before choosing what to undo.")
+            effects = _undo_album_order(db, order, heads, editor)
+        db.execute(
+            "INSERT INTO album_orders(collection_ref, album, members, effects, editor, recorded_at, restores) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (collection_ref, album, json.dumps(sorted(members)), json.dumps(effects), editor,
+             datetime.now(UTC).isoformat(), undo_order),
+        )
+    return True
 
 
 def order_key(item):

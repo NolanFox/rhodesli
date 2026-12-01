@@ -298,7 +298,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates):
 {f'<nav class="sides" aria-label="Scan sides">{sides}</nav>' if sides else ""}
 <figure class="image-well">{image}</figure>
 <nav class="quick-actions" aria-label="Selected scan"><a href="#context">Context and sharing</a>
-{mark_link(item, current, filters)}{organize_link(item, current["asset_ref"])}<a class="queue-jump" href="#queue">Queue</a></nav>
+{mark_link(item, current, filters)}{organize_link(item, current["asset_ref"], filters=filters)}<a class="queue-jump" href="#queue">Queue</a></nav>
 {marker}
 <details class="provenance"><summary>Provenance and originals</summary>
 <dl>{metadata}</dl><h3>Original files</h3><ul>{originals}</ul>
