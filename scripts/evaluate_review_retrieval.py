@@ -229,6 +229,21 @@ def _evaluate_slice(probes, margin):
     return retrieval
 
 
+def evaluate_fixed_policy(rows, gallery):
+    """Score a frozen small panel at the existing display threshold without tuning."""
+    probes = [_parse_probe(row, gallery) for row in rows]
+    def summarize(items):
+        scores = _evaluate_slice(items, None)
+        del scores["distance_and_margin"]
+        return scores
+    return {
+        "distance_threshold_exclusive": DISPLAY_DISTANCE,
+        "overall": summarize(probes),
+        "slices": {label: summarize([p for p in probes if label in p.slices])
+                   for label in SLICES if any(label in p.slices for p in probes)},
+    }
+
+
 def evaluate(packet, human_verified=False):
     calibration, holdout = _validate(packet, human_verified)
     margin = _select_margin(calibration)
