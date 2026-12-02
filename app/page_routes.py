@@ -4477,6 +4477,7 @@ def photo_view_content(
             H1(heading, cls="text-2xl font-serif font-bold text-white mb-1"),
             P(subtitle, cls="text-sm text-slate-400 mb-4"),
             Div(content, id="photo-modal-content"),
+            _main_mod.toast_container(),
             cls="p-4 md:p-8 max-w-6xl mx-auto bg-slate-900 min-h-screen",
         ),
     )

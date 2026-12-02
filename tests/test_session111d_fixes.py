@@ -295,11 +295,7 @@ class TestFB066UnidentifiedConfirm:
 
 
 class TestFB036037TagSyncFailureWarning:
-    """FB-036/037: Tag endpoint surfaces Supabase save failure to user.
-
-    When save_registry returns False, the toast should warn the user
-    instead of showing silent success.
-    """
+    """FB-036/037: A failed catalog save must leave the face picker usable."""
 
     def _make_mock_registry(self, target_name="Target Person"):
         """Create a mock registry that returns successful merge."""
@@ -315,12 +311,13 @@ class TestFB036037TagSyncFailureWarning:
         return registry
 
     def test_tag_shows_warning_on_save_failure(self, client, admin_user):
-        """When save_registry returns False, toast says sync failed."""
+        """An unacknowledged local save reports the failure without offering Undo."""
         registry = self._make_mock_registry("Target Person")
         photo_reg = MagicMock()
         photo_reg.get_photo_for_face.return_value = None
 
         with (
+            patch("app.identity_routes._main_mod.DATA_SOURCE", "json"),
             patch("app.identity_routes._main_mod.load_registry", return_value=registry),
             patch("app.identity_routes._main_mod.load_photo_registry", return_value=photo_reg),
             patch("app.identity_routes._main_mod.save_registry", return_value=False),
@@ -336,9 +333,10 @@ class TestFB036037TagSyncFailureWarning:
                 headers=HTMX_HEADERS,
             )
 
-        assert resp.status_code == 200
-        assert "sync failed" in resp.text
-        assert "may not persist" in resp.text
+        assert resp.status_code == 503
+        assert resp.headers["HX-Retarget"] == "#toast-container"
+        assert "tag could not be saved" in resp.text
+        assert "Tagged as" not in resp.text and "undo-merge" not in resp.text
 
     def test_tag_shows_success_on_save_ok(self, client, admin_user):
         """When save_registry returns True (default), toast shows success."""

@@ -1560,6 +1560,9 @@ def post(
     Returns the updated photo view with a success toast.
     Pass seq=1 to stay in sequential "Name These Faces" mode.
     """
+    origin_error = _check_origin(request)
+    if origin_error:
+        return origin_error
     denied = _main_mod._check_admin(sess)
     if denied:
         return denied
@@ -1591,25 +1594,37 @@ def post(
             headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
         )
 
-    # Get target name for toast
+    options = dict(source_id=source_id, target_id=target_id, user_source="face_tag", photo_registry=photo_registry)
+    canonical = _main_mod.DATA_SOURCE == "postgres"
     try:
-        target = registry.get_identity(target_id)
-        target_name = ensure_utf8_display(target.get("name")) or f"Identity {target_id[:8]}..."
+        registry.get_identity(target_id)
+        if canonical:
+            result, registry = identity_merge_store.merge(registry, **options)
+        else:
+            result = registry.merge_identities(**options)
+    except identity_merge_store.MergeStoreError as error:
+        return _merge_store_problem(error)
     except KeyError:
-        target_name = f"Identity {target_id[:8]}..."
-
-    # Merge
-    result = registry.merge_identities(
-        source_id=source_id,
-        target_id=target_id,
-        user_source="face_tag",
-        photo_registry=photo_registry,
-    )
+        return Response(
+            to_xml(_main_mod.toast("Person no longer available. Reopen the photograph.", "warning")),
+            status_code=404,
+            headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
+        )
 
     if result["success"]:
-        actual_source = result.get("source_id", source_id)
-        actual_target = result.get("target_id", target_id)
-        save_ok = _main_mod.save_registry(registry, changed_ids={actual_source, actual_target})
+        actual_source = result["source_id"]
+        actual_target = result["target_id"]
+        changed_ids = {actual_source, actual_target}
+        if canonical:
+            _save_reviewed_pair(registry, changed_ids)
+        else:
+            try:
+                saved = _main_mod.save_registry(registry, changed_ids=changed_ids)
+            except OSError:
+                saved = False
+            if saved is False:
+                return _merge_store_problem("The tag could not be saved. Reopen the photograph and try again.", status=503)
+        target_name = ensure_utf8_display(registry.get_identity(actual_target).get("name")) or f"Identity {actual_target[:8]}…"
         _main_mod._invalidate_discovery_cache()
         _user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
         _log_audit(
@@ -1620,14 +1635,13 @@ def post(
             new_value={"merged_into": actual_target, "faces_merged": result.get("faces_merged", 0)},
             metadata={"route": "face_tag"},
         )
-        if save_ok is False:
-            logging.error(f"Tag face {face_id} -> {target_id}: merge in memory but Postgres write failed")
-            # FB-036/037: Surface sync failure to user instead of silent success
-            toast_msg = f"Tagged as {target_name}, but sync failed — may not persist. Try refreshing."
-            toast_level = "warning"
-        else:
-            toast_msg = f"Tagged as {target_name}!"
-            toast_level = "success"
+        nav_prefix = _nav_prefix_from_request(request)
+        tag_toast = _main_mod.toast(f"Tagged as {target_name}!", "success")
+        if event_id := result.get("merge_event_id"):
+            tag_toast = _main_mod.toast_with_merge_undo(
+                f"Tagged as {target_name}!", actual_target, nav_prefix=nav_prefix,
+                target_name=target_name, merge_event_id=event_id,
+            )
 
         # Find the photo this face is in to re-render the photo view
         photo_id = _main_mod.get_photo_id_for_face(face_id)
@@ -1654,26 +1668,49 @@ def post(
                 seq_mode=seq_mode,
                 community_slug=community_slug,
             )
-            oob_toast = Div(
-                _main_mod.toast(toast_msg, toast_level),
-                hx_swap_oob="beforeend:#toast-container",
-            )
+            oob_toast = Div(tag_toast, hx_swap_oob="beforeend:#toast-container")
+            if event_id:
+                from urllib.parse import quote, urlencode
+
+                params = {"face": face_id, "sort_by": sort_by}
+                if seq_mode:
+                    params["seq"] = "1"
+                if context_identity_id:
+                    params["identity_id"] = context_identity_id
+                refresh = Span(
+                    hidden=True,
+                    hx_get=f"{nav_prefix}/photo/{quote(photo_id, safe='')}/partial?{urlencode(params)}",
+                    hx_trigger="mergeUndone from:body once",
+                    hx_target="#photo-modal-content",
+                    hx_swap="innerHTML",
+                )
+                return (*photo_content, refresh, oob_toast)
             return (*photo_content, oob_toast)
         else:
             # FB-168: Must retarget to toast container, not photo-modal-content.
             # Without retarget, the bare toast replaces the entire photo viewer
             # with a fading message — appears as "nothing happens."
             return Response(
-                to_xml(_main_mod.toast(toast_msg, toast_level)),
+                to_xml(tag_toast),
                 status_code=200,
                 headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
             )
-    else:
-        return Response(
-            to_xml(_main_mod.toast(f"Cannot tag: {result['reason']}", "warning")),
-            status_code=200,
-            headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
+    messages = {
+        "co_occurrence": "These two people already appear in the same photograph. Check their face assignments before tagging.",
+        "name_conflict": "Both person records already have names. Compare their photographs and choose which name to keep before merging.",
+    }
+    if explanation := messages.get(result["reason"]):
+        notice = Div(
+            P(explanation),
+            A("Open this person to compare", href=f"{_nav_prefix_from_request(request)}/person/{source_id}",
+              cls="underline font-medium"),
+            Button("Dismiss", type="button", cls="ml-3 underline", **{"_": "on click remove closest [role='status']"}),
+            role="status", cls="max-w-md rounded bg-amber-500 px-4 py-3 text-slate-950 shadow-lg",
         )
+    else:
+        notice = _main_mod.toast(f"Cannot tag: {result['reason']}", "warning")
+    return Response(to_xml(notice), status_code=200,
+                    headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"})
 
 
 @rt("/api/face/quick-action")
@@ -2710,11 +2747,11 @@ def _save_reviewed_pair(registry, changed_ids):
         _main_mod.save_registry(registry, changed_ids=changed_ids)
 
 
-def _merge_store_problem(error, *, keep_target=False):
+def _merge_store_problem(error, *, keep_target=False, status=409):
     # A conflicting write or lost acknowledgement requires a fresh authoritative read.
     _main_mod._registry_cache = None
     _main_mod._registry_cache_ts = 0
-    return Response(to_xml(_main_mod.toast(str(error), "warning")), status_code=409,
+    return Response(to_xml(_main_mod.toast(str(error), "warning")), status_code=status,
                     headers={} if keep_target else {"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"})
 
 
