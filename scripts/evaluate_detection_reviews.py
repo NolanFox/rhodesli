@@ -36,14 +36,15 @@ def _clip(box, width, height):
     ]
 
 
-def _match_count(truth, predicted, threshold):
+def matched_regions(truth, predicted, threshold):
+    """Pair truth and proposal indices, maximizing qualifying matches before IoU."""
     if not truth or not predicted:
-        return 0
+        return []
     iou = np.array([[compute_iou(box, candidate) for candidate in predicted] for box in truth])
     # A single qualifying match outweighs the sum of all IoU tie-breakers.
     reward = np.where(iou >= threshold, 1 + iou / (min(iou.shape) + 1), 0)
     rows, guides = linear_sum_assignment(reward, maximize=True)
-    return int(np.sum(reward[rows, guides] > 0))
+    return [(int(i), int(j)) for i, j in zip(rows, guides) if reward[i, j] > 0]
 
 
 def _workspace_file(root, relative_path):
@@ -141,7 +142,7 @@ def evaluate_detection_reviews(manifest_path: Path, threshold: float) -> dict:
                 totals["invalid_proposals"] += 1
                 continue
             proposals.append(clipped)
-        totals["matches"] += _match_count(truth, proposals, threshold)
+        totals["matches"] += len(matched_regions(truth, proposals, threshold))
 
     def ratio(numerator, denominator):
         return numerator / denominator if denominator else None
