@@ -48,6 +48,8 @@ python -m scripts.curator_handoff render --workspace ~/PrivatePhotos/Received \
 
 Open `Preview-01/index.html` locally. The directory contains the rendered page, approved article, receipt and permitted image copies. The command checks the frozen selections against the current receiver, runs the unchanged exporter, guard and site compiler in private temporary storage, and installs the finished directory atomically. Reusing an old output or rendering an outdated snapshot stops the operation. Omitting `--execute` runs the same checks and discards the temporary build. The approval-set version identifies the receiver's active approvals. The receipt hashes identify the actual exported files.
 
+On the curator's Mac the December 2 replay used `--exporter "$HOME/fox-lanes/dec01-story-export-tools/scripts/story_export.py" --site-code "$HOME/genealogy-site"`. That exporter handles both images and approved `story_text`. The version in the local `~/fox-genealogy` main checkout on that date exports images only. On another machine use an exporter with the same capability. [Tested vault revision](https://github.com/NolanFox/fox-genealogy/commit/d05d762103b3f9eb789547d495bf022a976e4904)
+
 ## Correct or withdraw material
 
 1. Correct the evidence at its source. A changed selected reading or identity blocks another export of that approval.

@@ -361,7 +361,7 @@ class CuratorWorkspace:
         from scripts.curator_organization import decorate
         return next((item for item in decorate(self.workspace, load_items(bundle, batch_id)) if item.photo_id == photo_id), None)
 
-    def import_batch(self, uploads, details, supplied=None, *, detector=inventory_dimensions):
+    def import_batch(self, uploads, details, supplied=None, *, detector=inventory_dimensions, comparison_model=""):
         if not 1 <= len(uploads) <= ITEM_LIMIT:
             raise ValueError("Choose between 1 and 200 original images.")
         with TemporaryDirectory(prefix=".import-", dir=self.workspace) as working:
@@ -414,6 +414,10 @@ class CuratorWorkspace:
                     manifest["approved_at"] = existing["approved_at"]
                 if existing != manifest:
                     raise ValueError("This batch reference is already in use with different metadata.")
+                if comparison_model:
+                    from scripts.curator_face_comparisons import index_existing_regions
+
+                    index_existing_regions(destination / "bundle", batch_id, comparison_model, detector)
                 return batch_id, False
             collection_items = [item for item in self.items() if item.collection_ref == manifest["collection_ref"]]
             if any(item.collection != manifest["collection"] for item in collection_items):
@@ -424,10 +428,14 @@ class CuratorWorkspace:
             bundle = draft / "bundle"
             prepare_private_manifest(source, bundle, detector=detector, temp_parent=draft)
             source.replace(bundle / "intake.json")
+            if comparison_model:
+                from scripts.curator_face_comparisons import index_fresh_intake
+
+                index_fresh_intake(bundle, batch_id, comparison_model)
             draft.rename(destination)
         return batch_id, True
 
-    def import_manifest(self, path, *, detector=inventory_dimensions):
+    def import_manifest(self, path, *, detector=inventory_dimensions, comparison_model=""):
         """Read an explicit local manifest and same-folder originals for an offline intake."""
         manifest = read_json(path)
         if not isinstance(manifest, dict) or not isinstance(manifest.get("assets"), list):
@@ -444,7 +452,7 @@ class CuratorWorkspace:
                 if original.is_symlink() or not original.is_file():
                     raise ValueError("Every original must be a regular file beside its manifest.")
                 uploads.append(UploadFile(stack.enter_context(original.open("rb")), filename=name))
-            return self.import_batch(uploads, {}, manifest, detector=detector)
+            return self.import_batch(uploads, {}, manifest, detector=detector, comparison_model=comparison_model)
 
     @staticmethod
     def original(item, asset_ref):

@@ -347,6 +347,7 @@ def create_app(workspace, *, port, access_key=None):
     from scripts.curator_reading_ui import reading_routes
     from scripts.curator_organization_ui import organization_routes
     from scripts.curator_similar_ui import similar_routes
+    from scripts.curator_face_comparisons_ui import face_comparison_routes
     from scripts.curator_regions_ui import region_routes
 
     app = Starlette(
@@ -370,6 +371,7 @@ def create_app(workspace, *, port, access_key=None):
             *genealogy_routes(),
             *similar_routes(),
             *region_routes(),
+            *face_comparison_routes(),
         ],
         middleware=[Middleware(LocalBoundary, port=port)],
     )
@@ -387,10 +389,14 @@ def main():
     parser.add_argument("--open-browser", action="store_true", help="Open the local unlock page in your browser.")
     parser.add_argument("--import-manifest", type=Path, help="Import an approved manifest and adjacent images offline.")
     parser.add_argument("--detect-local", action="store_true", help="Use an already installed local detector for offline intake.")
+    parser.add_argument("--index-faces", action="store_true",
+                        help="Opt this named intake into local face comparisons with other opted-in batches in its collection.")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     if args.port != 0 and not 1024 <= args.port <= 65535:
         parser.error("Choose port 0 or a port between 1024 and 65535.")
+    if args.index_faces and not args.detect_local:
+        parser.error("--index-faces requires --detect-local and a named approved intake.")
     if args.detect_local and not args.import_manifest:
         parser.error("Local detection is only available with --import-manifest.")
     if not args.execute:
@@ -400,18 +406,28 @@ def main():
         logging.getLogger(name).setLevel(logging.CRITICAL + 1)
     if args.import_manifest:
         detector = inventory_dimensions
+        comparison_model = ""
         if args.detect_local:
             from core.ingest_inbox import extract_faces
 
             models = Path.home() / ".insightface" / "models" / "buffalo_l"
-            if not models.is_dir() or not any(models.glob("*.onnx")):
+            if not all((models / name).is_file() for name in ("det_10g.onnx", "w600k_r50.onnx")):
                 parser.error("Install the local detector separately. The desk does not download models.")
             detector = extract_faces
+            if args.index_faces:
+                from scripts.curator_face_comparisons import local_model_profile
+
+                comparison_model = local_model_profile()
         try:
-            batch, created = CuratorWorkspace(args.workspace).import_manifest(args.import_manifest, detector=detector)
+            desk = CuratorWorkspace(args.workspace)
+            batch, created = desk.import_manifest(args.import_manifest, detector=detector, comparison_model=comparison_model)
         except (ValueError, OSError) as error:
             parser.error(str(error))
         print(f"{'Imported' if created else 'Already present'} batch {batch}.")
+        if args.index_faces:
+            from scripts.curator_face_comparisons import index_count
+
+            print(f"Indexed region vectors in this batch: {index_count(desk.batches / batch / 'bundle')}.")
         return
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         try:

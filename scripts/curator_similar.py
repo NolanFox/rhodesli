@@ -159,12 +159,12 @@ def reviews(desk, item, candidates):
         return heads
 
 
-def record(desk, first, second, *, action, expected, reviewer, note=""):
+def record(desk, first, second, *, action, expected, reviewer, note="", manually_selected=False):
     if not eligible(first, second):
         raise ValueError("Choose two photographic scans with different bytes from this collection.")
     if action not in _DECISIONS:
         raise ValueError("Choose Same scan, Distinct scans or Undo.")
-    if similarity_distance(signature(first), signature(second)) is None:
+    if not manually_selected and similarity_distance(signature(first), signature(second)) is None:
         raise ValueError("This pair is no longer a suggested comparison.")
     if not all(desk.original(item, item.primary["asset_ref"]) for item in (first, second)):
         raise ValueError("An original failed its recorded checksum.")

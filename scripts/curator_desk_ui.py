@@ -174,6 +174,7 @@ def queue_list(queue, item, filters, csrf, duplicates, matches=None):
 
 
 def review_controls(item, csrf, filters, side_ref, person_selection, person_records):
+    from scripts.curator_face_comparisons_ui import comparison_link
     from scripts.curator_genealogy_ui import lookup_link, person_research_link
 
     controls = []
@@ -204,6 +205,7 @@ def review_controls(item, csrf, filters, side_ref, person_selection, person_reco
             metadata = '<p class="muted">No current human decision.</p>'
         has_crop = region in item.manual_region_ids or item.crop(region)
         preview = f'<img class="region-photo" src="{e(media_url(item, "crop", region))}" alt="{name} crop">' if has_crop else ""
+        compare = comparison_link(item, region, return_to) if has_crop and not item.is_companion else ""
         fields = (
             hidden("csrf", csrf) + hidden("b", item.batch_id) + hidden("p", item.photo_id)
             + hidden("region", region) + hidden("revision", head["revision"] if head else "")
@@ -213,7 +215,7 @@ def review_controls(item, csrf, filters, side_ref, person_selection, person_reco
         if head and head["state"] != "retracted":
             undo = f"""<form action="/review" method="post">{fields}
 {hidden("reviewer", item.reviewer)}<button class="button text-button" name="action" value="undo">Undo latest decision</button></form>"""
-        controls.append(f"""<div class="review-region" id="review-{e(region)}" tabindex="-1"><h3>{name}</h3>{preview}{metadata}
+        controls.append(f"""<div class="review-region" id="review-{e(region)}" tabindex="-1"><h3>{name}</h3>{preview}{metadata}{compare}
 <details{" open" if chosen else ""}><summary>{"Revise decision" if head and head["state"] != "retracted" else "Record review"}</summary>
 <form action="/review" method="post" class="stack">
 {fields}{lookup_link(item, region, return_to)}
@@ -307,7 +309,7 @@ def scan_panel(queue, item, side, current, required, filters, duplicates, match_
 {marker}
 <details class="provenance"><summary>Provenance and originals</summary>
 <dl>{metadata}</dl><h3>Original files</h3><ul>{originals}</ul>
-{f'<p>{comparison_link(item)}</p>' if current["side"] in {"front", "single"} else ""}
+{f'<p>{comparison_link(item, item_url(item, filters, side=current["asset_ref"]))}</p>' if current["side"] in {"front", "single"} else ""}
 <p><a href="/manifest/{e(item.batch_id)}" download>Download intake manifest</a></p></details>
 </section>"""
 

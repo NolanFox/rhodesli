@@ -1,0 +1,213 @@
+"""Private collection-scoped face references and opt-in, fingerprinted visual retrieval."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from hashlib import file_digest, sha256
+from importlib.metadata import version
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from scripts.curator_evidence import local_database
+
+
+_VECTORS = """
+CREATE TABLE IF NOT EXISTS profile (model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vector (region TEXT PRIMARY KEY, crop_sha256 TEXT NOT NULL, value BLOB NOT NULL);
+"""
+_DECISIONS = """
+CREATE TABLE IF NOT EXISTS comparison_event (
+    revision INTEGER PRIMARY KEY, photo TEXT NOT NULL, region TEXT NOT NULL,
+    reference TEXT NOT NULL, dismissed INTEGER NOT NULL, reviewer TEXT NOT NULL, at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comparison_latest ON comparison_event(photo, region, reference, revision);
+"""
+
+
+def local_model_profile():
+    """Fingerprint the actual loaded CPU models used by the private offline importer."""
+    from core.ingest_inbox import get_face_analyzer
+
+    analyzer = get_face_analyzer()
+    digests = []
+    for task in ("detection", "recognition"):
+        with Path(analyzer.models[task].model_file).open("rb") as weights:
+            digests.append(file_digest(weights, "sha256").hexdigest())
+    return "/".join(("buffalo_l", version("insightface"), *digests))
+
+
+def _vectors(bundle, write=False):
+    return local_database(bundle, "comparison-vectors.sqlite3", _VECTORS, {}, write=write, version=1)
+
+
+def _crop(item, region):
+    from scripts.curator_regions import active_crop
+
+    if region in item.manual_region_ids:
+        return active_crop(item.bundle, item.photo_id, region)
+    path = item.crop(region)
+    return path.read_bytes() if path else None
+
+
+def _unit_vector(value):
+    import numpy as np
+
+    vector = np.asarray(value, dtype="<f4")
+    if vector.shape != (512,) or not np.isfinite(vector).all() or abs(np.linalg.norm(vector) - 1) > .001:
+        raise ValueError("The comparison index requires a finite normalized 512-dimensional embedding.")
+    return vector
+
+
+def _profile(db, model):
+    row = db.execute("SELECT model FROM profile").fetchone()
+    if row is None:
+        db.execute("INSERT INTO profile VALUES (?)", (model,))
+    elif row["model"] != model:
+        raise ValueError("This batch uses a different local model. Its existing visual index was preserved.")
+
+
+def index_fresh_intake(bundle, batch_id, model):
+    """Read only the just-created private ingest and bind each vector to its displayed crop."""
+    from core.embeddings_io import load_embeddings
+    from scripts.curator_workspace import load_items
+
+    faces = {r: item for item in load_items(bundle, batch_id) if not item.is_companion for r in item.regions[1:]}
+    with _vectors(bundle, write=True) as db:
+        _profile(db, model)
+        for entry in load_embeddings(bundle / "data" / "embeddings.npy"):
+            region = entry["face_id"]
+            if region in faces and (crop := _crop(faces[region], region)):
+                db.execute("INSERT INTO vector VALUES (?, ?, ?)",
+                           (region, sha256(crop).hexdigest(), _unit_vector(entry["mu"]).tobytes()))
+
+
+def index_existing_regions(bundle, batch_id, model, detector):
+    """Add missing current crops under the named offline approval; require one detected sitter per crop."""
+    from scripts.curator_workspace import load_items
+
+    items = load_items(bundle, batch_id)
+    with _vectors(bundle, write=True) as db, TemporaryDirectory(prefix=".comparison-", dir=bundle) as temp:
+        _profile(db, model)
+        existing = dict(db.execute("SELECT region, crop_sha256 FROM vector"))
+        path = Path(temp) / "region.jpg"
+        for item in items:
+            if item.is_companion:
+                continue
+            for region in item.regions[1:]:
+                crop = _crop(item, region)
+                if not crop:
+                    continue
+                digest = sha256(crop).hexdigest()
+                if region in existing:
+                    if digest != existing[region]:
+                        raise ValueError("A previously indexed crop changed. Restore its verified bytes before indexing.")
+                    continue
+                path.write_bytes(crop)
+                faces, _, _ = detector(path, prefer_hybrid=False)
+                if len(faces) == 1:
+                    db.execute("INSERT INTO vector VALUES (?, ?, ?)",
+                               (region, digest, _unit_vector(faces[0]["mu"]).tobytes()))
+
+
+def _selected_vectors(bundle, regions):
+    import numpy as np
+
+    with _vectors(bundle) as db:
+        if db is None:
+            return "", {}
+        profile = db.execute("SELECT model FROM profile").fetchone()
+        vectors = {}
+        for item, region in regions:
+            row = db.execute("SELECT crop_sha256, value FROM vector WHERE region=?", (region,)).fetchone()
+            if row and (crop := _crop(item, region)) and sha256(crop).hexdigest() == row["crop_sha256"]:
+                vectors[region] = _unit_vector(np.frombuffer(row["value"], dtype="<f4"))
+        return profile["model"] if profile else "", vectors
+
+
+def index_count(bundle):
+    with _vectors(bundle) as db:
+        return db.execute("SELECT count(*) FROM vector").fetchone()[0] if db is not None else 0
+
+
+@dataclass
+class Candidate:
+    item: object
+    region: str
+    head: dict
+    reference: str
+    count: int = 1
+    distance: float | None = None
+    dismissed: bool = False
+    decision_revision: int | None = None
+
+
+def _decisions(bundle, write=False):
+    return local_database(bundle, "face-comparisons.sqlite3", _DECISIONS, {}, write=write, version=1)
+
+
+def comparison(desk, item, region):
+    """Find current human region confirmations; with compatible vectors, keep the closest anchor per person."""
+    if item.is_companion or region not in item.regions[1:]:
+        raise ValueError("Choose a current person region on a photo.")
+    profile, vectors = _selected_vectors(item.bundle, [(item, region)])
+    probe = vectors.get(region)
+    from scripts.curator_similar import reviews
+
+    collection = [entry for entry in desk.items() if entry.collection_ref == item.collection_ref and not entry.is_companion]
+    same_scan = {entry.key for entry in collection if entry.primary["sha256"] == item.primary["sha256"]}
+    related = reviews(desk, item, [entry for entry in collection if entry.key not in same_scan])
+    same_scan.update(key for key, head in related.items() if head["decision"] == "same_scan")
+    excluded = {head["vault_person_ref"] for entry in collection if entry.key in same_scan for r in entry.regions[1:]
+                if not (entry.key == item.key and r == region)
+                and (head := entry.head(r)) and head["state"] == "human_confirmed"}
+    anchors = defaultdict(list)
+    by_bundle = defaultdict(list)
+    for entry in collection:
+        if entry.key in same_scan:
+            continue
+        for r in entry.regions[1:]:
+            head = entry.head(r)
+            if not head or head["state"] != "human_confirmed" or head.get("provenance") != "human":
+                continue
+            ref = head["vault_person_ref"]
+            if ref and ref not in excluded and (r in entry.manual_region_ids or entry.crop(r)):
+                anchor = Candidate(entry, r, head, ref)
+                anchors[ref].append(anchor)
+                by_bundle[entry.bundle].append(anchor)
+    if probe is not None:
+        from core.identity_scoring import compute_min_distance
+
+        for bundle, group in by_bundle.items():
+            model, gallery = _selected_vectors(bundle, [(c.item, c.region) for c in group])
+            if model != profile:
+                continue
+            for c in group:
+                if c.region in gallery:
+                    c.distance = compute_min_distance(probe, [gallery[c.region]])
+    candidates = []
+    for rows in anchors.values():
+        best = min(rows, key=lambda c: (c.distance is None, c.distance or 0, c.item.display_title, c.region))
+        best.count = len(rows)
+        candidates.append(best)
+    with _decisions(item.bundle) as db:
+        if db is not None:
+            events = db.execute("SELECT reference, dismissed, revision FROM comparison_event WHERE photo=? AND region=? ORDER BY revision",
+                                (item.photo_id, region))
+            latest = {row["reference"]: row for row in events}
+            for c in candidates:
+                if row := latest.get(c.reference):
+                    c.dismissed = bool(row["dismissed"])
+                    c.decision_revision = row["revision"]
+    candidates.sort(key=lambda c: (c.distance is None, c.distance or 0, c.reference))
+    return candidates, any(c.distance is not None for c in candidates)
+
+
+def set_dismissed(item, region, candidate, dismissed, reviewer):
+    from scripts.curator_workspace import label
+
+    reviewer = label(reviewer, "Reviewer", required=True, limit=150)
+    if candidate.dismissed == dismissed:
+        raise ValueError("This comparison has already changed. Reload to see its current state.")
+    with _decisions(item.bundle, write=True) as db:
+        db.execute("INSERT INTO comparison_event(photo, region, reference, dismissed, reviewer, at) VALUES (?, ?, ?, ?, ?, ?)",
+                   (item.photo_id, region, candidate.reference, int(dismissed), reviewer, datetime.now(UTC).isoformat()))

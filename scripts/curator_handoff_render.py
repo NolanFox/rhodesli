@@ -118,6 +118,12 @@ def render(workspace, snapshot, story, output, *, exporter, site_code, execute=F
         shutil.copyfile(exporter, vault / "scripts/story_export.py")
         command = [sys.executable, str(vault / "scripts/story_export.py"), "--story", story, "--site-dir", str(site)]
         _run(command, vault, temp)
+        article = f"content/stories/{story}.mdx"
+        if not (site / article).is_file():
+            raise ValueError(
+                f"The exporter at {exporter} did not write {article}. "
+                "Pass --exporter from a vault checkout that exports approved story_text as well as images."
+            )
         baseline = site / "content/fidelity/legacy-story-hashes.json"
         baseline.parent.mkdir()
         baseline.write_text("{}")
@@ -127,7 +133,7 @@ def render(workspace, snapshot, story, output, *, exporter, site_code, execute=F
         _run([sys.executable, str(guard)], site, temp)
         receipt_file = Path("export-receipts") / (story + ".json")
         receipt = json.loads((site / receipt_file).read_bytes())
-        expected = {f"content/stories/{story}.mdx", *(f"public/stories/{story}/{name}" for name in images)}
+        expected = {article, *(f"public/stories/{story}/{name}" for name in images)}
         if receipt.get("story") != story or {r["target"] for r in receipt["files"]} != expected:
             raise ValueError("The exporter returned files outside the reviewed story.")
         deliverable = temp / "deliverable"

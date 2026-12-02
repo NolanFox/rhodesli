@@ -1,5 +1,9 @@
 # Design Decisions Log
 
+[DD-024 · Choose a second collection scan and compare its provenance when automatic copy search misses a reprint](ops/2026-12-02-personal-workflows.md)
+
+[DD-023 · Compare a sitter with the source behind each region confirmation](ops/private-face-comparison.md)
+
 [DD-020 through DD-022 · Archive browsing and private curation](ops/2026-12-01-archive-relaunch.md)
 
 Product and UX design decisions for Rhodesli. Each entry uses DD-NNN format

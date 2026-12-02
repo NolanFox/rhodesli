@@ -313,3 +313,29 @@ def test_public_caption_is_literal_mdx_text():
 
     text = 'import {families} from "a ledger" & <a> Québec'
     assert json.loads(_literal(text)[1:-1]) == text
+
+
+def test_render_reports_image_only_exporter_and_leaves_no_preview(tmp_path):
+    from scripts.curator_handoff_render import render
+
+    packet = tmp_path / "withdrawal.zip"
+    with ZipFile(packet, "w") as out:
+        out.writestr("receipt.json", json.dumps({
+            "schema": "rhodesli-private-exchange/1", "purpose": "private_handoff",
+            "destination": DEST, "collection_ref": "fixture", "exported_at": 1,
+            "assets": [], "withdrawn_approvals": ["b" * 32],
+        }))
+    receiver, snapshot, preview = (tmp_path / name for name in ("receiver", "snapshot", "preview"))
+    receive(packet, receiver, DEST, execute=True)
+    prepare(receiver, snapshot, "retired", execute=True)
+    manifest = snapshot / "export_staging/retired/export-manifest.yaml"
+    plan = yaml.safe_load(manifest.read_bytes())
+    plan["status"] = "frozen-approved"
+    plan["story_text"][0].update(people=[], privacy_review="approved", publication_permission="approved")
+    manifest.write_text(yaml.safe_dump(plan))
+    exporter = tmp_path / "legacy_exporter.py"
+    # The legacy images-only exporter succeeds on an empty image list without emitting MDX.
+    exporter.write_text("pass\n")
+    with pytest.raises(ValueError, match=r"legacy_exporter.py did not write .*retired.mdx.*--exporter.*story_text"):
+        render(receiver, snapshot, "retired", preview, exporter=exporter, site_code=tmp_path, execute=True)
+    assert not preview.exists()

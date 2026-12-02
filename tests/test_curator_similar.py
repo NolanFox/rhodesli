@@ -90,6 +90,9 @@ def test_private_comparison_flow_keeps_originals_reviews_and_scope(tmp_path):
         assert page.status_code == 200 and "rescan.jpg" in page.text
         assert "Scans checked on this page: 3" in page.text
         assert not any(name in page.text for name in ("blank.png", "distinct.png", "exact-copy.png", "foreign-copy.jpg"))
+        choices = client.get(f"/scan-comparisons?{where}&choose=1").text
+        assert "distinct.png" in choices and "foreign-copy.jpg" not in choices and "exact-copy.png" not in choices
+        assert client.get(f"/scan-comparisons?{where}&target_batch={foreign.batch_id}&target_photo={foreign.photo_id}").status_code == 404
 
         fields = {
             "b": first.batch_id, "p": first.photo_id, "target_batch": copy.batch_id, "target_photo": copy.photo_id,

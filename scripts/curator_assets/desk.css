@@ -173,3 +173,16 @@ summary, .quick-actions a, .side-tab { min-height: 44px; padding: .65rem 0; colo
   .scan-match { display:block; margin:.5rem 0; padding:.5rem .7rem; background:var(--paper, #faf7ef); }
   .scan-match ul { margin:.25rem 0; padding-left:1.2rem; overflow-wrap:anywhere; }
 }
+
+.face-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin: .8rem 0; }
+.face-pair figure { margin: 0; }
+.face-pair img { display: block; width: 100%; height: clamp(7rem, 22vw, 13rem); object-fit: contain; background: #26302a; }
+.face-pair a { display: block; cursor: zoom-in; }
+.face-pair a > span { display: block; padding-top: .25rem; font-size: .86rem; }
+.face-heading > div, .face-candidate { min-width: 0; overflow-wrap: anywhere; }
+.face-source-link, .face-return { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
+.face-views { gap: .3rem; margin-block: .5rem; }
+.face-views a { padding-inline: .4rem; border-radius: .35rem; }
+.face-views a[aria-current] { color: white; background: var(--accent); text-decoration: none; }
+.face-candidate { max-width: 48rem; }
+.face-candidate form { margin-top: .8rem; }
