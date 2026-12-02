@@ -83,6 +83,18 @@ def _other_photos(item, region, card):
     return f'<details><summary>View {len(card.other_photos)} other {label} for this person</summary>{pictures}</details>'
 
 
+def _comparison_history(card):
+    if not card.review_history:
+        return ""
+    items = []
+    for event in reversed(card.review_history):
+        verb = "Ruled out" if event["dismissed"] else "Restored"
+        note = f'<p>{e(event["note"])}</p>' if event["note"] else ""
+        items.append(f'<li>{verb} by {e(event["reviewer"])} · {e(event["at"][:10])}{note}</li>')
+    opened = " open" if card.dismissed else ""
+    return f'<details{opened}><summary>Comparison history</summary><ol>{"".join(items)}</ol></details>'
+
+
 def _card(desk, item, region, card, csrf, back, mode):
     person = lookup_person(desk.workspace, item.collection_ref, card.reference)
     name = person["name"] if person else card.reference
@@ -101,7 +113,8 @@ def _card(desk, item, region, card, csrf, back, mode):
     decide = (
         '<button class="button secondary" name="action" value="restore">Restore candidate</button>'
         if card.dismissed else
-        '<label>Evidence for this identification<textarea name="evidence" rows="2" maxlength="2000" required></textarea></label>'
+        '<label>Evidence for this decision<textarea name="evidence" rows="2" maxlength="2000" required></textarea></label>'
+        '<small>Required to confirm. You can also record why you ruled this person out.</small>'
         '<div class="inline"><button class="button" name="action" value="confirm">Confirm this person</button>'
         '<button class="button secondary" name="action" value="dismiss" formnovalidate>Rule out for this region</button></div>'
     )
@@ -110,7 +123,7 @@ def _card(desk, item, region, card, csrf, back, mode):
         decide = '<p class="status">Current identification</p>'
     return f'''<article class="panel face-candidate"><h2>{e(name)}</h2><p class="muted">{e(info)}</p>
 <div class="face-pair">{_picture(item, region, "Region under review")}{_picture(card.item, card.region, "Confirmed reference")}</div>
-{_reference_source(item, card)}{_print_sources(item, card)}{_other_photos(item, region, card)}
+{_reference_source(item, card)}{_print_sources(item, card)}{_other_photos(item, region, card)}{_comparison_history(card)}
 <form action="{PATH}" method="post" class="stack">{"".join(hidden(k, v) for k, v in fields.items())}
 <label>Reviewer<input name="reviewer" value="{e(item.reviewer)}" required maxlength="150"></label>{decide}</form></article>'''
 
@@ -155,6 +168,9 @@ def get(request):
     tip = ("Visual suggestions use the closest confirmed crop from another photograph. The distance measures similarity. "
            "Check a caption, dated source or first-hand account before confirming." if scored else
            "Compare the crops and the source behind each confirmation. These references have no visual ranking.")
+    if sum(c.distance is not None for c in candidates) == 1:
+        tip = ("Only one person has a scored reference for this region. "
+               "Compare the photographs and check an independent source before confirming a name.")
     return HTMLResponse(shell("Compare faces", f'''<div class="page-heading face-heading"><div><a class="face-return" href="{e(back)}">Return to this region</a>
 <h1>Compare faces</h1><p>{e(item.display_title)} · Region {item.regions.index(region)}</p></div></div>
 {preparation_panel(item, region, back, request.app.state.csrf)}
@@ -187,7 +203,7 @@ def _save(desk, form):
             return RedirectResponse(_back(item, region, form, saved=True), 303)
         if action not in {"dismiss", "restore"}:
             raise ValueError("Choose an available decision for this comparison.")
-        set_dismissed(item, region, card, action == "dismiss", value(form, "reviewer"))
+        set_dismissed(item, region, card, action == "dismiss", value(form, "reviewer"), value(form, "evidence"))
     return RedirectResponse(_url(item, region, _back(item, region, form),
                                  mode=value(form, "mode") or "all", saved=action), 303)
 

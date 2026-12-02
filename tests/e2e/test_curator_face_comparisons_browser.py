@@ -57,7 +57,7 @@ def test_private_region_review_on_phone(page, curator_browser_server, tmp_path):
     page.get_by_role("link", name="Ruled out (1)").click()
     top.get_by_role("button", name="Restore candidate").click()
     page.get_by_role("link", name="Visual suggestions (2)").click()
-    top.get_by_label("Evidence for this identification").fill("Verso inscription independently supports this fixture.")
+    top.get_by_label("Evidence for this decision").fill("Verso inscription independently supports this fixture.")
     top.get_by_role("button", name="Confirm this person").click()
     region_card.get_by_text("Human confirmed", exact=True).wait_for()
     page.reload()

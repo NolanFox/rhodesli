@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS vector (region TEXT PRIMARY KEY, crop_sha256 TEXT NOT
 _DECISIONS = """
 CREATE TABLE IF NOT EXISTS comparison_event (
     revision INTEGER PRIMARY KEY, photo TEXT NOT NULL, region TEXT NOT NULL,
-    reference TEXT NOT NULL, dismissed INTEGER NOT NULL, reviewer TEXT NOT NULL, at TEXT NOT NULL
+    reference TEXT NOT NULL, dismissed INTEGER NOT NULL, reviewer TEXT NOT NULL, at TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS comparison_latest ON comparison_event(photo, region, reference, revision);
 """
@@ -148,6 +149,7 @@ class Candidate:
     distance: float | None = None
     dismissed: bool = False
     decision_revision: int | None = None
+    review_history: list = field(default_factory=list)
 
     @property
     def other_sources_token(self):
@@ -260,23 +262,34 @@ def comparison(desk, item, region):
         candidates.append(best)
     with _decisions(item.bundle) as db:
         if db is not None:
-            events = db.execute("SELECT reference, dismissed, revision FROM comparison_event WHERE photo=? AND region=? ORDER BY revision",
-                                (item.photo_id, region))
-            latest = {row["reference"]: row for row in events}
-            for c in candidates:
-                if row := latest.get(c.reference):
+            has_note = any(row["name"] == "note" for row in db.execute("PRAGMA table_info(comparison_event)"))
+            note_column = "note" if has_note else "'' AS note"
+            events = db.execute(
+                f"SELECT reference, dismissed, revision, reviewer, at, {note_column} FROM comparison_event "
+                "WHERE photo=? AND region=? ORDER BY revision", (item.photo_id, region),
+            )
+            by_reference = {c.reference: c for c in candidates}
+            for row in events:
+                if c := by_reference.get(row["reference"]):
+                    c.review_history.append(dict(row))
                     c.dismissed = bool(row["dismissed"])
                     c.decision_revision = row["revision"]
     candidates.sort(key=lambda c: (c.distance is None, c.distance or 0, c.reference))
     return candidates, any(c.distance is not None for c in candidates)
 
 
-def set_dismissed(item, region, candidate, dismissed, reviewer):
+def set_dismissed(item, region, candidate, dismissed, reviewer, note=""):
     from scripts.curator_workspace import label
 
     reviewer = label(reviewer, "Reviewer", required=True, limit=150)
     if candidate.dismissed == dismissed:
         raise ValueError("This comparison has already changed. Reload to see its current state.")
+    note = label(note, "Comparison note", limit=2000, multiline=True)
     with _decisions(item.bundle, write=True) as db:
-        db.execute("INSERT INTO comparison_event(photo, region, reference, dismissed, reviewer, at) VALUES (?, ?, ?, ?, ?, ?)",
-                   (item.photo_id, region, candidate.reference, int(dismissed), reviewer, datetime.now(UTC).isoformat()))
+        if not any(row["name"] == "note" for row in db.execute("PRAGMA table_info(comparison_event)")):
+            db.execute("ALTER TABLE comparison_event ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        db.execute(
+            "INSERT INTO comparison_event(photo, region, reference, dismissed, reviewer, at, note) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (item.photo_id, region, candidate.reference, int(dismissed), reviewer, datetime.now(UTC).isoformat(), note),
+        )

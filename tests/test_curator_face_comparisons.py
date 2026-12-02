@@ -235,6 +235,7 @@ def test_other_reference_photos_follow_current_evidence_and_copy_groups(session)
     doc = BeautifulSoup(client.get(path).text, "html.parser")
     details = doc.select_one(".face-candidate details")
     assert "A second signed photograph." in details.get_text()
+    assert "Only one person has a scored reference for this region." in doc.get_text()
     form = {n["name"]: n["value"] for n in doc.select(".face-candidate input[name]")}
     assert form["other_sources"] == card.other_sources_token
     record(desk, anchor, other, action="same_scan", expected=None, reviewer="Print curator", manually_selected=True)
@@ -264,3 +265,40 @@ def test_vectors_without_a_model_remain_manual_and_cannot_be_rebranded(session):
         with pytest.raises(ValueError, match="without a model profile"):
             _profile(db, "replacement")
         assert db.execute("SELECT count(*) FROM vector").fetchone()[0] == 3
+
+
+def test_previous_dismissal_migrates_with_its_history_and_new_source_note(session):
+    import sqlite3
+    from bs4 import BeautifulSoup
+    from scripts.curator_face_comparisons import comparison
+
+    client, desk, _ = session
+    items = seed(desk)
+    query = items["unknown"]
+    region = query.regions[1]
+    path = "/face-comparisons?" + urlencode({"b": query.batch_id, "p": query.photo_id, "region": region})
+    with sqlite3.connect(query.bundle / "face-comparisons.sqlite3") as db:
+        db.execute("CREATE TABLE comparison_event (revision INTEGER PRIMARY KEY, photo TEXT, region TEXT, "
+                   "reference TEXT, dismissed INTEGER, reviewer TEXT, at TEXT)")
+        db.execute("PRAGMA user_version=1")
+        db.execute("INSERT INTO comparison_event VALUES (1,?,?,?,1,'First reader','2026-12-01')",
+                   (query.photo_id, region, "fixture:anchor"))
+
+    def post(mode, action, note=""):
+        doc = BeautifulSoup(client.get(path + "&mode=" + mode).text, "html.parser")
+        card = next(c for c in doc.select(".face-candidate") if c.h2.get_text() == "fixture:anchor")
+        fields = {n["name"]: n["value"] for n in card.select("form input[name]")}
+        return client.post("/face-comparisons", data={**fields, "action": action, "evidence": note}, headers=HEADERS)
+
+    assert "Ruled out by First reader" in client.get(path + "&mode=dismissed").text
+    assert post("dismissed", "restore").is_success
+    note = "The catalog identifies the two portraits as different siblings."
+    assert post("all", "dismiss", note).is_success
+    assert note in client.get(path + "&mode=dismissed").text
+    assert post("dismissed", "restore").is_success
+    reopened = CuratorWorkspace(desk.workspace)
+    card = next(c for c in comparison(reopened, query, region)[0] if c.reference == "fixture:anchor")
+    assert not card.dismissed
+    assert [(e["dismissed"], e["note"]) for e in card.review_history] == [(1, ""), (0, ""), (1, note), (0, "")]
+    assert note in client.get(path + "&mode=all").text
+    assert not reopened.find(query.batch_id, query.photo_id).head(region)
