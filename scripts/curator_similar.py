@@ -119,14 +119,15 @@ def eligible(first, second):
     )
 
 
-def search(desk, item, offset, *, framed=False):
+def search(desk, item, offset, *, framed=False, candidates=None):
     """Compare a bounded chunk of distinct-byte photographic fronts."""
     describe, distance_between = _method(framed)
     reference = describe(item)
     if reference is None:
         return [], 0, None, False
     deadline = time.monotonic() + SCAN_SECONDS
-    candidates = [other for other in desk.items() if eligible(item, other)]
+    if candidates is None:
+        candidates = [other for other in desk.items() if eligible(item, other)]
     inspected = 0
     matches = []
     for candidate in candidates[offset:offset + MAX_IMAGES]:

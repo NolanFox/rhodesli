@@ -174,3 +174,28 @@ def test_bounded_search_continues_in_collection(monkeypatch):
     steps = iter([0, curator_similar.SCAN_SECONDS + 1])
     monkeypatch.setattr(curator_similar, "time", SimpleNamespace(monotonic=lambda: next(steps)))
     assert curator_similar.search(desk, first, 0)[1:3] == (1, 1)
+
+
+def test_paged_copy_search_refuses_a_changed_collection(tmp_path, monkeypatch):
+    from bs4 import BeautifulSoup
+    from urllib.parse import urlencode
+
+    app = create_app(tmp_path, port=8765, access_key="fixture")
+    monkeypatch.setattr(curator_similar, "MAX_IMAGES", 1)
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 30001)) as client:
+        client.post("/unlock", data={"key": "fixture"}, headers={"Origin": ORIGIN})
+        rows = [(name, encoded(picture(kind), name)) for name, kind in
+                (("first.png", "harbor"), ("second.jpg", "harbor"), ("third.jpg", "other"))]
+        assert import_images(client, app, rows).status_code == 303
+        first = next(i for i in app.state.desk.items() if i.title == "first.png")
+        url = "/scan-comparisons?" + urlencode({"b": first.batch_id, "p": first.photo_id})
+        response = client.get(url)
+        assert "connect-src 'self'" in response.headers["Content-Security-Policy"]
+        initial = BeautifulSoup(response.text, "html.parser")
+        more = initial.select_one("[data-scan-next]")["href"]
+        assert initial.select_one("[data-scan-progress]").get_text() == "Checked 1 of 2 scans in this collection."
+        assert client.get(more).is_success
+        added = [("fourth.png", encoded(picture("blank"), "fourth.png"))]
+        assert import_images(client, app, added, collection_ref=first.collection_ref).status_code == 303
+        changed = client.get(more)
+        assert changed.status_code == 409 and "Restart the scan search" in changed.text

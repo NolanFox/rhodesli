@@ -65,3 +65,65 @@ document.addEventListener("keydown", (event) => {
     window.location.assign(link.href);
   }
 });
+
+// Follow the existing same-origin pages sequentially and keep previously found print sources in view.
+const scanNext = document.querySelector("[data-scan-next]");
+if (scanNext) {
+  const button = document.querySelector("[data-scan-continue]");
+  const results = document.querySelector("[data-scan-results]");
+  const progress = document.querySelector("[data-scan-progress]");
+  let controller;
+  button.hidden = false;
+  scanNext.hidden = true;
+  button.addEventListener("click", async () => {
+    if (controller) {
+      controller.abort();
+      return;
+    }
+    controller = new AbortController();
+    button.textContent = "Pause search";
+    try {
+      while (scanNext.hasAttribute("href")) {
+        const response = await fetch(scanNext.href, {signal: controller.signal});
+        if (!response.ok) {
+          if (response.status === 409) {
+            progress.textContent = "The collection changed. Restart the scan search to include its current photos.";
+            const restart = new URL(scanNext.href);
+            restart.searchParams.delete("offset");
+            restart.searchParams.delete("catalog");
+            scanNext.href = restart;
+            scanNext.textContent = "Restart search";
+            scanNext.hidden = false;
+            button.hidden = true;
+            return;
+          }
+          throw new Error("Search page unavailable");
+        }
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        const nextProgress = doc.querySelector("[data-scan-progress]");
+        const nextResults = doc.querySelector("[data-scan-results]");
+        if (!nextResults || !nextProgress ||
+            Number(nextProgress.dataset.checked) <= Number(progress.dataset.checked)) {
+          throw new Error("Search page changed");
+        }
+        for (const card of nextResults.querySelectorAll(":scope > .panel")) {
+          results.querySelector(":scope > p")?.remove();
+          results.append(card);
+        }
+        progress.dataset.checked = nextProgress.dataset.checked;
+        progress.textContent = nextProgress.textContent;
+        const next = doc.querySelector("[data-scan-next]");
+        if (next) scanNext.href = next.getAttribute("href");
+        else scanNext.removeAttribute("href");
+      }
+      button.hidden = true;
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        progress.textContent += " Search paused. You can retry.";
+      }
+    } finally {
+      controller = null;
+      button.textContent = "Continue searching";
+    }
+  });
+}

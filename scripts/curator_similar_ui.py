@@ -1,5 +1,6 @@
 """Optional local review of scans with similar whole-image signatures."""
 
+from hashlib import sha256
 from importlib.util import find_spec
 from urllib.parse import urlencode
 
@@ -120,6 +121,9 @@ def get(request):
     if framed and not detail_available:
         raise HTTPException(400, "The local print-detail matcher is unavailable. Use the ordinary scan search.")
     next_offset = None
+    progress = ""
+    catalog = ""
+    method = {"framed": "1"} if framed else {}
     if manual:
         candidate = requested_item(desk, values, batch="target_batch", photo="target_photo")
         if not eligible(item, candidate):
@@ -128,7 +132,17 @@ def get(request):
         description = "You selected these two scans."
         empty = ""
     else:
-        matches, scanned, next_offset, suitable = search(desk, item, offset, framed=framed)
+        candidates = [other for other in desk.items() if eligible(item, other)]
+        inventory = [f'{other.key} {other.primary["sha256"]}' for other in candidates]
+        catalog = sha256("\n".join(inventory).encode()).hexdigest()
+        if values.get("catalog", catalog) != catalog:
+            restart = _query(item, back=back, **method)
+            return HTMLResponse(shell("Collection changed", f'<p>The collection changed during this search.</p>'
+                                      f'<a href="{_PATH}?{e(restart)}">Restart the scan search</a>'), status_code=409)
+        matches, scanned, next_offset, suitable = search(desk, item, offset, framed=framed, candidates=candidates)
+        progress = (f'<p class="muted" data-scan-progress data-checked="{offset + scanned}" '
+                    f'data-total="{len(candidates)}" aria-live="polite">Checked {offset + scanned} of '
+                    f'{len(candidates)} scans in this collection.</p>') if suitable else ""
         description = f"Scans checked on this page: {scanned}"
         if framed:
             description += " · Comparing printed details across crops and mounts"
@@ -140,8 +154,9 @@ def get(request):
               "eager" if index == 0 else "lazy", back, manual, framed)
         for index, (_, candidate) in enumerate(matches)
     )
-    method = {"framed": "1"} if framed else {}
-    more = (f'<a class="button secondary" href="{_PATH}?{e(_query(item, offset=next_offset, back=back, **method))}">Search more scans</a>'
+    more = (f'<a class="button secondary" data-scan-next href="{_PATH}?'
+            f'{e(_query(item, offset=next_offset, back=back, catalog=catalog, **method))}">Search more scans</a>'
+            '<button class="button secondary" type="button" data-scan-continue hidden>Search remaining scans</button>'
             if next_offset is not None else "")
     wider = ""
     if not manual and detail_available:
@@ -163,7 +178,8 @@ def get(request):
 <p>{e(item.title)} · {e(item.collection)}</p>
 <p>Record whether the scans reproduce the same photograph.</p>
 <p class="muted">{description}</p><a class="button secondary" href="{_PATH}?{e(chooser)}">Choose another scan</a> {wider}</div></div>
-<div class="stack">{cards or empty}{more}</div>''', message=status))
+{progress}<div class="stack" data-scan-results>{cards or empty}</div>
+<div class="inline">{more}</div>''', message=status))
 
 
 def _save(desk, form):
