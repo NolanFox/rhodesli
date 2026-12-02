@@ -170,3 +170,42 @@ def test_original_changes_during_worker_preserves_prior_comparison(session, monk
     assert not alignment.active_alignment(item, region)
     with _vectors(item.bundle) as db:
         assert dict(db.execute("SELECT region,value FROM vector")) == before
+
+
+@pytest.mark.parametrize("approval,expected", [
+    ([True, True], "ready"),
+    ([False], "stopped_before_retry"),
+    ([True, False], "stopped_before_recognition"),
+])
+def test_empty_original_retries_in_padded_coordinates_only_while_approved(approval, expected, monkeypatch):
+    monkeypatch.setenv("NO_ALBUMENTATIONS_UPDATE", "1")
+    pytest.importorskip("insightface.app.common")
+    raw = np.zeros((80, 50, 3), dtype=np.uint8)
+    mark = [2, 4, 23, 43]
+    padded_box = np.asarray([[22, 36, 43, 75, .98]], dtype=np.float32)
+    padded_landmarks = np.asarray([[[27, 48], [37, 48], [33, 55], [29, 64], [37, 65]]], dtype=np.float32)
+    calls = []
+
+    def detect(image, **_):
+        calls.append(("detect", image.shape[:2]))
+        if image is raw:
+            return np.empty((0, 5), np.float32), None
+        assert np.all(image[:32] == 128) and np.array_equal(image[32:112, 20:70], raw)
+        return padded_box.copy(), padded_landmarks.copy()
+
+    def get(image, face):
+        calls.append(("recognize", image.shape[:2]))
+        assert np.array_equal(face.kps, padded_landmarks[0])
+        face.embedding = np.ones(512, dtype=np.float32)
+
+    analyzer = SimpleNamespace(det_model=SimpleNamespace(detect=detect), models={"recognition": SimpleNamespace(get=get)})
+    choices = iter(approval)
+    result = alignment.score_selected(analyzer, raw, mark, lambda: next(choices))
+    if expected == "ready":
+        vector, detected = result
+        assert detected == mark and len(vector) == 2048
+        assert calls == [("detect", (80, 50)), ("detect", (144, 90)), ("recognize", (144, 90))]
+    else:
+        assert result is None
+        assert calls == ([("detect", (80, 50))] if expected == "stopped_before_retry"
+                         else [("detect", (80, 50)), ("detect", (144, 90))])

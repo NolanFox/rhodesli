@@ -506,12 +506,13 @@ def extract_faces(filepath: Path, prefer_hybrid: bool = False) -> list[dict]:
     import cv2
     import numpy as np
 
+    from core.crop_faces import read_scan_bgr
     from core.pfe import create_pfe
 
     if not filepath.exists():
         raise FileNotFoundError(f"Image not found: {filepath}")
 
-    img = cv2.imread(str(filepath))
+    img = read_scan_bgr(filepath)
     if img is None:
         raise ValueError(f"Could not read image: {filepath}")
 
@@ -572,6 +573,7 @@ def extract_faces_hybrid(filepath: Path):
     import cv2
     import numpy as np
     from insightface.utils.face_align import norm_crop
+    from core.crop_faces import read_scan_bgr
     from core.pfe import create_pfe
 
     if not filepath.exists():
@@ -594,7 +596,7 @@ def extract_faces_hybrid(filepath: Path):
     )
 
     t_read = _time.time()
-    img = cv2.imread(str(filepath))
+    img = read_scan_bgr(filepath)
     if img is None:
         raise ValueError(f"Could not read image: {filepath}")
 
@@ -691,13 +693,13 @@ def generate_crop(
     # Defer heavy imports
     import cv2
 
-    from core.crop_faces import add_padding
+    from core.crop_faces import add_padding, read_scan_bgr
 
     filepath = Path(face["filepath"])
     bbox = face["bbox"]
     face_id = face["face_id"]
 
-    img = cv2.imread(str(filepath))
+    img = read_scan_bgr(filepath)
     if img is None:
         logger.warning(f"Could not read image for crop: {filepath}")
         return None

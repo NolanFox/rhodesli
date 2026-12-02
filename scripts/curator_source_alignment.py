@@ -102,6 +102,20 @@ def score_selected(analyzer, image, mark, still_approved):
     from insightface.app.common import Face
 
     boxes, landmarks = analyzer.det_model.detect(image, max_num=0, metric="default")
+    if not len(boxes):
+        if not still_approved():
+            return None
+        import cv2
+
+        height, width = image.shape[:2]
+        dx, dy = int(width * 0.4), int(height * 0.4)
+        image = cv2.copyMakeBorder(image, dy, dy, dx, dx, cv2.BORDER_CONSTANT, value=(128, 128, 128))
+        boxes, landmarks = analyzer.det_model.detect(image, max_num=0, metric="default")
+        if len(boxes):
+            # Match and record original coordinates. Recognition consumes the padded image and its landmarks.
+            boxes = boxes.copy()
+            boxes[:, [0, 2]] -= dx
+            boxes[:, [1, 3]] -= dy
     idx = matched_detection(boxes, mark)
     if idx is None or landmarks is None or not still_approved():
         return None
