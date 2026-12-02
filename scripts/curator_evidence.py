@@ -191,6 +191,8 @@ def _current_parent(connection, row):
     parent = connection.execute("SELECT * FROM proposal WHERE id = ?", (row["parent_proposal_id"],)).fetchone()
     if not parent or parent["kind"] not in _SOURCE_KINDS or any(parent[key] != row[key] for key in _SOURCE_FIELDS):
         return None
+    if row["provenance"] == "human" and row["locator"] != parent["locator"]:
+        return None
     revision = _latest_decision(connection, parent["id"])
     if not revision or revision["revision"] != row["parent_revision"] or revision["outcome"] != "accepted":
         return None
@@ -288,7 +290,7 @@ def propose(
         parent_proposal_id, parent_revision = legacy_parent, legacy_revision
     if parent_proposal_id is not None or parent_revision is not None:
         if (
-            provenance != "local_tool"
+            (provenance != "local_tool" and (provenance, kind) != ("human", "question"))
             or kind not in _DERIVED_KINDS
             or not isinstance(parent_proposal_id, str)
             or not re.fullmatch(r"[a-f0-9]{32}", parent_proposal_id)
@@ -358,6 +360,8 @@ def propose(
                 "source_asset_ref": source_asset_ref,
                 "source_sha256": source["sha256"],
                 "kind": kind,
+                "provenance": provenance,
+                "locator": locator,
                 "verbatim": verbatim,
                 "parent_proposal_id": parent_proposal_id,
                 "parent_revision": parent_revision,

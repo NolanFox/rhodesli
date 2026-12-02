@@ -26,3 +26,9 @@ Three fresh offline calls used exact English poster text already recorded in the
 | “Victory Liberty Loan” | Qwen returned zero clues for this cataloged reference. The desk had no question to display. [Poster record](https://www.loc.gov/item/2002712328/) |
 
 A constructed ambiguity control supplied “May” in all three categories. The curator saw one open question. These checks establish how the desk handles the supplied excerpts. Whether the campaign, place or date describes a photograph still requires a reader to investigate.
+
+## A curator can ask about wording the model missed
+
+Open an accepted transcription and choose **Ask about this wording**. Keep the full quotation or select a literal excerpt, enter the question and your name, and save. The question carries the same scan, original checksum, locator and accepted transcription revision. Its **Source reference** returns to that reading. Correcting the inscription marks the earlier question stale. Accepting a question keeps it out of factual caption and search choices.
+
+A phone-width Chromium run imported the held Library of Congress *Victory Liberty Loan* poster, opened its reviewed lower slogan, saved a human question, reloaded the desk and followed the source link back to the exact reading. No text model was invoked. The earlier manual form had retained the source image and quote but could not bind the question to the reviewed revision. The route regressions also checked repeated submissions, a wrong locator, and a correction made after the question form was opened. [Poster](https://www.loc.gov/item/2002712328/) · [Browser replay](../../tests/e2e/test_curator_historical_ocr_browser.py)

@@ -71,3 +71,49 @@ def test_historical_ocr_alternate_becomes_searchable_after_explicit_review(page,
     page.goto(search_url)
     assert page.get_by_role("heading", name=asset["file"]).is_visible()
     assert not external
+
+
+def test_manual_question_on_victory_loan_poster_tracks_the_reviewed_source(page, curator_browser_server):
+    from scripts import curator_evidence as evidence
+    from scripts.curator_workspace import CuratorWorkspace
+
+    root = os.getenv("RHODESLI_PUBLIC_HISTORICAL_OCR_ROOT")
+    if not root:
+        pytest.skip("Supply the checksum-pinned Library of Congress poster.")
+    asset = next(a for a in json.loads(FIXTURE.read_bytes())["assets"] if a["file"] == "forsythe.jpg")
+    content = (Path(root) / asset["file"]).read_bytes()
+    assert hashlib.sha256(content).hexdigest() == asset["sha256"]
+    url, key, workspace = curator_browser_server
+    page.context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/") else route.abort())
+    page.set_viewport_size({"width": 375, "height": 812})
+    page.goto(url)
+    page.get_by_label("Access key").fill(key)
+    page.get_by_role("button", name="Unlock").click()
+    page.get_by_role("link", name="Import scans").first.click()
+    page.get_by_label("Images", exact=True).set_input_files({"name": asset["file"], "mimeType": "image/jpeg", "buffer": content})
+    for label, value in (("New collection name", "Loan poster"), ("Source", asset["reproduction"]),
+                         ("Custodian", "Library of Congress"), ("Reviewer", "Practice reviewer")):
+        page.get_by_label(label, exact=True).fill(value)
+    page.get_by_role("button", name="Import originals").click()
+    item, = CuratorWorkspace(workspace).items()
+    literal = "VICTORY LIBERTY LOAN"
+    reading = evidence.propose(item.bundle, item.photo_id, source_photo_id=item.photo_id, kind="transcription",
+                               locator="Printed slogan, lower part of poster", verbatim=literal, interpretation="",
+                               provenance="human", author="Practice transcriber")
+    evidence.decide(item.bundle, reading["id"], outcome="accepted", reviewer="Practice reviewer",
+                    reviewed_text=literal, prior_revision=None)
+    page.reload()
+    page.get_by_role("link", name="Context and sharing").click()
+    page.get_by_text("Ask about this wording", exact=True).click()
+    form = page.locator("form").filter(has=page.get_by_role("button", name="Save question"))
+    assert form.get_by_label("Words from the reviewed inscription").input_value() == literal
+    form.get_by_label("Your question").fill("Which loan campaign used this slogan?")
+    form.get_by_label("Author").fill("Practice curator")
+    form.get_by_role("button", name="Save question").click()
+    page.reload()
+    card = page.locator("article").filter(has=page.get_by_role("heading", name="Question for the custodian · Pending"))
+    assert card.count() == 1
+    card.get_by_text("Source reference", exact=True).click()
+    card.get_by_role("link", name="Reviewed source, revision 1").click()
+    assert page.url.endswith("#evidence-" + reading["id"])
+    assert page.locator(":target").get_by_text(literal, exact=True).first.is_visible()

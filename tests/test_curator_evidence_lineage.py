@@ -214,3 +214,34 @@ def test_legacy_exact_locators_backfill_without_copying_pending_manual_drafts(ar
     rows = _proposals(front)
     assert all(row["state"] == "stale" for row in rows.values() if row["parent_proposal_id"])
     assert rows[manual["id"]]["state"] == "pending" and rows[manual["id"]]["parent_revision"] is None
+
+
+def test_curator_can_ask_about_a_reviewed_line_and_reopen_its_source(archive):
+    from bs4 import BeautifulSoup
+    from scripts.curator_evidence_ui import context_panel
+
+    app, operator, items = archive
+    front, back = items["postcard-front.jpg"], items["postcard-back.jpg"]
+    original = _inscription(front, back, "Subscribe to the Victory Liberty Loan")
+    html = BeautifulSoup(context_panel(front, app.state.csrf, "/"), "html.parser")
+    form = html.find("summary", string="Ask about this wording").find_next("form")
+    fields = {tag["name"]: tag.get("value", "") for tag in form.select("input[name]")}
+    fields.update(author="Curator", verbatim="Victory Liberty Loan", interpretation="Which campaign was this?")
+    for _ in range(2):
+        saved = operator.post(form["action"], data=fields, headers=_HEADERS)
+        assert saved.status_code == 303, saved.text
+    question, = [r for r in _proposals(front).values() if r["kind"] == "question"]
+    assert question["parent_proposal_id"] == original["id"]
+    assert question["parent_revision"] == original["decision"]["revision"]
+    assert question["provenance"] == "human" and question["source_photo_id"] == back.photo_id
+    assert question["state"] == "pending"
+    with pytest.raises(ValueError, match="inscription changed"):
+        evidence.propose(front.bundle, front.photo_id, source_photo_id=back.photo_id, kind="question",
+                         locator="Unrelated corner", verbatim="Loan", interpretation="What loan?", provenance="human",
+                         author="Curator", parent_proposal_id=original["id"], parent_revision=question["parent_revision"])
+    _decide(front, question, text="Which campaign was this?")
+    assert "Which campaign was this?" not in str(evidence.accepted_readings(front.bundle))
+    assert f'#evidence-{original["id"]}' in context_panel(front, app.state.csrf, "/")
+    _decide(front, original, text="A different inscription")
+    assert _proposals(front)[question["id"]]["state"] == "stale"
+    assert operator.post(form["action"], data=fields, headers=_HEADERS).status_code == 400

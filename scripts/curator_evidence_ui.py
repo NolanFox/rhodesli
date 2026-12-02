@@ -152,6 +152,25 @@ def _earlier_reviews(decisions):
     return f"<details><summary>Earlier reviews</summary><ol>{''.join(entries)}</ol></details>" if entries else ""
 
 
+def _question_form(row, fields):
+    if row["kind"] not in {"transcription", "verso"} or row["state"] != "accepted":
+        return ""
+    decision = row["decision"]
+    source_fields = "".join(_hidden(name, value) for name, value in {
+        "kind": "question", "provenance": "human", "source_asset": row["source_asset_ref"],
+        "parent_proposal_id": row["id"], "parent_revision": decision["revision"], "locator": row["locator"],
+    }.items())
+    return (
+        '<details><summary>Ask about this wording</summary>'
+        '<form method="post" action="/curator-evidence/propose" class="stack">'
+        f'{fields}{source_fields}<label>Words from the reviewed inscription'
+        f'<textarea name="verbatim" required maxlength="4000">{escape(decision["reviewed_text"])}</textarea></label>'
+        '<label>Your question<textarea name="interpretation" required maxlength="4000"></textarea></label>'
+        '<label>Author<input name="author" required maxlength="150"></label>'
+        '<button class="button" type="submit">Save question</button></form></details>'
+    )
+
+
 def _proposal_card(row, item, fields, sources):
     from scripts.curator_reading_ui import saved_crop_url
 
@@ -197,13 +216,19 @@ def _proposal_card(row, item, fields, sources):
     crop_link = f'<p><a href="{escape(crop, quote=True)}" target="_blank" rel="noopener">Open saved crop (new tab)</a></p>' if crop else ""
     feedback_ref = f"<p>Feedback <code>{escape(row['feedback_ref'])}</code></p>" if row["feedback_ref"] else ""
     heading = (
-        f"<article><h3>{_KIND[row['kind']]} · {row['state'].capitalize()}</h3>"
+        f'<article id="evidence-{escape(row["id"], quote=True)}"><h3>'
+        f"{_KIND[row['kind']]} · {row['state'].capitalize()}</h3>"
         f'<p><a href="{source}" target="_blank" rel="noopener" aria-label="{escape(source_label, quote=True)} (new tab)">'
         f"{escape(source_label)}</a> · {escape(locator)}</p>"
         f"{crop_link}"
         f'<p class="muted">{proposed_by}{metadata}{confidence}</p>'
     )
-    source_details = f"<details><summary>Source reference</summary><code>{escape(row['source_asset_ref'])}</code>{locator_detail}{method}{feedback_ref}</details>"
+    parent = row.get("parent_proposal_id")
+    parent_link = (
+        f'<p><a href="#evidence-{escape(parent, quote=True)}">Reviewed source, revision {row["parent_revision"]}</a></p>'
+        if parent else ""
+    )
+    source_details = f"<details><summary>Source reference</summary><code>{escape(row['source_asset_ref'])}</code>{locator_detail}{method}{feedback_ref}{parent_link}</details>"
     history = _earlier_reviews(row["decision_history"])
     if stale:
         return (
@@ -218,7 +243,7 @@ def _proposal_card(row, item, fields, sources):
     active_review = decision and decision["outcome"] != "pending"
     undo = '<button class="button secondary" name="outcome" value="undo">Undo latest evidence review</button>' if active_review else ""
     return (
-        f"{heading}{original}{reviewed}{source_details}{history}"
+        f"{heading}{original}{reviewed}{source_details}{history}{_question_form(row, fields)}"
         f"<details{' open' if not active_review else ''}><summary>{'Change decision' if active_review else 'Review proposal'}</summary>"
         '<form method="post" action="/curator-evidence/review" class="stack">'
         f"{fields}{_hidden('proposal', row['id'])}{_hidden('revision', decision['revision'] if decision else '')}"
@@ -343,10 +368,21 @@ async def propose(request):
             source = _text(form, "source_asset")
             if _text(form, "provenance") not in {"human", "local_tool"}:
                 raise ValueError("Choose Human reading or Local tool draft.")
+            parent = _text(form, "parent_proposal_id") or None
+            revision = _text(form, "parent_revision")
+            key = None
+            if parent or revision:
+                if (_text(form, "kind"), _text(form, "provenance")) != ("question", "human"):
+                    raise ValueError("Choose a reviewed inscription to ask a question about its wording.")
+                signature = [item.photo_id, source, parent, revision, *(
+                    _text(form, field).strip() for field in ("verbatim", "interpretation", "author")
+                )]
+                key = hashlib.sha256(json.dumps(["human question", signature]).encode()).hexdigest()[:32]
             evidence.propose(
                 item.bundle,
                 item.photo_id,
                 source_photo_id=_source_id(item, source),
+                parent_proposal_id=parent, parent_revision=int(revision) if revision else None, proposal_key=key,
                 source_asset_ref=source,
                 **{
                     name: _text(form, name)
