@@ -1673,8 +1673,9 @@ def public_person_page(
                                 name="q",
                                 placeholder="Search to merge...",
                                 autocomplete="off",
-                                hx_get=f"/api/identity/{person_id}/search-merge",
-                                hx_trigger="keyup changed delay:300ms",
+                                hx_get=f"{nav_prefix}/api/identity/{person_id}/search?from_person_page=true",
+                                hx_trigger="keyup changed delay:300ms, mergeUndone from:body",
+                                hx_select=f"#search-results-{person_id} > *",
                                 hx_target=f"#merge-search-results-{person_id}",
                                 cls="bg-slate-700 border border-slate-600 rounded px-4 py-3 sm:px-2 sm:py-1 text-sm text-white w-48 focus:ring-2 focus:ring-indigo-400 focus:outline-none",
                             ),
@@ -1723,7 +1724,7 @@ def public_person_page(
                             # Hyperscript: intercept merge clicks for confirmed persons
                             Script(f"""
                                 document.addEventListener('click', function(e) {{
-                                    var btn = e.target.closest('[hx-post*="/merge/"]');
+                                    var btn = e.target.closest('button[hx-post*="/merge/"]');
                                     if (!btn) return;
                                     var container = document.getElementById('merge-search-results-{person_id}');
                                     if (!container || !container.contains(btn)) return;

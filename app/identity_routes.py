@@ -2160,10 +2160,26 @@ def post(source_id: str, target_id: str, sess=None, request=None):
     return (Div(), oob_toast)
 
 
-def _name_conflict_modal(target_id: str, source_id: str, details: dict, merge_source: str, nav_prefix: str = "") -> Div:
+def _name_conflict_modal(
+    target_id: str,
+    source_id: str,
+    details: dict,
+    merge_source: str,
+    nav_prefix: str = "",
+    person_search: bool = False,
+) -> Div:
     """Render a name conflict resolution modal for two-named merges."""
     a = details["identity_a"]
     b = details["identity_b"]
+    # Keep the manual search open so the merge response can display its Undo button.
+    submit = (
+        {"hx_target": "closest .fixed", "hx_swap": "outerHTML"}
+        if person_search
+        else {
+            "hx_swap": "none",
+            "_": "on htmx:afterRequest remove closest .fixed then wait 200ms then js location.reload()",
+        }
+    )
     return Div(
         Div(cls="absolute inset-0 bg-black/80", **{"_": "on click remove closest .fixed"}),
         Div(
@@ -2171,6 +2187,7 @@ def _name_conflict_modal(target_id: str, source_id: str, details: dict, merge_so
             P("Both identities have names. Choose which name to keep:", cls="text-slate-300 mb-4 text-sm"),
             Form(
                 Input(type="hidden", name="source", value=merge_source),
+                Input(type="hidden", name="from_person_page", value="true") if person_search else None,
                 Div(
                     Label(
                         Input(type="radio", name="resolved_name", value=a["name"], cls="mr-2", checked=True),
@@ -2225,8 +2242,7 @@ def _name_conflict_modal(target_id: str, source_id: str, details: dict, merge_so
                     cls="flex justify-end gap-3",
                 ),
                 hx_post=f"{nav_prefix}/api/identity/{target_id}/merge/{source_id}",
-                hx_swap="none",
-                **{"_": "on htmx:afterRequest remove closest .fixed then wait 200ms then js location.reload()"},
+                **submit,
             ),
             cls="bg-slate-800 rounded-lg shadow-2xl w-full max-w-md p-6 relative border border-slate-700",
         ),
@@ -2234,9 +2250,18 @@ def _name_conflict_modal(target_id: str, source_id: str, details: dict, merge_so
     )
 
 
-def toast_with_merge_undo(message: str, target_id: str, nav_prefix: str = "", target_name: str = "") -> Div:
+def toast_with_merge_undo(
+    message: str,
+    target_id: str,
+    nav_prefix: str = "",
+    target_name: str = "",
+    merge_event_id: str = "",
+) -> Div:
     """Toast notification with View link and Undo button for merge actions."""
     view_label = f"View {target_name}" if target_name and not target_name.startswith("Unidentified") else "View"
+    undo_url = f"{nav_prefix}/api/identity/{target_id}/undo-merge"
+    if merge_event_id:
+        undo_url += f"?merge_event_id={merge_event_id}"
     return Div(
         Span("\u2713", cls="mr-2"),
         Span(message, cls="flex-1"),
@@ -2248,13 +2273,16 @@ def toast_with_merge_undo(message: str, target_id: str, nav_prefix: str = "", ta
         Button(
             "Undo",
             cls="ml-2 px-4 py-3 sm:px-2 sm:py-1 text-sm sm:text-xs font-bold bg-white/20 hover:bg-white/30 rounded transition-colors",
-            hx_post=f"{nav_prefix}/api/identity/{target_id}/undo-merge",
+            hx_post=undo_url,
             hx_swap="outerHTML",
             hx_target="closest div",
             type="button",
         ),
         cls="px-4 py-3 rounded shadow-lg flex items-center bg-emerald-600 text-white animate-fade-in",
-        **{"_": "on load wait 8s then remove me"},
+        **{
+            "_": "on load wait 8s then remove me",
+            "hx-on::before-swap": "if (event.detail.xhr.status === 409) event.detail.shouldSwap = true",
+        },
     )
 
 
@@ -2385,6 +2413,7 @@ def post(
                 result["name_conflict_details"],
                 merge_source=source,
                 nav_prefix=_nav,
+                person_search=from_person_page and source == "manual_search",
             )
 
         error_messages = {
@@ -2467,6 +2496,7 @@ def post(
         actual_target_id,
         nav_prefix=_nav_prefix_from_request(request),
         target_name=target_name,
+        merge_event_id=result.get("merge_event_id", ""),
     )
 
     # Post-merge re-evaluation: suggest nearby unmatched faces (ML-005)
@@ -2668,7 +2698,7 @@ def post(target_id: str, source_id: str, confidence: str = "likely", reason: str
 
 
 @rt("/api/identity/{identity_id}/undo-merge")
-def post(identity_id: str, sess=None):
+def post(identity_id: str, merge_event_id: str = "", sess=None):
     """
     Undo the most recent merge on an identity. Requires admin.
 
@@ -2698,7 +2728,7 @@ def post(identity_id: str, sess=None):
         )
 
     # Attempt undo
-    result = registry.undo_merge(identity_id, user_source="web")
+    result = registry.undo_merge(identity_id, user_source="web", merge_event_id=merge_event_id)
 
     if not result["success"]:
         error_messages = {
@@ -2706,11 +2736,11 @@ def post(identity_id: str, sess=None):
             "source_not_found": "Cannot undo: source identity no longer exists.",
             "target_is_merged": "Cannot undo: this identity has been merged into another.",
         }
-        message = error_messages.get(result["reason"], f"Undo failed: {result['reason']}")
+        message = error_messages.get(result["reason"]) or result.get("message") or f"Undo failed: {result['reason']}"
         return Response(
             to_xml(_main_mod.toast(message, "warning")),
             status_code=409,
-            headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
+            headers={} if merge_event_id else {"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
         )
 
     _main_mod.save_registry(registry, changed_ids={identity_id, result["source_id"]})
@@ -2722,7 +2752,10 @@ def post(identity_id: str, sess=None):
         faces_removed=result["faces_removed"],
     )
 
-    return _main_mod.toast(f"Merge undone. {_main_mod._pl(result['faces_removed'], 'face')} restored.", "success")
+    return (
+        _main_mod.toast(f"Merge undone. {_main_mod._pl(result['faces_removed'], 'face')} restored.", "success"),
+        HttpHeader("HX-Trigger-After-Swap", "mergeUndone"),
+    )
 
 
 @rt("/api/identity/{identity_id}/bulk-merge")

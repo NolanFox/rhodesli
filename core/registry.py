@@ -15,6 +15,7 @@ Key principles:
 import json
 import logging
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -233,7 +234,7 @@ class IdentityRegistry:
             KeyError: If identity not found
         """
         identity = self.get_identity(identity_id)
-        return list(identity.get("candidate_ids", []))
+        return [face_id for entry in identity.get("candidate_ids", []) if (face_id := self._face_id_from_entry(entry))]
 
     @staticmethod
     def _face_id_from_entry(face_entry) -> str | None:
@@ -255,12 +256,12 @@ class IdentityRegistry:
         return face_ids
 
     @staticmethod
-    def _remove_candidate_by_face_id(identity: dict, face_id: str) -> None:
+    def _remove_candidate_by_face_id(identity: dict, face_id: str) -> str | dict | None:
         """Remove a candidate entry matching face_id, regardless of entry format."""
         for candidate in list(identity.get("candidate_ids", [])):
             if IdentityRegistry._face_id_from_entry(candidate) == face_id:
                 identity["candidate_ids"].remove(candidate)
-                return
+                return candidate
 
     def _remove_anchor_by_face_id(self, identity: dict, face_id: str) -> None:
         """Remove anchor entry by face_id (handles both string and dict formats)."""
@@ -616,6 +617,14 @@ class IdentityRegistry:
         target = self._identities[actual_target_id]
 
         previous_version = target["version_id"]
+        original_candidates = list(target.get("candidate_ids", []))
+        before = {
+            "anchor_count": len(target.get("anchor_ids", [])),
+            "candidate_count": len(original_candidates),
+            "name": target.get("name"),
+            "state": target.get("state"),
+        }
+        promotions = []
         faces_merged = 0
 
         # Track which faces are being added (for merge_history / undo)
@@ -642,7 +651,8 @@ class IdentityRegistry:
                 faces_merged += 1
             elif anchor_face_id in target_candidate_face_ids:
                 # Promote from candidate to anchor (anchor takes precedence)
-                self._remove_candidate_by_face_id(target, anchor_face_id)
+                removed = self._remove_candidate_by_face_id(target, anchor_face_id)
+                promotions.append({"index": original_candidates.index(removed), "entry": removed})
                 target_candidate_face_ids.discard(anchor_face_id)
                 if anchor_face_id not in target_anchor_face_ids:
                     target["anchor_ids"].append(anchor)
@@ -672,6 +682,7 @@ class IdentityRegistry:
         # Mark source as merged (soft delete)
         now = datetime.now(timezone.utc).isoformat()
         source["merged_into"] = actual_target_id
+        source["version_id"] += 1
         source["updated_at"] = now
 
         # State promotion: target gets max(target.state, source.state)
@@ -704,12 +715,13 @@ class IdentityRegistry:
                 "first_name": source.get("first_name", ""),
                 "last_name": source.get("last_name", ""),
             },
-            "target_snapshot_before": {
-                "anchor_count": len(target.get("anchor_ids", [])) - len(anchors_added),
-                "candidate_count": len(target.get("candidate_ids", [])) - len(candidates_added),
+            "target_snapshot_before": before,
+            "target_snapshot_after": {
                 "name": target.get("name"),
                 "state": target.get("state"),
+                "version_id": target["version_id"],
             },
+            "promoted_candidates": promotions,
             "faces_added": {
                 "anchors": anchors_added,
                 "candidates": candidates_added,
@@ -718,7 +730,7 @@ class IdentityRegistry:
             "direction_auto_corrected": direction_swapped,
             "merged_by": user_source,
         }
-        target.setdefault("merge_history", []).append(merge_history_entry)
+        target.setdefault("merge_history", []).append(deepcopy(merge_history_entry))
 
         # Record merge event in global history
         self._record_event(
@@ -776,9 +788,28 @@ class IdentityRegistry:
             "target_id": actual_target_id,
             "faces_merged": faces_merged,
             "direction_swapped": direction_swapped,
+            "merge_event_id": merge_history_entry["merge_event_id"],
         }
 
-    def undo_merge(self, identity_id: str, user_source: str) -> dict:
+    def _reviews_after_merge(self, identity_id: str, receipt: dict) -> list[dict]:
+        history = self.get_history(identity_id)
+        version = receipt.get("target_snapshot_after", {}).get("version_id")
+        if version is None:
+            # Legacy face-delta records can still link to the original audited merge.
+            merge_id = receipt.get("merge_event_id")
+            if not merge_id:
+                return []
+            for event in history:
+                if event.get("action") != ActionType.MERGE.value:
+                    continue
+                if (event.get("metadata") or {}).get("merge_event_id") == merge_id:
+                    version = event["previous_version_id"] + 1
+                    break
+            else:
+                return []
+        return [event for event in history if (event.get("previous_version_id") or 0) >= version]
+
+    def undo_merge(self, identity_id: str, user_source: str, merge_event_id: str = "") -> dict:
         """
         Undo the most recent merge on an identity.
 
@@ -806,7 +837,13 @@ class IdentityRegistry:
 
         # Get the most recent merge
         last_merge = merge_history[-1]
-        source_id = last_merge["source_id"]
+        if merge_event_id and last_merge.get("merge_event_id") != merge_event_id:
+            return {
+                "success": False,
+                "reason": "different_merge",
+                "message": "A different merge is now the latest one. Review that merge first.",
+            }
+        source_id = last_merge.get("source_id")
 
         # Verify source still exists
         source = self._identities.get(source_id)
@@ -821,30 +858,78 @@ class IdentityRegistry:
                 "message": "Cannot undo: this identity has been merged into another.",
             }
 
+        faces_added = last_merge.get("faces_added")
+        if (
+            not isinstance(faces_added, dict)
+            or not all(isinstance(faces_added.get(key), list) for key in ("anchors", "candidates", "negatives"))
+            or last_merge.get("merged_by") == "backfill_script"
+        ):
+            return {
+                "success": False,
+                "reason": "incomplete_merge_history",
+                "message": "The original merge did not record enough information to undo it.",
+            }
+        if source.get("merged_into") != identity_id:
+            return {"success": False, "reason": "source_changed", "message": "The source now belongs to another merge."}
+
+        # A later review can move a transferred face to a third person or explicitly
+        # confirm it on the target. Reactivating the source would create competing owners.
+        after = last_merge.get("target_snapshot_after", {})
+        later = self._reviews_after_merge(identity_id, last_merge)
+        source_faces = self._face_id_set(source["anchor_ids"] + source["candidate_ids"])
+        changed_faces = self._face_id_set([entry for event in later for entry in event.get("face_ids", [])])
+        renewed_negatives = set()
+        for event in later:
+            metadata = event.get("metadata") or {}
+            if reference := metadata.get("negative_ref"):
+                renewed_negatives.add(reference)
+            if other := metadata.get("rejected_identity_id"):
+                renewed_negatives.add(f"identity:{other}")
+        if (
+            source_faces & changed_faces
+            or not source_faces.issubset(self._face_id_set(target["anchor_ids"] + target["candidate_ids"]))
+            or any(entry not in target["anchor_ids"] for entry in faces_added["anchors"])
+            or any(entry not in target["candidate_ids"] for entry in faces_added["candidates"])
+        ):
+            return {
+                "success": False,
+                "reason": "face_review_after_merge",
+                "message": "A face assignment changed after this merge. Review that assignment before undoing.",
+            }
+
         faces_removed = 0
-        faces_added = last_merge.get("faces_added", {})
-
-        # Remove anchors that came from the merge (handle partial detach gracefully)
-        for anchor in faces_added.get("anchors", []):
-            if anchor in target["anchor_ids"]:
-                target["anchor_ids"].remove(anchor)
+        for key, additions in (("anchor_ids", faces_added["anchors"]), ("candidate_ids", faces_added["candidates"])):
+            for entry in additions:
+                target[key].remove(entry)
                 faces_removed += 1
+        for negative in faces_added["negatives"]:
+            if negative in target.get("negative_ids", []) and negative not in renewed_negatives:
+                target["negative_ids"].remove(negative)
+        for promotion in sorted(last_merge.get("promoted_candidates", []), key=lambda p: p["index"]):
+            target["candidate_ids"].insert(promotion["index"], promotion["entry"])
 
-        # Remove candidates that came from the merge
-        for candidate in faces_added.get("candidates", []):
-            if candidate in target["candidate_ids"]:
-                target["candidate_ids"].remove(candidate)
-                faces_removed += 1
-
-        # Remove negatives that came from the merge
-        for negative in faces_added.get("negatives", []):
-            neg_list = target.get("negative_ids", [])
-            if negative in neg_list:
-                neg_list.remove(negative)
+        # Old records calculated the alleged pre-merge name and state after updating
+        # them. Only receipts with actual before/after values can reverse those fields.
+        before = last_merge.get("target_snapshot_before", {})
+        if after and before:
+            for field in ("name", "state"):
+                if (
+                    field not in before
+                    or field not in after
+                    or after[field] == before[field]
+                    or target.get(field) != after[field]
+                ):
+                    continue
+                if field == "name" and any(event["action"] == ActionType.RENAME.value for event in later):
+                    continue
+                if field == "state" and any("new_state" in (event.get("metadata") or {}) for event in later):
+                    continue
+                target[field] = before[field]
 
         # Restore source identity (clear merged_into)
         now = datetime.now(timezone.utc).isoformat()
         source.pop("merged_into", None)
+        source["version_id"] += 1
         source["updated_at"] = now
 
         # Remove the merge_history entry
@@ -2089,20 +2174,7 @@ class IdentityRegistry:
         Returns:
             List of all face ID strings (anchors + candidates)
         """
-        identity = self.get_identity(identity_id)
-        face_ids = []
-
-        # Get anchor face IDs (handles both string and dict formats)
-        for anchor in identity["anchor_ids"]:
-            if isinstance(anchor, str):
-                face_ids.append(anchor)
-            elif isinstance(anchor, dict):
-                face_ids.append(anchor["face_id"])
-
-        # Add candidate face IDs
-        face_ids.extend(identity["candidate_ids"])
-
-        return face_ids
+        return self.get_anchor_face_ids(identity_id) + self.get_candidate_face_ids(identity_id)
 
     def search_identities(
         self,
