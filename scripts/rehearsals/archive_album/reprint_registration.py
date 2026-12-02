@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
+from scripts.curator_print_details import detail, register
 from scripts.curator_similar import _signature, similarity_distance
 
 
@@ -26,53 +27,6 @@ def corners(shape, box):
     w, h = x1 - x0, y1 - y0
     positions = {(x, y) for x in (0, width - w) for y in (0, height - h)}
     return [(x, y, x + w, y + h) for x, y in sorted(positions) if x + w <= x0 or y + h <= y0 or x >= x1 or y >= y1]
-
-
-def detail(image, box):
-    x0, y0, x1, y1 = box
-    grey = cv2.GaussianBlur(image[y0:y1, x0:x1], (0, 0), 1.4)
-    scale = 640 / max(grey.shape)
-    return cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA if scale <= 1 else cv2.INTER_LINEAR)
-
-
-def register(first, second):
-    sift = cv2.SIFT_create(nfeatures=1500)
-    a, ad = sift.detectAndCompute(first, None)
-    b, bd = sift.detectAndCompute(second, None)
-    if min(len(a), len(b)) < 2:
-        return {"suggest_copy_review": False, "mutual_matches": 0, "inliers": 0}, None
-
-    def matched(left, right):
-        pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(left, right, k=2)
-        return {(m.queryIdx, m.trainIdx) for m, n in pairs if m.distance < 0.75 * n.distance}
-
-    mutual = sorted(matched(ad, bd) & {(j, i) for i, j in matched(bd, ad)})
-    report = {"suggest_copy_review": False, "mutual_matches": len(mutual), "inliers": 0}
-    if len(mutual) < 3:
-        return report, None
-    xy = np.float32([a[i].pt for i, _ in mutual])
-    uv = np.float32([b[j].pt for _, j in mutual])
-    cv2.setRNGSeed(20261202)
-    transform, mask = cv2.estimateAffinePartial2D(xy, uv, method=cv2.RANSAC, ransacReprojThreshold=3)
-    if mask is None:
-        return report, None
-    keep = mask.ravel().astype(bool)
-    count = int(keep.sum())
-    report.update(inliers=count, inlier_fraction=count / len(mutual))
-    coverage, quadrants = [], []
-    for points, image in ((xy[keep], first), (uv[keep], second)):
-        h, w = image.shape
-        coverage.append(float(cv2.contourArea(cv2.convexHull(points))) / (h * w) if count >= 3 else 0)
-        quadrants.append(len({(bool(x >= w / 2), bool(y >= h / 2)) for x, y in points}))
-    report.update(
-        crop_hull_fractions=coverage,
-        occupied_quadrants=quadrants,
-        suggest_copy_review=count >= 12
-        and count / len(mutual) >= 0.60
-        and min(coverage) >= 0.08
-        and min(quadrants) >= 3,
-    )
-    return report, transform
 
 
 def _clothing_patch(image, box):

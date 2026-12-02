@@ -75,7 +75,7 @@ def _signature(path, _file_size, _mtime, _asset_sha256):
     return Signature(width / height, tuple((value - mean) / spread for value in samples), bits)
 
 
-def signature(item):
+def _on_source(item, extract):
     path = media_path(item.bundle.parent, f'originals/{item.primary["path"]}', {"originals"})
     if path is None:
         return None
@@ -83,7 +83,18 @@ def signature(item):
         info = path.stat()
     except OSError:
         return None
-    return _signature(path, info.st_size, info.st_mtime_ns, item.primary["sha256"])
+    return extract(path, info.st_size, info.st_mtime_ns, item.primary["sha256"])
+
+
+def signature(item):
+    return _on_source(item, _signature)
+
+
+def _method(framed):
+    if framed:
+        from scripts.curator_print_details import print_distance, source_features
+        return lambda item: _on_source(item, source_features), print_distance
+    return signature, similarity_distance
 
 
 def similarity_distance(first, second):
@@ -108,9 +119,10 @@ def eligible(first, second):
     )
 
 
-def search(desk, item, offset):
+def search(desk, item, offset, *, framed=False):
     """Compare a bounded chunk of distinct-byte photographic fronts."""
-    reference = signature(item)
+    describe, distance_between = _method(framed)
+    reference = describe(item)
     if reference is None:
         return [], 0, None, False
     deadline = time.monotonic() + SCAN_SECONDS
@@ -121,7 +133,7 @@ def search(desk, item, offset):
         if inspected and time.monotonic() >= deadline:
             break
         inspected += 1
-        distance = similarity_distance(reference, signature(candidate))
+        distance = distance_between(reference, describe(candidate))
         if distance is not None:
             matches.append((distance, candidate))
     next_offset = offset + inspected
@@ -159,13 +171,16 @@ def reviews(desk, item, candidates):
         return heads
 
 
-def record(desk, first, second, *, action, expected, reviewer, note="", manually_selected=False):
+def record(desk, first, second, *, action, expected, reviewer, note="", manually_selected=False, framed=False):
     if not eligible(first, second):
         raise ValueError("Choose two photographic scans with different bytes from this collection.")
     if action not in _DECISIONS:
         raise ValueError("Choose Same scan, Distinct scans or Undo.")
-    if not manually_selected and similarity_distance(signature(first), signature(second)) is None:
-        raise ValueError("This pair is no longer a suggested comparison.")
+    if not manually_selected:
+        describe, distance_between = _method(framed)
+        distance = distance_between(describe(first), describe(second))
+        if distance is None:
+            raise ValueError("This pair is no longer a suggested comparison.")
     if not all(desk.original(item, item.primary["asset_ref"]) for item in (first, second)):
         raise ValueError("An original failed its recorded checksum.")
     reviewer = label(reviewer, "Reviewer", required=True, limit=150)

@@ -212,3 +212,55 @@ def test_replay_indexes_existing_regions_without_overwriting_reviews(session, tm
     assert not comparison(desk, probe, probe.regions[1])[1]
     with pytest.raises(ValueError, match="crop changed"):
         desk.import_manifest(manifest, detector=detector, comparison_model="test-model")
+
+
+def test_other_reference_photos_follow_current_evidence_and_copy_groups(session):
+    from bs4 import BeautifulSoup
+    from scripts.curator_face_comparisons import comparison
+    from scripts.curator_similar import record
+
+    client, desk, _ = session
+    scans = seed(desk)
+    anchor, other, query = (scans[name] for name in ("anchor", "other", "unknown"))
+    other = desk.find(other.batch_id, other.photo_id)
+    first = "fixture:anchor"
+    region = other.regions[1]
+    desk.review(other, region, other.head(region)["revision"], "human_confirmed", "Album reader",
+                "A second signed photograph.", first)
+    query_region = query.regions[1]
+    path = "/face-comparisons?" + urlencode({"b": query.batch_id, "p": query.photo_id, "region": query_region})
+    (card,), _ = comparison(desk, query, query_region)
+    assert card.reference == first and card.item.key == anchor.key and card.count == 2
+    assert [c.item.key for c in card.other_photos] == [other.key]
+    doc = BeautifulSoup(client.get(path).text, "html.parser")
+    details = doc.select_one(".face-candidate details")
+    assert "A second signed photograph." in details.get_text()
+    form = {n["name"]: n["value"] for n in doc.select(".face-candidate input[name]")}
+    assert form["other_sources"] == card.other_sources_token
+    record(desk, anchor, other, action="same_scan", expected=None, reviewer="Print curator", manually_selected=True)
+    assert client.post("/face-comparisons", data={**form, "action": "confirm", "evidence": "Earlier note."},
+                       headers=HEADERS).status_code == 400
+    card, = comparison(CuratorWorkspace(desk.workspace), query, query_region)[0]
+    assert card.item.key == anchor.key and not card.other_photos and card.count == 2
+    folded = BeautifulSoup(client.get(path).text, "html.parser")
+    assert "2 confirmed regions · 1 source group after grouping known copies" in folded.get_text()
+    copy_record = folded.select_one(".face-candidate details")
+    assert "1 more source record" in copy_record.get_text()
+    assert "A second signed photograph." in copy_record.get_text()
+    assert not desk.find(query.batch_id, query.photo_id).head(query_region)
+
+
+def test_vectors_without_a_model_remain_manual_and_cannot_be_rebranded(session):
+    from scripts.curator_face_comparisons import _profile, _vectors, comparison
+
+    _, desk, _ = session
+    scans = seed(desk)
+    item = scans["unknown"]
+    with _vectors(item.bundle, write=True) as db:
+        db.execute("DELETE FROM profile")
+    cards, scored = comparison(desk, item, item.regions[1])
+    assert len(cards) == 2 and not scored
+    with _vectors(item.bundle, write=True) as db:
+        with pytest.raises(ValueError, match="without a model profile"):
+            _profile(db, "replacement")
+        assert db.execute("SELECT count(*) FROM vector").fetchone()[0] == 3

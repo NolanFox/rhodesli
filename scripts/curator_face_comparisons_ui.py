@@ -9,6 +9,7 @@ from starlette.routing import Route
 from scripts.curator_desk_ui import e, hidden, item_url, media_url, shell
 from scripts.curator_evidence_ui import _return_path
 from scripts.curator_face_comparisons import comparison, set_dismissed
+from scripts.curator_scan_vectors_ui import preparation_panel
 from scripts.curator_genealogy import lookup_person
 
 PATH = "/face-comparisons"
@@ -40,6 +41,48 @@ def _picture(item, region, label):
             f'<span>{e(label)} <span aria-hidden="true">↗</span></span></a></figure>')
 
 
+def _source_credit(credit):
+    caption, separator, url = credit.rpartition(" · ")
+    if url.startswith("https://") and not any(char.isspace() for char in url):
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        if host:
+            return (f'{e(caption + separator)}<a class="face-source-link" href="{e(url)}" '
+                    f'target="_blank" rel="noopener noreferrer">Open source at {e(host)}</a>')
+    return e(credit)
+
+
+def _reference_source(item, anchor):
+    source = item_url(anchor.item, {"collection": item.collection_ref}, anchor="#review-" + anchor.region)
+    return (f'<p><a class="face-source-link" href="{e(source)}" target="_blank" rel="noopener">'
+            f'Open reference photo · {e(anchor.item.display_title)}</a></p>'
+            f'<p>{e(anchor.head["evidence"])}</p><p class="muted">Confirmed by {e(anchor.head["reviewer"])}'
+            f' · {_source_credit(anchor.item.primary["source"])}</p>')
+
+
+def _print_sources(item, card):
+    if not card.other_prints:
+        return ""
+    records = "".join(_reference_source(item, row) for row in card.other_prints)
+    label = "record" if len(card.other_prints) == 1 else "records"
+    return (f'<details><summary>See {len(card.other_prints)} more source {label} for this photograph</summary>'
+            f'{records}</details>')
+
+
+def _other_photos(item, region, card):
+    if not card.other_photos:
+        return ""
+    pictures = "".join(
+        f'<div class="reference-photo"><div class="face-pair">{_picture(item, region, "Region under review")}'
+        f'{_picture(anchor.item, anchor.region, "Other confirmed reference")}</div>'
+        f'{_reference_source(item, anchor)}{_print_sources(item, anchor)}</div>' for anchor in card.other_photos
+    )
+    label = "reference" if len(card.other_photos) == 1 else "references"
+    return f'<details><summary>View {len(card.other_photos)} other {label} for this person</summary>{pictures}</details>'
+
+
 def _card(desk, item, region, card, csrf, back, mode):
     person = lookup_person(desk.workspace, item.collection_ref, card.reference)
     name = person["name"] if person else card.reference
@@ -48,11 +91,13 @@ def _card(desk, item, region, card, csrf, back, mode):
               "reference": card.reference, "anchor_b": card.item.batch_id, "anchor_p": card.item.photo_id,
               "anchor_region": card.region, "anchor_revision": card.head["revision"], "decision_revision": card.decision_revision or "",
               "csrf": csrf, "return_to": back, "mode": mode}
-    source = item_url(card.item, {"collection": item.collection_ref}, anchor="#review-" + card.region)
+    fields["other_sources"] = card.other_sources_token
     info = (f'Visual distance {card.distance:.3f} · lower is closer' if card.distance is not None
             else "Reference for manual comparison")
     if card.count > 1:
-        info += f" · {card.count} confirmed regions"
+        total = len(card.other_photos) + 1
+        label = "source group" if total == 1 else "source groups"
+        info += f" · {card.count} confirmed regions · {total} {label} after grouping known copies"
     decide = (
         '<button class="button secondary" name="action" value="restore">Restore candidate</button>'
         if card.dismissed else
@@ -65,8 +110,7 @@ def _card(desk, item, region, card, csrf, back, mode):
         decide = '<p class="status">Current identification</p>'
     return f'''<article class="panel face-candidate"><h2>{e(name)}</h2><p class="muted">{e(info)}</p>
 <div class="face-pair">{_picture(item, region, "Region under review")}{_picture(card.item, card.region, "Confirmed reference")}</div>
-<p><a class="face-source-link" href="{e(source)}" target="_blank" rel="noopener">Open reference photo · {e(card.item.display_title)}</a></p>
-<p>{e(card.head["evidence"])}</p><p class="muted">Confirmed by {e(card.head["reviewer"])} · {e(card.item.primary["source"])}</p>
+{_reference_source(item, card)}{_print_sources(item, card)}{_other_photos(item, region, card)}
 <form action="{PATH}" method="post" class="stack">{"".join(hidden(k, v) for k, v in fields.items())}
 <label>Reviewer<input name="reviewer" value="{e(item.reviewer)}" required maxlength="150"></label>{decide}</form></article>'''
 
@@ -113,6 +157,7 @@ def get(request):
            "Compare the crops and the source behind each confirmation. These references have no visual ranking.")
     return HTMLResponse(shell("Compare faces", f'''<div class="page-heading face-heading"><div><a class="face-return" href="{e(back)}">Return to this region</a>
 <h1>Compare faces</h1><p>{e(item.display_title)} · Region {item.regions.index(region)}</p></div></div>
+{preparation_panel(item, region, back, request.app.state.csrf)}
 <p>{tip}</p><nav class="quick-actions face-views" aria-label="Face comparisons">{nav}</nav>
 <section class="stack">{cards}</section><nav class="inline">{pages}</nav>''', message=notice))
 
@@ -128,6 +173,7 @@ def _save(desk, form):
         head = item.head(region)
         if (card is None or (card.item.batch_id, card.item.photo_id, card.region, card.head["revision"]) !=
                 tuple(value(form, k) for k in ("anchor_b", "anchor_p", "anchor_region", "anchor_revision"))
+                or value(form, "other_sources") != card.other_sources_token
                 or value(form, "revision") != (head["revision"] if head else "")
                 or value(form, "decision_revision") != str(card.decision_revision or "")):
             raise ValueError("The comparison or its source changed. Reopen this region before saving.")

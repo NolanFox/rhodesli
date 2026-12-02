@@ -29,9 +29,12 @@ def _key(item, asset):
 
 def status(item, asset):
     """Check the inherited lock. The child may have outlived the server that launched it."""
+    return worker_status(item.bundle.parents[2], _key(item, asset))
+
+
+def worker_status(workspace, expected_key):
     from scripts.curator_workspace import CuratorWorkspace
 
-    workspace = item.bundle.parents[2]
     path = workspace / _LOCK
     if not path.exists():
         return "idle"
@@ -42,8 +45,8 @@ def status(item, asset):
         try:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            return "running" if key == _key(item, asset) else "busy"
-    return "ended" if key == _key(item, asset) else "idle"
+            return "running" if key == expected_key else "busy"
+    return "ended" if key == expected_key else "idle"
 
 
 def progress(item, asset, digest):
@@ -75,32 +78,37 @@ def start_locked(desk, item, asset, digest):
     if not detector_installed():
         raise ValueError("The local detector is unavailable on this Mac. You can still mark a person manually.")
 
+    args = [
+        sys.executable,
+        "-m",
+        "scripts.curator_region_hints",
+        "--workspace",
+        str(desk.workspace),
+        "--batch",
+        item.batch_id,
+        "--photo",
+        item.photo_id,
+        "--asset",
+        asset["asset_ref"],
+        "--expected-sha256",
+        digest,
+        "--timeout",
+        str(_DEADLINE_SECONDS),
+        "--execute",
+    ]
+    launch_worker(desk, _key(item, asset), args)
+
+
+def launch_worker(desk, key, args):
+    """Reserve the existing detached CPU slot. Caller holds the desk write lock."""
     descriptor = os.open(desk.workspace / _LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "r+b", buffering=0) as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return
-        lock.write(_key(item, asset))
+            return False
+        lock.write(key)
         os.fsync(descriptor)
-        args = [
-            sys.executable,
-            "-m",
-            "scripts.curator_region_hints",
-            "--workspace",
-            str(desk.workspace),
-            "--batch",
-            item.batch_id,
-            "--photo",
-            item.photo_id,
-            "--asset",
-            asset["asset_ref"],
-            "--expected-sha256",
-            digest,
-            "--timeout",
-            str(_DEADLINE_SECONDS),
-            "--execute",
-        ]
         try:
             child = _launch(
                 args,
@@ -112,7 +120,8 @@ def start_locked(desk, item, asset, digest):
                 start_new_session=True,
             )
         except OSError:
-            raise ValueError("The detector process could not start. Reopen the scan to retry.") from None
+            raise ValueError("The local worker could not start. Reopen the scan to retry.") from None
         # Closing the parent's duplicate preserves the lock in the detached child.
         # Exiting or reaching the CLI's deadline releases it without a stale PID.
     Thread(target=child.wait, daemon=True).start()
+    return True

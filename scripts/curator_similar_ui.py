@@ -1,5 +1,6 @@
 """Optional local review of scans with similar whole-image signatures."""
 
+from importlib.util import find_spec
 from urllib.parse import urlencode
 
 from starlette.concurrency import run_in_threadpool
@@ -34,7 +35,7 @@ def _picture(item, loading):
 </figure>'''
 
 
-def _card(item, candidate, head, csrf, offset, loading, back, manual):
+def _card(item, candidate, head, csrf, offset, loading, back, manual, framed):
     state = _STATES[head["decision"]] if head else "Unreviewed"
     reviewer = head["reviewer"] if head and head["decision"] != "pending" else item.reviewer
     note = head["note"] if head and head["decision"] != "pending" else ""
@@ -42,6 +43,8 @@ def _card(item, candidate, head, csrf, offset, loading, back, manual):
         "b": item.batch_id, "p": item.photo_id, "target_batch": candidate.batch_id, "target_photo": candidate.photo_id,
         "csrf": csrf, "revision": head["revision"] if head else "", "offset": offset, "back": back,
     }
+    if framed:
+        fields["framed"] = "1"
     if manual:
         fields["manual"] = "1"
     shared = "".join(hidden(key, value) for key, value in fields.items())
@@ -112,6 +115,10 @@ def get(request):
         return _choose(desk, item, values, back)
     offset = _offset(values)
     manual = "target_batch" in values or "target_photo" in values
+    framed = values.get("framed") == "1" and not manual
+    detail_available = find_spec("cv2") is not None
+    if framed and not detail_available:
+        raise HTTPException(400, "The local print-detail matcher is unavailable. Use the ordinary scan search.")
     next_offset = None
     if manual:
         candidate = requested_item(desk, values, batch="target_batch", photo="target_photo")
@@ -121,18 +128,26 @@ def get(request):
         description = "You selected these two scans."
         empty = ""
     else:
-        matches, scanned, next_offset, suitable = search(desk, item, offset)
+        matches, scanned, next_offset, suitable = search(desk, item, offset, framed=framed)
         description = f"Scans checked on this page: {scanned}"
+        if framed:
+            description += " · Comparing printed details across crops and mounts"
         empty = ("<p>No possible copies in this group of scans.</p>" if suitable else
                  "<p>This scan has too little detail or could not be read for comparison.</p>")
     heads = reviews(desk, item, [candidate for _, candidate in matches])
     cards = "".join(
         _card(item, candidate, heads.get(candidate.key), request.app.state.csrf, offset,
-              "eager" if index == 0 else "lazy", back, manual)
+              "eager" if index == 0 else "lazy", back, manual, framed)
         for index, (_, candidate) in enumerate(matches)
     )
-    more = (f'<a class="button secondary" href="{_PATH}?{e(_query(item, offset=next_offset, back=back))}">Search more scans</a>'
+    method = {"framed": "1"} if framed else {}
+    more = (f'<a class="button secondary" href="{_PATH}?{e(_query(item, offset=next_offset, back=back, **method))}">Search more scans</a>'
             if next_offset is not None else "")
+    wider = ""
+    if not manual and detail_available:
+        other = _query(item, back=back) if framed else _query(item, back=back, framed="1")
+        label = "Find similarly framed scans" if framed else "Search for cropped or mounted prints"
+        wider = f'<a class="button secondary" href="{_PATH}?{e(other)}">{label}</a>'
     chooser = _query(item, choose="1", back=back)
     status = "Comparison review saved." if request.query_params.get("saved") == "1" else ""
     return HTMLResponse(shell("Possible copies", f'''
@@ -147,7 +162,7 @@ def get(request):
 <div class="page-heading compare-heading"><div><a href="{e(back)}">Return to this scan</a><h1>Possible copies</h1>
 <p>{e(item.title)} · {e(item.collection)}</p>
 <p>Record whether the scans reproduce the same photograph.</p>
-<p class="muted">{description}</p><a class="button secondary" href="{_PATH}?{e(chooser)}">Choose another scan</a></div></div>
+<p class="muted">{description}</p><a class="button secondary" href="{_PATH}?{e(chooser)}">Choose another scan</a> {wider}</div></div>
 <div class="stack">{cards or empty}{more}</div>''', message=status))
 
 
@@ -165,10 +180,13 @@ def _save(desk, form):
         if not eligible(item, candidate):
             raise HTTPException(404, "This comparison is unavailable.")
         manual = value(form, "manual") == "1"
+        framed = value(form, "framed") == "1" and not manual
         record(desk, item, candidate, action=action, expected=int(revision) if revision else None,
                reviewer=value(form, "reviewer") or (item.reviewer if action == "undo" else ""),
-               note=value(form, "note"), manually_selected=manual)
+               note=value(form, "note"), manually_selected=manual, framed=framed)
     target = {"target_batch": candidate.batch_id, "target_photo": candidate.photo_id} if manual else {}
+    if framed:
+        target["framed"] = "1"
     return RedirectResponse(f"{_PATH}?{_query(item, offset=offset, saved=1, back=value(form, 'back')[:3000], **target)}", 303)
 
 

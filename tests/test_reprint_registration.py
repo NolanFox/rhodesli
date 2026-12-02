@@ -22,3 +22,16 @@ def test_geometry_ignores_overlapping_controls_and_reports_missing_detail():
     assert bounds == (0, 0, 100, 100) and corners((100, 100), bounds) == []
     blank = np.zeros((50, 50), dtype=np.uint8)
     assert clothing_registration([blank, blank], [(10, 10, 45, 49)] * 2)["reason"] == "garment region outside source"
+
+
+def test_shared_decorative_mount_does_not_suggest_distinct_inset_prints():
+    from scripts.curator_print_details import features, print_distance, register_features
+
+    rng = np.random.default_rng(443)
+    first = rng.integers(0, 256, (500, 500), dtype=np.uint8)
+    second = first.copy()
+    second[105:395, 105:395] = rng.integers(0, 256, (290, 290), dtype=np.uint8)
+    a, b = features(first), features(second)
+    measured, _ = register_features(a, b)
+    assert measured["suggest_copy_review"] and measured["central_inliers"] == 0
+    assert print_distance(a, b) is None and print_distance(a, a) is not None

@@ -1,7 +1,7 @@
 """Private collection-scoped face references and opt-in, fingerprinted visual retrieval."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import file_digest, sha256
 from importlib.metadata import version
@@ -61,7 +61,11 @@ def _unit_vector(value):
 
 def _profile(db, model):
     row = db.execute("SELECT model FROM profile").fetchone()
+    if not model or not model.strip():
+        raise ValueError("Choose a known local model before indexing.")
     if row is None:
+        if db.execute("SELECT 1 FROM vector LIMIT 1").fetchone():
+            raise ValueError("This batch has vectors without a model profile. Its visual index was preserved.")
         db.execute("INSERT INTO profile VALUES (?)", (model,))
     elif row["model"] != model:
         raise ValueError("This batch uses a different local model. Its existing visual index was preserved.")
@@ -117,12 +121,14 @@ def _selected_vectors(bundle, regions):
         if db is None:
             return "", {}
         profile = db.execute("SELECT model FROM profile").fetchone()
+        if not profile or not profile["model"].strip():
+            return "", {}
         vectors = {}
         for item, region in regions:
             row = db.execute("SELECT crop_sha256, value FROM vector WHERE region=?", (region,)).fetchone()
             if row and (crop := _crop(item, region)) and sha256(crop).hexdigest() == row["crop_sha256"]:
                 vectors[region] = _unit_vector(np.frombuffer(row["value"], dtype="<f4"))
-        return profile["model"] if profile else "", vectors
+        return profile["model"], vectors
 
 
 def index_count(bundle):
@@ -137,16 +143,29 @@ class Candidate:
     head: dict
     reference: str
     count: int = 1
+    other_photos: list["Candidate"] = field(default_factory=list)
+    other_prints: list["Candidate"] = field(default_factory=list)
     distance: float | None = None
     dismissed: bool = False
     decision_revision: int | None = None
+
+    @property
+    def other_sources_token(self):
+        if not self.other_photos and not self.other_prints:
+            return ""
+        revisions = [
+            [(row.item.key, row.item.primary["sha256"], row.region, row.head["revision"])
+             for row in [source, *source.other_prints]]
+            for source in [self, *self.other_photos]
+        ]
+        return sha256(json.dumps(revisions).encode()).hexdigest()
 
 
 def _decisions(bundle, write=False):
     return local_database(bundle, "face-comparisons.sqlite3", _DECISIONS, {}, write=write, version=1)
 
 
-def _same_capture(desk, item, collection):
+def _capture_groups(desk, item, collection):
     """Follow active, source-bound reprint decisions. Exact copies share a digest."""
     from scripts.curator_similar import _LEDGER, _SCHEMA, _members
 
@@ -169,13 +188,21 @@ def _same_capture(desk, item, collection):
                 left, right = a.primary["sha256"], b.primary["sha256"]
                 neighbors[left].add(right)
                 neighbors[right].add(left)
-    digests = {item.primary["sha256"]}
-    remaining = list(digests)
-    while remaining:
-        new = neighbors[remaining.pop()] - digests
-        digests.update(new)
-        remaining.extend(new)
-    return {entry.key for entry in collection if entry.primary["sha256"] in digests}
+    # Give every connected source digest the same representative, including
+    # exact-file duplicates on different intake records.
+    groups = {}
+    for entry in collection:
+        digest = entry.primary["sha256"]
+        if digest in groups:
+            continue
+        groups[digest] = digest
+        pending = [digest]
+        while pending:
+            for neighbor in neighbors[pending.pop()]:
+                if neighbor not in groups:
+                    groups[neighbor] = digest
+                    pending.append(neighbor)
+    return {entry.key: groups[entry.primary["sha256"]] for entry in collection}
 
 
 def comparison(desk, item, region):
@@ -185,7 +212,7 @@ def comparison(desk, item, region):
     profile, vectors = _selected_vectors(item.bundle, [(item, region)])
     probe = vectors.get(region)
     collection = [entry for entry in desk.items() if entry.collection_ref == item.collection_ref and not entry.is_companion]
-    same_scan = _same_capture(desk, item, collection)
+    capture = _capture_groups(desk, item, collection)
     # Another mark on this item identifies a different region. A reprint may
     # label the probe itself; it says nothing about a person's other captures.
     excluded = {
@@ -196,7 +223,7 @@ def comparison(desk, item, region):
     anchors = defaultdict(list)
     by_bundle = defaultdict(list)
     for entry in collection:
-        if entry.key in same_scan:
+        if capture[entry.key] == capture[item.key]:
             continue
         for r in entry.regions[1:]:
             head = entry.head(r)
@@ -219,7 +246,16 @@ def comparison(desk, item, region):
                     c.distance = compute_min_distance(probe, [gallery[c.region]])
     candidates = []
     for rows in anchors.values():
-        best = min(rows, key=lambda c: (c.distance is None, c.distance or 0, c.item.display_title, c.region))
+        rows.sort(key=lambda c: (c.distance is None, c.distance or 0, c.item.display_title, c.region))
+        photos = {}
+        for row in rows:
+            group = capture[row.item.key]
+            if group in photos:
+                photos[group].other_prints.append(row)
+            else:
+                photos[group] = row
+        best, *other_photos = photos.values()
+        best.other_photos = other_photos
         best.count = len(rows)
         candidates.append(best)
     with _decisions(item.bundle) as db:

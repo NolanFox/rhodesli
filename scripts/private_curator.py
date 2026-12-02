@@ -350,6 +350,7 @@ def create_app(workspace, *, port, access_key=None):
     from scripts.curator_similar_ui import similar_routes
     from scripts.curator_face_comparisons_ui import face_comparison_routes
     from scripts.curator_regions_ui import region_routes
+    from scripts.curator_scan_vectors_ui import preparation_routes
 
     app = Starlette(
         routes=[
@@ -373,6 +374,7 @@ def create_app(workspace, *, port, access_key=None):
             *similar_routes(),
             *region_routes(),
             *face_comparison_routes(),
+            *preparation_routes(),
         ],
         middleware=[Middleware(LocalBoundary, port=port)],
     )
