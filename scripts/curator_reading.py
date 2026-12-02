@@ -27,17 +27,13 @@ LANGUAGES = {
     "pl-PL": "Polish", "pt-BR": "Portuguese", "ru-RU": "Russian", "es-ES": "Spanish",
     "tr-TR": "Turkish", "uk-UA": "Ukrainian",
 }
-QUESTIONS = {
-    "date": "What does the date “{}” refer to in this album?",
-    "place": "Which place did the writer mean by “{}”?",
-    "event": "What occasion did the writer mean by “{}”?",
-}
+CLUE_KINDS = ("date", "place", "event")
 CLUE_SCHEMA = {
     "type": "object", "properties": {"clues": {
         "type": "array", "maxItems": 3, "items": {
             "type": "object", "properties": {
                 "quote": {"type": "string", "minLength": 1, "maxLength": 160},
-                "kind": {"type": "string", "enum": list(QUESTIONS)},
+                "kind": {"type": "string", "enum": list(CLUE_KINDS)},
             }, "required": ["quote", "kind"], "additionalProperties": False,
         },
     }}, "required": ["clues"], "additionalProperties": False,
@@ -205,12 +201,13 @@ def quoted_clues(text, result):
     if not isinstance(clues, list) or len(clues) > 3:
         raise ValueError("The model returned an unreadable draft. No questions were added.")
     accepted = []
+    seen = set()
     for clue in clues:
         if not isinstance(clue, dict):
             continue
         quote, kind = clue.get("quote"), clue.get("kind")
         if (isinstance(quote, str) and quote.strip() and len(quote) <= 160 and quote in text
-                and isinstance(kind, str) and kind in QUESTIONS):
+                and isinstance(kind, str) and kind in CLUE_KINDS):
             if kind == "date":
                 dates = list(_DATE.finditer(quote))
                 if len(dates) == 1 and dates[0].group() != quote:
@@ -218,9 +215,22 @@ def quoted_clues(text, result):
                     # a mixed excerpt if it contains a clearly recognized full date.
                     if not dates[0].group().isdigit():
                         quote = dates[0].group()
-            if (quote, kind) not in accepted:
+            if quote not in seen:
                 accepted.append((quote, kind))
+                seen.add(quote)
     return accepted, len(clues) - len(accepted)
+
+
+def question_for_quote(quote):
+    """A literal match verifies the words. The model's category is only a guess."""
+    dates = list(_DATE.finditer(quote))
+    if len(dates) == 1:
+        candidate = dates[0].group()
+        # Catalog transcriptions often mark line breaks with a spaced slash.
+        lines = re.split(r"\s+/\s+|\n", quote)
+        if any(line.strip() == candidate for line in lines):
+            return f"If “{candidate}” is a date, what might it refer to here?"
+    return f"What might “{quote}” refer to? Which other source could help you check?"
 
 
 def run_text_model(text, work, instruction, schema):
@@ -313,11 +323,11 @@ def draft_questions(item, revision):
     with TemporaryDirectory(dir=item.bundle.parent) as draft:
         clues, omitted = generate_clues(words, Path(draft))
     verify_version(item, revision)
-    method = f"Qwen2.5-1.5B-Instruct Q4_K_M {MODEL_SHA[:12]}, llama.cpp b12900, clue prompt 1, quote filter 2"
-    for quote, kind in clues:
+    method = f"Qwen2.5-1.5B-Instruct Q4_K_M {MODEL_SHA[:12]}, llama.cpp b12900, clue prompt 1, quote filter 3, question wording 2"
+    for quote, _kind in clues:
         record(item, source_photo_id=row["source_photo_id"], source_asset_ref=row["source_asset_ref"],
                kind="question", locator=f"Reviewed transcription {row['id']}, revision {revision}",
-               verbatim=quote, interpretation=QUESTIONS[kind].format(quote), method=method,
+               verbatim=quote, interpretation=question_for_quote(quote), method=method,
                parent_proposal_id=row["id"], parent_revision=row["decision"]["revision"])
     label = "question is" if len(clues) == 1 else "questions are"
     message = f"{len(clues)} source-quoted {label} available for review."
