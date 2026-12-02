@@ -37,7 +37,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_dir", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--panel", choices=("civil_war", "civil_war_extension", "barnes_siblings", "rkd_figures"), default="civil_war")
+    parser.add_argument(
+        "--panel",
+        choices=("civil_war", "civil_war_extension", "barnes_siblings", "clara_barton", "rkd_figures"),
+        default="civil_war",
+    )
     args = parser.parse_args()
     os.environ["NO_ALBUMENTATIONS_UPDATE"] = "1"
     with Path(__file__).with_name(f"{args.panel}.tsv").open(encoding="utf-8", newline="") as handle:
