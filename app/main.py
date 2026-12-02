@@ -64,6 +64,7 @@ project_root = Path(__file__).resolve().parent.parent
 from core.registry import IdentityRegistry, IdentityState
 from core.config import (
     HOST,
+    existing_archive_host,
     PORT,
     DEBUG,
     PROCESSING_ENABLED,
@@ -258,6 +259,11 @@ def posthog_capture(event: str, distinct_id: str = "server", properties: dict | 
 @asynccontextmanager
 async def lifespan(app):
     """Lifespan context manager replacing deprecated @app.on_event("startup"/"shutdown")."""
+    if existing_archive_host():
+        # Hosted startup must preserve retained uploads, mirrors and identity decisions.
+        logging.info("Serving the existing archive without startup repairs or backup rotation.")
+        yield
+        return
     await startup_event()
     yield
     await shutdown_event()
@@ -811,7 +817,10 @@ class CommunityMiddleware(BaseHTTPMiddleware):
 
 from starlette.middleware.gzip import GZipMiddleware
 
+from app.paused_intake import PausedIntakeMiddleware
+
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(PausedIntakeMiddleware)
 app.add_middleware(CommunityMiddleware)
 
 
@@ -8187,14 +8196,14 @@ if __name__ == "__main__":
         print("[data] WARNING: photo_index.json not found")
 
     # Ensure staging directory exists for production uploads
-    staging_dir = data_path / "staging"
-    staging_dir.mkdir(parents=True, exist_ok=True)
+    if not existing_archive_host():
+        (data_path / "staging").mkdir(parents=True, exist_ok=True)
 
     # Eagerly load hybrid models at startup to avoid 502 timeout on first request.
     # Only load det_500m + w600k_r50 (hybrid path) — NOT full buffalo_l FaceAnalysis,
     # which would double memory usage and OOM on Railway 512MB (AD-119).
     # buffalo_l FaceAnalysis is lazy-loaded only if hybrid models are unavailable.
-    if PROCESSING_ENABLED:
+    if PROCESSING_ENABLED and not existing_archive_host():
         import time as _startup_time
 
         try:
