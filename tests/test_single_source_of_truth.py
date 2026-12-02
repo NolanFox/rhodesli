@@ -144,7 +144,7 @@ class TestLoadRegistrySingleSource:
 class TestSaveRegistryPreservesInvalidation:
     """Verify save_registry() preserves smart cache invalidation from Session 111f."""
 
-    def test_save_registry_writes_to_supabase(self):
+    def test_save_registry_writes_to_supabase(self, tmp_path):
         """When DATA_SOURCE=postgres, save_registry() writes to Supabase.
         Session 129: sync_identity_overrides removed — caused stale data overwrites."""
         import app.main as main_mod
@@ -157,7 +157,7 @@ class TestSaveRegistryPreservesInvalidation:
 
         with (
             patch.object(main_mod, "DATA_SOURCE", "postgres"),
-            patch.object(registry, "save"),  # Mock JSON save
+            patch.object(main_mod, "REGISTRY_PATH", tmp_path / "identities.json"),
             patch("app.supabase_data.shadow_write_identities_batch", mock_shadow),
             patch("app.identity_routes.invalidate_neighbors_cache", MagicMock()),
             patch("app.cluster_review_routes.invalidate_cluster_review_caches", MagicMock()),
@@ -167,7 +167,7 @@ class TestSaveRegistryPreservesInvalidation:
         assert result is True
         mock_shadow.assert_called_once()
 
-    def test_save_registry_surgical_invalidation_preserved(self):
+    def test_save_registry_surgical_invalidation_preserved(self, tmp_path):
         """Smart cache invalidation from Session 111f is called with changed_ids."""
         import app.main as main_mod
 
@@ -180,7 +180,7 @@ class TestSaveRegistryPreservesInvalidation:
 
         with (
             patch.object(main_mod, "DATA_SOURCE", "postgres"),
-            patch.object(registry, "save"),
+            patch.object(main_mod, "REGISTRY_PATH", tmp_path / "identities.json"),
             patch("app.supabase_data.shadow_write_identities_batch", MagicMock()),
             patch("app.supabase_data.sync_identity_overrides", MagicMock()),
             patch("app.identity_routes.invalidate_neighbors_cache", mock_neighbors),

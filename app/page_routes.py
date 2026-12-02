@@ -3086,7 +3086,18 @@ def get(
             // Undo stack: stores last 10 actions for Z-key undo
             if (!window._undoStack) window._undoStack = [];
 
-            // Capture undo data before HTMX actions fire
+            function rememberUndo(entry) {
+                window._undoStack.push(entry);
+                if (window._undoStack.length > 10) window._undoStack.shift();
+            }
+
+            // A merge can fail or reverse direction. Use the server's accepted pair.
+            document.addEventListener('skippedPersonMerged', function(e) {
+                rememberUndo({type: 'merge', url: e.detail.undoUrl, returnUrl: e.detail.returnUrl,
+                              reviewUrl: e.detail.reviewUrl});
+            });
+
+            // Skip and rejection controls carry their own recovery addresses.
             document.addEventListener('click', function(e) {
                 var btn = e.target.closest('[data-undo-type]');
                 if (btn) {
@@ -3096,8 +3107,7 @@ def get(
                         identity: btn.getAttribute('data-undo-identity') || '',
                         ts: Date.now()
                     };
-                    window._undoStack.push(undoInfo);
-                    if (window._undoStack.length > 10) window._undoStack.shift();
+                    rememberUndo(undoInfo);
                 }
             }, true);
 
@@ -3154,8 +3164,25 @@ def get(
                         // Legacy skip (skipped focus mode): no restore URL, navigate
                         // back to the skipped identity so admin can re-review.
                         window.location.href = '/?section=skipped&view=focus&current=' + last.identity;
-                    } else if (last.url) {
-                        // Merge/reject undo: POST to undo endpoint, then reload focus on that identity
+                    } else if (last.type === 'merge' && last.reviewUrl) {
+                        function showMergeWarning() {
+                            var container = document.getElementById('toast-container');
+                            var warning = document.createElement('p');
+                            warning.setAttribute('role', 'alert');
+                            warning.className = 'bg-amber-500 text-black px-4 py-3 rounded';
+                            var review = document.createElement('a');
+                            review.href = last.reviewUrl;
+                            review.textContent = 'Review last merge';
+                            review.className = 'underline';
+                            warning.append('Could not verify this undo. ', review);
+                            (container || document.body).appendChild(warning);
+                        }
+                        fetch(last.url, {method: 'POST', headers: {'HX-Request': 'true'}}).then(function(r) {
+                            if (r.ok) window.location.href = last.returnUrl;
+                            else showMergeWarning();
+                        }).catch(showMergeWarning);
+                    } else if (last.url && last.type !== 'merge') {
+                        // Rejection undo: return to the restored suggestion.
                         fetch(last.url, {method: 'POST', headers: {'HX-Request': 'true'}}).then(function() {
                             window.location.href = '/?section=skipped&view=focus&current=' + last.identity;
                         });

@@ -516,7 +516,11 @@ app, rt = fast_app(
         # Global: intercept HTMX 401 responses to show login modal instead of swapping content
         Script("""
             document.addEventListener('htmx:beforeSwap', function(evt) {
-                if (evt.detail.xhr.status === 401) {
+                var xhr = evt.detail.xhr;
+                if ([409, 503].includes(xhr.status) && xhr.getResponseHeader('HX-Retarget') === '#toast-container') {
+                    evt.detail.shouldSwap = true;
+                }
+                if (xhr.status === 401) {
                     evt.detail.shouldSwap = false;
                     var modal = document.getElementById('login-modal');
                     if (modal) {
@@ -1712,7 +1716,7 @@ def load_registry():
     return IdentityRegistry()
 
 
-def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
+def save_registry(registry, confirmed_identity_info=None, changed_ids=None, *, postgres_committed=False):
     """Save registry with atomic write + sync to Supabase (AD-135).
 
     When DATA_SOURCE=postgres (default), writes Supabase synchronously + JSON as backup.
@@ -1732,8 +1736,9 @@ def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
     """
     global _registry_cache, _registry_cache_key, _registry_cache_ts
     # Repopulate cache with the registry we just saved (avoid redundant reload)
-    _registry_cache = registry
-    _registry_cache_ts = time.time()
+    if DATA_SOURCE != "postgres":
+        _registry_cache = registry
+        _registry_cache_ts = time.time()
     # Keep cache_key — it will match on next load
 
     # Clear face-identity lookup cache so get_identity_for_face() rebuilds it
@@ -1784,60 +1789,84 @@ def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
     _community_identity_ids_cache = {}
     _community_ids_cache_ts = 0.0
 
-    # JSON backup in background thread (Postgres is source of truth — PRD-051).
-    # Session 134 perf fix: serialize to JSON string synchronously (cheap) instead
-    # of deepcopy (expensive ~20-50ms for 3400 identities). Write string in bg thread.
-    # Guard: skip when registry._identities is not a real dict (test environment mocks).
-    import threading as _threading
+    # Capture the destination now. A background job must never look up a different
+    # collection or test directory after its request has ended.
+    mirror_path = Path(REGISTRY_PATH)
 
-    _json_str = None
-    if isinstance(registry._identities, dict) and len(registry._identities) > 1:
-        try:
-            _json_str = json.dumps(
-                {"schema_version": 1, "identities": registry._identities, "history": registry._history},
-                ensure_ascii=False,
-                default=str,
-            )
-        except Exception:
-            _json_str = None
+    def save_local_copy(*, committed_ids=None):
+        if not isinstance(registry._identities, dict) or not isinstance(registry._history, list):
+            return
+        if not registry._identities:
+            return
+        pending = getattr(registry, "_pending_postgres_history", {})
+        history = [event for event in registry._history if event.get("event_id") not in pending]
+        snapshot = json.dumps(
+            {"schema_version": 1, "identities": registry._identities, "history": history}, ensure_ascii=False, default=str
+        )
 
-    if _json_str:
+        def write():
+            mirror_path.parent.mkdir(parents=True, exist_ok=True)
+            IdentityRegistry._atomic_write(mirror_path, json.loads(snapshot), committed_ids=committed_ids)
 
-        def _write_json_backup():
-            try:
-                _path = Path(REGISTRY_PATH)
-                _path.parent.mkdir(parents=True, exist_ok=True)
-                _tmp = _path.with_suffix(".tmp")
-                _tmp.write_text(_json_str, encoding="utf-8")
-                _tmp.replace(_path)
-            except Exception as e:
-                logging.warning(f"JSON backup write failed (non-critical): {e}")
+        if committed_ids is None:
+            write()  # The JSON backend acknowledges only after its canonical write.
+        else:
+            def background_write():
+                try:
+                    write()
+                except Exception:
+                    logging.exception("Committed identity mirror update failed")
 
-        _threading.Thread(target=_write_json_backup, daemon=True).start()
+            _registry_threading.Thread(target=background_write, daemon=True).start()
 
-    # FB-069: Only write changed identities to Supabase when changed_ids is provided
     if changed_ids:
-        identities_copy = {k: dict(registry._identities[k]) for k in changed_ids if k in registry._identities}
+        identities_copy = {key: dict(registry._identities[key]) for key in changed_ids if key in registry._identities}
     else:
         identities_copy = dict(registry._identities)
 
     if DATA_SOURCE == "postgres":
-        # Synchronous Supabase write — failures are visible (Session 105b)
-        try:
-            from app.supabase_data import shadow_write_identities_batch
+        from app.supabase_data import IdentityWriteConflict, shadow_write_identities_batch, sync_identity_history_event
 
-            # NOTE: Stale override sync removed (Session 129).
-            # identity_overrides was a stale cache that overwrote correct data.
-            items = [dict(v, identity_id=k) for k, v in identities_copy.items()]
-            shadow_write_identities_batch(items, strict=True)
-        except Exception as e:
-            logging.error(f"Postgres save_registry failed: {e}")
-            # JSON backup already written above — but Postgres is stale.
-            # Extend cache TTL so next requests use the in-memory merged state
-            # instead of reloading stale Postgres data (FB-036 / BUG-001).
+        if not postgres_committed:
+            versions = getattr(registry, "_postgres_versions", None)
+            tracked = isinstance(versions, dict)
+            bases = {key: versions[key] for key in identities_copy if key in versions} if tracked else {}
+            pending = getattr(registry, "_pending_postgres_history", {})
+            events = [event for event in list(pending.values()) if event["identity_id"] in identities_copy]
+            items = [dict(value, identity_id=key) for key, value in identities_copy.items()]
+            try:
+                if tracked:
+                    written = shadow_write_identities_batch(items, strict=True, expected_versions=bases)
+                    if written != len(items):
+                        raise IdentityWriteConflict("This person changed. Reopen their page before editing again.")
+                else:
+                    shadow_write_identities_batch(items, strict=True)
+            except IdentityWriteConflict:
+                _registry_cache = None
+                _registry_cache_ts = 0
+                raise
+            except Exception as err:
+                logging.error("Postgres save_registry failed: %s", err)
+                _registry_cache = None
+                _registry_cache_ts = 0
+                return False
+            for event in events:
+                sync_identity_history_event(event)
+                pending.pop(event["event_id"], None)
+            if tracked:
+                versions.update({key: row["version_id"] for key, row in identities_copy.items()})
+        # A private trial can share unrelated rows with an older cache. A fresh
+        # authoritative read picks up disjoint concurrent changes after the commit.
+        if postgres_committed or getattr(registry, "_private_edit", False) is True:
+            _registry_cache = None
+            _registry_cache_ts = 0
+        else:
+            _registry_cache = registry
             _registry_cache_ts = time.time()
-            return False
+        save_local_copy(committed_ids=set(identities_copy))
         return True
+
+    save_local_copy()
 
     # JSON mode: shadow-write to Supabase in background
     def _background_supabase_sync(identities_dict):
@@ -6509,11 +6538,6 @@ def _build_skipped_focus_actions(identity_id: str, state: str, nav_prefix: str =
                 type="button",
                 id="focus-btn-confirm",
                 title=f"Merge with {target_name}" if target_name else "Merge with suggestion",
-                **{
-                    "data-undo-url": f"{nav_prefix}/api/identity/{target_id}/undo-merge",
-                    "data-undo-type": "merge",
-                    "data-undo-identity": identity_id,
-                },
             )
         )
         buttons.append(

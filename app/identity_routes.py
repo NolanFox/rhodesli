@@ -17,6 +17,7 @@ from starlette.responses import Response
 from core.registry import IdentityRegistry
 from core.ui_safety import ensure_utf8_display
 
+from app import identity_merge_store
 from app.auth import _check_origin
 from app.main import rt
 from app.utils import photo_url, _section_for_state
@@ -2388,15 +2389,16 @@ def post(
             allow_co_occurrence = True
             logger.info(f"Co-occurrence override: {source_id} -> {target_id} reason={override_reason} by admin")
 
-    # Attempt merge (with auto-correction)
-    result = registry.merge_identities(
-        source_id=source_id,
-        target_id=target_id,
-        user_source=user_source,
-        photo_registry=photo_registry,
-        resolved_name=actual_resolved_name,
-        allow_co_occurrence=allow_co_occurrence,
-    )
+    merge_args = dict(source_id=source_id, target_id=target_id, user_source=user_source,
+                      photo_registry=photo_registry, resolved_name=actual_resolved_name,
+                      allow_co_occurrence=allow_co_occurrence)
+    if _main_mod.DATA_SOURCE == "postgres":
+        try:
+            result, registry = identity_merge_store.merge(registry, **merge_args)
+        except identity_merge_store.MergeStoreError as err:
+            return _merge_store_problem(err)
+    else:
+        result = registry.merge_identities(**merge_args)
 
     if not result["success"]:
         logger.warning(
@@ -2432,8 +2434,7 @@ def post(
     actual_target_id = result["target_id"]
     actual_source_id = result["source_id"]
 
-    # Save with targeted Supabase write (FB-069: only write changed identities)
-    _main_mod.save_registry(registry, changed_ids={actual_target_id, actual_source_id})
+    _save_reviewed_pair(registry, {actual_target_id, actual_source_id})
 
     _user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     _log_audit(
@@ -2553,6 +2554,11 @@ def post(
                     exclude_id=actual_target_id, nav_prefix=nav_prefix, community=_community_from_request(request)
                 ),
                 oob_toast,
+                HttpHeader("HX-Trigger", json.dumps({"skippedPersonMerged": {
+                    "undoUrl": f"{nav_prefix}/api/identity/{actual_target_id}/undo-merge?merge_event_id={result['merge_event_id']}",
+                    "reviewUrl": f"{nav_prefix}/person/{actual_target_id}#merge-undo-review",
+                    "returnUrl": f"{nav_prefix}/?section=skipped&view=focus&current={source_id}",
+                }})),
             )
         return (
             _main_mod.get_next_focus_card(
@@ -2697,8 +2703,53 @@ def post(target_id: str, source_id: str, confidence: str = "likely", reason: str
     )
 
 
+def _save_reviewed_pair(registry, changed_ids):
+    if _main_mod.DATA_SOURCE == "postgres":
+        _main_mod.save_registry(registry, changed_ids=changed_ids, postgres_committed=True)
+    else:
+        _main_mod.save_registry(registry, changed_ids=changed_ids)
+
+
+def _merge_store_problem(error, *, keep_target=False):
+    # A conflicting write or lost acknowledgement requires a fresh authoritative read.
+    _main_mod._registry_cache = None
+    _main_mod._registry_cache_ts = 0
+    return Response(to_xml(_main_mod.toast(str(error), "warning")), status_code=409,
+                    headers={} if keep_target else {"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"})
+
+
+@rt("/api/identity/{identity_id}/latest-merge")
+def get(identity_id: str, sess=None, request=None):
+    denied = _main_mod._check_admin(sess)
+    if denied:
+        return denied
+    try:
+        if _main_mod.DATA_SOURCE == "postgres":
+            receipts = identity_merge_store.active_receipts(identity_id)
+        else:
+            identity = _main_mod.load_registry().get_identity(identity_id)
+            receipts = identity.get("merge_history", [])
+    except KeyError:
+        return Response("Person not found.", status_code=404)
+    except identity_merge_store.MergeStoreError as err:
+        return _merge_store_problem(err, keep_target=True)
+    if not receipts:
+        return P("No reversible merge is recorded for this person.")
+    latest = receipts[-1]
+    event_id = latest.get("merge_event_id")
+    if not event_id or not latest.get("faces_added") or latest.get("merged_by") == "backfill_script":
+        return P("The latest merge has no complete undo record.")
+    from urllib.parse import urlencode
+    target = f"{_nav_prefix_from_request(request)}/api/identity/{identity_id}/undo-merge?"
+    return Div(P("Most recently merged person: ", latest.get("source_name") or "Unidentified person"),
+               Button("Undo this merge", type="button", hx_post=target + urlencode({"merge_event_id":event_id}),
+                      hx_target="#merge-undo-result", hx_swap="innerHTML",
+                      hx_confirm="Restore the separate person and their prior face assignments?",
+                      cls="px-3 py-2 border border-slate-500 rounded"))
+
+
 @rt("/api/identity/{identity_id}/undo-merge")
-def post(identity_id: str, merge_event_id: str = "", sess=None):
+def post(identity_id: str, merge_event_id: str = "", sess=None, request=None):
     """
     Undo the most recent merge on an identity. Requires admin.
 
@@ -2728,7 +2779,17 @@ def post(identity_id: str, merge_event_id: str = "", sess=None):
         )
 
     # Attempt undo
-    result = registry.undo_merge(identity_id, user_source="web", merge_event_id=merge_event_id)
+    if _main_mod.DATA_SOURCE == "postgres":
+        if not merge_event_id:
+            person = f"{_nav_prefix_from_request(request)}/person/{identity_id}#merge-undo-review"
+            return Response(to_xml(P("Choose the merge to undo. ", A("Review last merge", href=person, cls="underline"))),
+                            status_code=409)
+        try:
+            result, registry = identity_merge_store.undo(registry, identity_id, merge_event_id)
+        except identity_merge_store.MergeStoreError as err:
+            return _merge_store_problem(err, keep_target=True)
+    else:
+        result = registry.undo_merge(identity_id, user_source="web", merge_event_id=merge_event_id)
 
     if not result["success"]:
         error_messages = {
@@ -2743,7 +2804,7 @@ def post(identity_id: str, merge_event_id: str = "", sess=None):
             headers={} if merge_event_id else {"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
         )
 
-    _main_mod.save_registry(registry, changed_ids={identity_id, result["source_id"]})
+    _save_reviewed_pair(registry, {identity_id, result["source_id"]})
 
     _main_mod.log_user_action(
         "UNDO_MERGE",
@@ -3277,9 +3338,14 @@ def post(identity_id: str, name: str = "", sess=None, request=None):
             headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
         )
 
+    from app.supabase_data import IdentityWriteConflict
     try:
+        if _main_mod.DATA_SOURCE == "postgres" and isinstance(getattr(registry, "_postgres_versions", None), dict):
+            registry = identity_merge_store.isolated_edit(registry, identity_id, ordinary=True)
         previous_name = registry.rename_identity(identity_id, name, user_source="web")
-        _main_mod.save_registry(registry, changed_ids={identity_id})
+        if _main_mod.save_registry(registry, changed_ids={identity_id}) is False:
+            return Response(to_xml(_main_mod.toast("The name could not be saved. Reopen this person.", "error")),
+                            status_code=503, headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"})
         user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
         _main_mod.log_user_action(
             "RENAME_IDENTITY",
@@ -3297,6 +3363,8 @@ def post(identity_id: str, name: str = "", sess=None, request=None):
             new_value={"name": name},
             metadata={"route": "rename"},
         )
+    except IdentityWriteConflict as err:
+        return _merge_store_problem(err)
     except ValueError as e:
         return Response(
             to_xml(_main_mod.toast(str(e), "error")),

@@ -1721,6 +1721,15 @@ def public_person_page(
                             if is_state_confirmed
                             else None,
                             Div(id=f"merge-search-results-{person_id}"),
+                            Div(
+                                Button("Review last merge", type="button",
+                                       hx_get=f"{nav_prefix}/api/identity/{person_id}/latest-merge",
+                                       hx_target="#merge-undo-result", hx_swap="innerHTML",
+                                       cls="px-3 py-2 text-sm underline"),
+                                Div(id="merge-undo-result", aria_live="polite"),
+                                id="merge-undo-review", cls="merge-undo-review",
+                                **{"hx-on::before-swap": "if (event.detail.xhr.status === 409) event.detail.shouldSwap = true"},
+                            ) if is_admin else None,
                             # Hyperscript: intercept merge clicks for confirmed persons
                             Script(f"""
                                 document.addEventListener('click', function(e) {{

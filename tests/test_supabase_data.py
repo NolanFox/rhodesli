@@ -517,7 +517,7 @@ class TestSaveRegistryDualWrite:
         import app.main as main_mod
         from core.registry import IdentityRegistry
 
-        del mock_supabase, tmp_path
+        del mock_supabase
 
         registry = IdentityRegistry()
         registry._identities = {
@@ -534,6 +534,7 @@ class TestSaveRegistryDualWrite:
 
         with (
             patch.object(main_mod, "DATA_SOURCE", "postgres"),
+            patch.object(main_mod, "REGISTRY_PATH", tmp_path / "identities.json"),
             patch("app.supabase_data.shadow_write_identities_batch", return_value=1) as shadow_write,
             patch("app.identity_routes.invalidate_neighbors_cache", MagicMock()),
             patch("app.cluster_review_routes.invalidate_cluster_review_caches", MagicMock()),

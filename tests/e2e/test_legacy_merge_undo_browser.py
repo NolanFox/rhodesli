@@ -1,6 +1,7 @@
 """A mistaken merge can be undone from the person page and survives an app restart."""
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -22,7 +23,7 @@ HTMX = "https://cdn.jsdelivr.net/npm/htmx.org@2.0.7/dist/htmx.js"
 
 
 @contextmanager
-def server(workspace):
+def server(workspace, *, members=()):
     """Start a fresh interpreter with only the generated registry, photos and logs."""
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}"
@@ -46,11 +47,14 @@ import uvicorn
 from app import main
 main.logs_path = Path.cwd() / "logs"
 main.static_path = Path.cwd() / "app" / "static"
+if sys.argv[2:]:
+    # The generated focus queue has explicit fixture membership and no database.
+    main._get_community_identity_ids = lambda community: set(sys.argv[2:])
 uvicorn.run(main.app, host="127.0.0.1", port=int(sys.argv[1]), lifespan="off")
 """
     with (workspace / "server.log").open("a") as log:
         process = subprocess.Popen(
-            [sys.executable, "-c", start, str(port)], cwd=workspace, env=env, stdout=log, stderr=log
+            [sys.executable, "-c", start, str(port), *members], cwd=workspace, env=env, stdout=log, stderr=log
         )
         try:
             _wait_for_server(url + "/robots.txt")
@@ -170,9 +174,21 @@ def test_old_undo_button_warns_and_preserves_newer_merge(page, tmp_path):
         for key, name in zip(sources, names):
             click_merge(page, key, name)
             expect(page.locator(f"#search-result-{key}")).to_contain_text("Merged")
+            if key == sources[0]:
+                page.get_by_role("button", name="Review last merge").click()
+                expect(page.locator("#merge-undo-result")).to_contain_text(name)
         undo_buttons = page.get_by_role("button", name="Undo", exact=True)
         expect(undo_buttons).to_have_count(2)
         before = path.read_bytes()
+        panel = page.locator("#merge-undo-review")
+        panel.get_by_role("button", name="Undo this merge").click()
+        with page.expect_response(lambda r: "/undo-merge?" in r.url) as stale_panel:
+            page.locator("#confirm-modal-yes").click()
+        assert stale_panel.value.status == 409
+        expect(panel).to_contain_text("A different merge is now the latest one.")
+        panel.get_by_role("button", name="Review last merge").click()
+        expect(panel).to_contain_text(names[1])
+        assert path.read_bytes() == before
         with page.expect_response(lambda r: "/undo-merge?" in r.url) as stale:
             undo_buttons.first.click()
         assert stale.value.status == 409
@@ -183,3 +199,45 @@ def test_old_undo_button_warns_and_preserves_newer_merge(page, tmp_path):
         reloaded = IdentityRegistry.load(path, sync_history=False)
         assert reloaded.get_identity(sources[0])["merged_into"] == target
         assert not reloaded.get_identity(sources[1]).get("merged_into")
+
+
+@pytest.mark.parametrize("later_merge", [False, True])
+def test_skipped_keyboard_undo_is_bound_to_the_accepted_pair(page, tmp_path, later_merge):
+    people = IdentityRegistry(sync_history=False)
+    target_name = "Practice Anchor" if later_merge else "Unidentified Person 321"
+    first_name = "Unidentified Person 121" if later_merge else "Practice Reader"
+    target = people.create_identity(["one"], "test", name=target_name)
+    first = people.create_identity(["two"], "test", name=first_name, state=IdentityState.SKIPPED)
+    second = people.create_identity(["three"], "test", name="Unidentified Person 122")
+    path = tmp_path / "data" / "identities.json"
+    people.save(path)
+    proposal = {"source_identity_id": first, "target_identity_id": target, "target_identity_name": target_name,
+                "distance": 0.5}
+    (path.parent / "proposals.json").write_text(json.dumps({"proposals": [proposal]}))
+    install_browser_assets(page)
+    with server(tmp_path, members=(target, first, second)) as (url, _):
+        page.goto(f"{url}/?section=skipped&view=focus&current={first}", wait_until="domcontentloaded")
+        with page.expect_response(lambda r: "/merge/" in r.url) as merged:
+            page.get_by_role("button", name="Same Person", exact=False).first.click()
+        receipt = json.loads(merged.value.headers["hx-trigger"])["skippedPersonMerged"]
+        survivor = target if later_merge else first
+        assert receipt["undoUrl"].startswith(f"/api/identity/{survivor}/undo-merge?merge_event_id=")
+        assert receipt["returnUrl"].endswith(f"current={first}")
+        page.wait_for_function("window._undoStack.length === 1")
+        if not later_merge:
+            with page.expect_response(lambda r: "/undo-merge?" in r.url) as reversed_direction:
+                page.keyboard.press("z")
+            assert reversed_direction.value.status == 200
+            expect(page.get_by_role("button", name="Same Person", exact=False).first).to_be_visible()
+            restored = IdentityRegistry.load(path, sync_history=False)
+            assert all(not restored.get_identity(key).get("merged_into") for key in (target, first))
+            return
+        assert page.evaluate("async url => (await fetch(url, {method: 'POST'})).ok",
+                             f"{url}/api/identity/{target}/merge/{second}")
+        with page.expect_response(lambda r: "/undo-merge?" in r.url) as stale:
+            page.keyboard.press("z")
+        assert stale.value.status == 409 and stale.value.url.endswith(receipt["undoUrl"])
+        warning = page.get_by_role("alert").filter(has_text="Could not verify this undo")
+        expect(warning.get_by_role("link", name="Review last merge")).to_have_attribute("href", receipt["reviewUrl"])
+        restored = IdentityRegistry.load(path, sync_history=False)
+        assert all(restored.get_identity(key)["merged_into"] == target for key in (first, second))

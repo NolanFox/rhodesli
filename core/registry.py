@@ -1952,7 +1952,8 @@ class IdentityRegistry:
 
         shutil.copy2(path, backup_path)
 
-    def _atomic_write(self, path: Path, data: dict) -> None:
+    @staticmethod
+    def _atomic_write(path: Path, data: dict, *, committed_ids: set[str] | None = None) -> None:
         """
         Atomically write data to file.
 
@@ -1965,11 +1966,12 @@ class IdentityRegistry:
         4. Atomic rename to target path
         """
         import os
+        from tempfile import NamedTemporaryFile
 
         import portalocker
 
         lock_path = path.with_suffix(".lock")
-        temp_path = path.with_suffix(".tmp")
+        temp_path = None
 
         # Ensure lock file exists
         lock_path.touch(exist_ok=True)
@@ -1979,8 +1981,25 @@ class IdentityRegistry:
             portalocker.lock(lock_file, portalocker.LOCK_EX)
 
             try:
-                # Write to temp file
-                with open(temp_path, "w") as f:
+                if committed_ids is not None and path.exists():
+                    with path.open(encoding="utf-8") as existing:
+                        current = json.load(existing)
+                    if current["schema_version"] != data["schema_version"]:
+                        raise ValueError("Unexpected identity mirror schema")
+                    for key in committed_ids:
+                        row = data["identities"][key]
+                        prior = current["identities"].get(key, {})
+                        if row.get("version_id", 0) >= prior.get("version_id", 0):
+                            current["identities"][key] = row
+                    seen = {event["event_id"] for event in current["history"] if event.get("event_id")}
+                    for event in data["history"]:
+                        if event.get("identity_id") in committed_ids and event.get("event_id") not in seen:
+                            current["history"].append(event)
+                            seen.add(event["event_id"])
+                    data = current
+                # Every writer uses the same lock, including the read/merge above.
+                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+                    temp_path = Path(f.name)
                     json.dump(data, f, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
@@ -1989,6 +2008,8 @@ class IdentityRegistry:
                 os.rename(temp_path, path)
 
             finally:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
                 portalocker.unlock(lock_file)
 
     @classmethod
@@ -2090,6 +2111,8 @@ class IdentityRegistry:
             # silently corrupted data by clobbering correct anchor_ids with
             # stale snapshots. The identities table is the sole source of truth.
 
+            registry._postgres_versions = {key: row["version_id"] for key, row in registry._identities.items()}
+            registry._pending_postgres_history = {}
             registry._history = load_identity_history_from_supabase() or []
 
             logger.info(f"IdentityRegistry loaded from Postgres ({len(registry._identities)} identities)")
@@ -2152,6 +2175,11 @@ class IdentityRegistry:
         }
         self._history.append(event)
         if not self._sync_history:
+            return
+        if hasattr(self, "_pending_postgres_history"):
+            # An ordinary edit may lose a race with a merge. Publish its audit
+            # only once the associated identity write has been acknowledged.
+            self._pending_postgres_history[event["event_id"]] = event
             return
         try:
             from app.supabase_data import sync_identity_history_event
