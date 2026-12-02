@@ -600,6 +600,12 @@ def _bulk_form(rows, item, fields, purpose):
     else:
         action, button = "export", "Download private packet"
         details = '<label>Authorized destination<input name="destination" required maxlength="200"></label>'
+        if sum(row["variant"] == "photo" for row in candidates) >= 2:
+            details += (
+                '<label class="check"><input type="checkbox" name="include_scan_reviews" value="yes">'
+                '<span>Include reviewed Same scan links between the selected full photographs, '
+                'including corrections to earlier links.</span></label>'
+            )
     return (
         f'<section id="{section_id}"><h2>{title}</h2><form method="post" action="/curator-evidence/{action}">{fields}'
         f"<fieldset><legend>Approved items in this collection (up to {exchange.MAX_ITEMS})</legend>{''.join(inputs)}</fieldset>"
@@ -769,9 +775,12 @@ def _approve_current(desk, item, fields):
         return exchange.approve(desk.workspace, current, **fields)
 
 
-def _export_current(desk, scope, selection, destination):
+def _export_current(desk, scope, selection, destination, include_scan_reviews=False):
     with desk.locked():
-        return exchange.export_bundle(desk.workspace, scope, selection, destination=destination, lookup=desk.find)
+        return exchange.export_bundle(
+            desk.workspace, scope, selection, destination=destination, lookup=desk.find,
+            scan_desk=desk if include_scan_reviews else None,
+        )
 
 
 def _portable_packet(workspace, scope, selection, recipient, days):
@@ -904,7 +913,8 @@ async def exchange_action(request):
                                                      destination=_text(form, "destination"), withdrawals_only=True)
                 else:
                     packet = await run_in_threadpool(
-                        _export_current, desk, scope, form.getlist("selected"), _text(form, "destination")
+                        _export_current, desk, scope, form.getlist("selected"), _text(form, "destination"),
+                        _text(form, "include_scan_reviews") == "yes",
                     )
                 return Response(
                     packet,

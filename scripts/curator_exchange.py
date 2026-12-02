@@ -599,7 +599,7 @@ def _export_association(row, item):
     }
 
 
-def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None, withdrawals_only=False):
+def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None, withdrawals_only=False, scan_desk=None):
     """Create a scoped private ZIP containing only re-encoded approvals and a hash receipt."""
     destination = bounded_text(destination, "Authorized destination", maximum=200).strip()
     output = io.BytesIO()
@@ -622,10 +622,16 @@ def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None, w
             "withdrawn_approvals": withdrawn,
             "assets": [],
         }
+        scan_items = []
         for index, row in enumerate(rows, 1):
             if destination != row["authorized_destination"]:
                 raise ValueError("Every selected approval must match this authorized destination.")
             item = lookup(row["batch_id"], row["photo_id"]) if lookup else None
+            if scan_desk is not None and row["variant"] == "photo":
+                if item is None or item.collection_ref != scope:
+                    raise ValueError("Reopen the selected source scans to include their comparison.")
+                if row["asset_ref"] == item.primary["asset_ref"] and not item.is_companion:
+                    scan_items.append((row["id"], item))
             association = _export_association(row, item)
             context = json.loads(row["handoff_context"]) if row["handoff_context"] else {}
             crop_ref = context.pop("crop_ref", "")
@@ -674,5 +680,11 @@ def export_bundle(workspace, scope, approval_ids, *, destination, lookup=None, w
                     },
                 }
             )
+        if len(scan_items) > 1:
+            from scripts.curator_handoff_scans import selected_reviews
+
+            reviews = selected_reviews(scan_desk, scan_items)
+            if reviews:
+                receipt["scan_reviews"] = reviews
         archive.writestr("receipt.json", json.dumps(receipt, ensure_ascii=False, indent=2))
     return output.getvalue()

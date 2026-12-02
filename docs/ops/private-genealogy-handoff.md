@@ -9,6 +9,8 @@ The archive curator can transfer an approved photograph, caption, identification
 3. To include an identification, choose the current human confirmation and record the separate association permission. Select the evidence-note checkbox if its wording can also travel. A private source reference or GEDCOM association can identify the person without revealing the rest of a tree.
 4. Save the approval. Under **Export an approved handoff**, select the approved items, enter their destination and download the ZIP. Transfer the packet over the private channel agreed with the receiver. Its receipt records approval and checksums. Authenticate the sender through that channel.
 
+When sending two catalog records for one photograph, enter each catalog citation as its own source credit and approve each full photograph for the same destination. Select both approvals under **Export an approved handoff** and check **Include reviewed Same scan links**. If the curator recorded **Same scan** under **Possible copies**, the receiving researcher can follow a link in either private source dossier, see both citations and inspect the separate original checksums. The checkbox starts clear. Crops, unselected photographs, suggested comparisons and comparison notes stay outside this option.
+
 ## At the receiving desk
 
 Use the archive project environment with PyYAML and python-gedcom. Keep the receiver and generated snapshots in dedicated private storage outside Git checkouts. Use the same destination label the curator approved. The first packet binds this receiver to its destination and archive collection.
@@ -55,7 +57,8 @@ On the curator's Mac the December 2 replay used `--exporter "$HOME/fox-lanes/dec
 1. Correct the evidence at its source. A changed selected reading or identity blocks another export of that approval.
 2. Withdraw the superseded sharing approval. Approve the corrected selection for the same destination and download its new handoff. Every packet includes that collection and destination's explicit withdrawal references.
 3. To send only withdrawals, use **Download withdrawal notice**. Import it with the same `receive` command.
-4. Prepare a new snapshot and review the current packets there. Repeating a transfer is idempotent. A replayed old packet cannot revive a retired approval. Earlier snapshots and already delivered copies retain their historical bytes.
+4. After correcting a **Same scan** decision, export both full photographs again with the comparison checkbox selected. Receive that packet and prepare a new snapshot to see the correction. A later replay of the older review cannot reinstate it. Withdrawing either image approval also retires its link.
+5. Prepare a new snapshot and review the current packets there. Repeating a transfer is idempotent. A replayed old packet cannot revive a retired approval. Earlier snapshots and already delivered copies retain their historical bytes.
 
 Render the current snapshot to a new sibling directory after every correction or withdrawal. A fully withdrawn edition contains the retirement text and no image. Older previews can still contain withdrawn pixels and build caches. The receiving command refuses to update them in place. The vault exporter alone prunes old images only when a replacement manifest contains images. A live site withdrawal still goes through its maintainer and usual release process.
 

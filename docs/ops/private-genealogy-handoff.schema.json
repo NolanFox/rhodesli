@@ -10,12 +10,23 @@
     "destination": {"type": "string", "minLength": 1, "maxLength": 200},
     "exported_at": {"type": "integer", "minimum": 0},
     "withdrawn_approvals": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "scan_reviews": {"type": "array", "maxItems": 66, "items": {"$ref": "#/$defs/scanReview"}},
     "assets": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/asset"}}
   },
   "$defs": {
     "id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
     "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "text": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "scanReview": {
+      "type": "object", "additionalProperties": false, "required": ["members", "revision", "decision"],
+      "properties": {
+        "members": {"type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true,
+          "items": {"type": "object", "additionalProperties": false, "required": ["approval_ref", "original_sha256"],
+            "properties": {"approval_ref": {"$ref": "#/$defs/id"}, "original_sha256": {"$ref": "#/$defs/digest"}}}},
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+        "decision": {"enum": ["same_scan", "withdrawn"]}
+      }
+    },
     "provenance": {"enum": ["human", "local_tool", "recipient_feedback"]},
     "review": {
       "type": "object", "required": ["proposal", "revision"],

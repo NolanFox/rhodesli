@@ -15,6 +15,7 @@ import yaml
 
 from scripts import curator_genealogy
 from scripts.curator_handoff import ledger, private_path
+from scripts.curator_handoff_scans import active_reviews
 from rhodesli_ml.importers.gedcom_parser import parse_gedcom
 
 
@@ -74,7 +75,7 @@ def _dossier(scope, source_id, row, person, image):
         "image_format": "jpeg" if image else None,
         "related_people": [],
         "related_hypotheses": [],
-        "original_sha256": context.get("original_sha256"),
+        "original_sha256": context.get("original_sha256") or row.get("scan_original_sha256"),
         "derivative_sha256": row["sha256"],
         "crop_ref": row.get("crop_ref"),
         "approval_ref": row["approval_ref"],
@@ -86,6 +87,17 @@ def _dossier(scope, source_id, row, person, image):
         "reviewed_evidence": context.get("evidence", []),
     }
     body = ["# Photograph evidence", "", row["source_credit"]]
+    if related := row.get("same_scan_sources"):
+        metadata["same_scan_sources"] = related
+        body += [
+            "",
+            "## Other source for the same photograph",
+            "",
+            "The curator reviewed these scans as reproductions of the same photograph.",
+        ]
+        for other in related:
+            body += ["", f"[Open the other source dossier]({other['source_id']}.md)", other["source_credit"]]
+
     if image:
         body += ["", f"![Approved photographic derivative]({image.removeprefix('sources/')})"]
     if row["approved_caption"]:
@@ -115,6 +127,11 @@ def _source_copy(row):
     return row["asset_ref"], row["derivative_type"], region
 
 
+def _source_id(scope, row):
+    key = sha256(json.dumps([scope, *_source_copy(row)], ensure_ascii=False).encode()).hexdigest()[:24]
+    return f"photo-{key}"
+
+
 def _write_snapshot(root, story, scope, rows, people, version, *, empty_date=None):
     sources = root / "sources"
     staging = root / "export_staging" / story
@@ -126,8 +143,7 @@ def _write_snapshot(root, story, scope, rows, people, version, *, empty_date=Non
     date = "1970-01-01"
     for row, image in rows:
         # Keep filenames stable when a corrected permission replaces an earlier approval.
-        key = sha256(json.dumps([scope, *_source_copy(row)], ensure_ascii=False).encode()).hexdigest()[:24]
-        name = f"photo-{key}"
+        name = _source_id(scope, row)
         association = row["genealogy_association"]
         person = {**association, **people.get(association["person_ref"], {})} if association else None
         image_name = name + ".jpg"
@@ -199,7 +215,24 @@ def current_edition(db):
         raise ValueError(
             "Multiple active approvals cover the same source copy. Send its superseded approval withdrawals."
         )
-    version = sha256(json.dumps([endpoint, [r["approval_ref"] for r, _ in rows]]).encode()).hexdigest()
+    by_approval = {row["approval_ref"]: row for row, _ in rows}
+    reviews = active_reviews(db)
+    for left, right, a, b, revision in reviews:
+        for current, other_id, own_digest, other_digest in ((left, right, a, b), (right, left, b, a)):
+            row, other = by_approval[current], by_approval[other_id]
+            row.setdefault("same_scan_sources", []).append(
+                {
+                    "source_id": _source_id(endpoint[0], other),
+                    "source_credit": other["source_credit"],
+                    "original_sha256": other_digest,
+                    "review_revision": revision,
+                }
+            )
+            row["scan_original_sha256"] = own_digest
+    edition = [endpoint, [r["approval_ref"] for r, _ in rows]]
+    if reviews:
+        edition.append(reviews)
+    version = sha256(json.dumps(edition).encode()).hexdigest()
     return endpoint, rows, version
 
 

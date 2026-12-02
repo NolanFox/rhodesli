@@ -123,7 +123,7 @@ def _validate_asset(row):
         raise ValueError("An approval contains no reviewed material.")
 
 
-def read_packet(path, destination):
+def read_packet(path, destination, *, with_scan_reviews=False):
     path = Path(path)
     if path.stat().st_size > MAX_PACKET:
         raise ValueError("The transfer exceeds the private packet limit.")
@@ -185,11 +185,14 @@ def read_packet(path, destination):
                     json.dumps({k: v for k, v in row.items() if k != "derivative"}, sort_keys=True, ensure_ascii=False),
                     image,
                 )
+            from scripts.curator_handoff_scans import validated_rows
+
+            scan_reviews = validated_rows(data.get("scan_reviews", []), rows)
             if set(archive.namelist()) != used:
                 raise ValueError("Packet contains unapproved files.")
     except (BadZipFile, KeyError, TypeError, UnicodeError, IndexError) as exc:
         raise ValueError("Malformed private handoff receipt.") from exc
-    return scope, objects, retired
+    return (scope, objects, retired, scan_reviews) if with_scan_reviews else (scope, objects, retired)
 
 
 def private_path(directory):
@@ -237,7 +240,9 @@ def ledger(directory, *, execute):
 
 
 def receive(packet, workspace, destination, *, execute=False):
-    scope, objects, retired = read_packet(packet, destination)
+    from scripts.curator_handoff_scans import apply_reviews
+
+    scope, objects, retired, reviews = read_packet(packet, destination, with_scan_reviews=True)
     with ledger(workspace, execute=execute) as db:
         endpoint = db.execute("SELECT * FROM endpoint").fetchone()
         if endpoint and endpoint != (scope, destination):
@@ -254,9 +259,13 @@ def receive(packet, workspace, destination, *, execute=False):
                 added += 1
                 if execute:
                     db.execute("INSERT INTO approvals VALUES (?,?,?)", (approval, data, image))
+        review_count = apply_reviews(db, reviews, retired | previous, execute=execute)
         if execute:
             db.executemany("INSERT OR IGNORE INTO withdrawals VALUES (?)", ((r,) for r in retired))
-        return {"collection": scope, "new_approvals": added, "new_withdrawals": len(retired - previous)}
+        result = {"collection": scope, "new_approvals": added, "new_withdrawals": len(retired - previous)}
+        if reviews:
+            result["updated_scan_reviews"] = review_count
+        return result
 
 
 def main():
