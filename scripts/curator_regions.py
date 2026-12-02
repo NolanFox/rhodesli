@@ -51,6 +51,18 @@ def _heads(db, photo_id):
     return {row["id"]: dict(row) for row in db.execute(_HEADS, (photo_id,))}
 
 
+def used_hints(bundle, photo_id):
+    with _db(bundle) as db:
+        if db is None:
+            return set()
+        rows = db.execute(
+            "SELECT related_region FROM region_event WHERE photo_id=? AND action='proposed' "
+            "AND related_region LIKE 'hint-%'",
+            (photo_id,),
+        )
+        return {row[0].removeprefix("hint-") for row in rows}
+
+
 def is_active_region(bundle, photo_id, region_id):
     if not _REGION.fullmatch(region_id):
         return False
@@ -132,7 +144,7 @@ def _make_crop(item, digest, bounds, expected_size):
         return box, output.getvalue()
 
 
-def update_regions(item, *, asset_ref, digest, revision, action, operator, region_id="", bounds=(), size=()):
+def update_regions(item, *, asset_ref, digest, revision, action, operator, region_id="", bounds=(), size=(), hint=""):
     """Append one geometry event. The desk holds its normal workspace mutation lock."""
     from scripts.curator_workspace import label
 
@@ -159,7 +171,7 @@ def update_regions(item, *, asset_ref, digest, revision, action, operator, regio
             if current and current["state"] != "retracted":
                 raise ValueError("Undo the current human review before changing this mark.")
 
-        related = None
+        related = "hint-" + hint if action == "propose" and hint else None
         if action in {"propose", "replace"}:
             box, crop = _make_crop(item, digest, bounds, size)
             fingerprint = "\0".join(("manual-region/1", digest, *(str(value) for value in box)))

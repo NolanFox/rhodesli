@@ -11,3 +11,9 @@
 .prior-regions ul { list-style: none; padding-inline-start: .8rem; }
 .prior-regions li + li { border-top: 1px solid var(--line); }
 .prior-regions li form { margin-block-end: .75rem; }
+
+.region-command { display: block; padding: .7rem; overflow-wrap: anywhere; user-select: all; }
+.hint-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+.hint-detail { margin: 0; }
+.hint-detail canvas { display: block; background: #26302a; border-radius: .25rem; }
+.hint-detail figcaption { font-size: .9rem; }

@@ -88,7 +88,8 @@ class LocalBoundary(BaseHTTPMiddleware):
             "X-Robots-Tag": "noindex, nofollow, noarchive",
             "Cross-Origin-Resource-Policy": "same-origin",
             "Content-Security-Policy": (
-                "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+                ("connect-src 'self'; " if path == "/regions" else "")
+                + "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
                 "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
             ),
         })

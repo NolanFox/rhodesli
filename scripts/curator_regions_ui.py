@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from starlette.exceptions import HTTPException
-from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 
 from scripts.curator_desk_ui import e, hidden, item_url, media_url, shell
@@ -46,7 +46,7 @@ def box_picker(size, image_url, label, *, description, prefilled=None, outlines=
 <fieldset class="field-grid" aria-describedby="{e(description)}"><legend>Region bounds ({width} × {height} pixels)</legend>{fields}</fieldset>'''
 
 
-def page(item, asset, filters, csrf, *, edit="", saved=""):
+def page(item, asset, filters, csrf, *, edit="", saved="", hint=""):
     size = displayed_size(item)
     if edit:
         candidate = item.manual_regions.get(edit)
@@ -56,12 +56,19 @@ def page(item, asset, filters, csrf, *, edit="", saved=""):
             raise ValueError("Undo the current human review before changing this mark.")
     else:
         candidate = {}
+    hints, selected = "", None
+    if not edit:
+        from scripts.curator_region_hints_ui import suggestions
+        hints, selected = suggestions(item, asset, size, filters, csrf, hint)
+        if selected:
+            candidate = selected
     back = item_url(item, filters, side=asset["asset_ref"], anchor="#photo")
     pinned_fields = {
         **filters, "b": item.batch_id, "p": item.photo_id, "asset": asset["asset_ref"], "csrf": csrf,
         "digest": asset["sha256"], "revision": latest_revision(item.manual_regions),
     }
     fields = "".join(hidden(k, v) for k, v in pinned_fields.items())
+    hint_fields = (hidden("hint", selected["id"]) + hidden("hint_revision", selected["revision"])) if selected else ""
     outlines, rows = [], []
     for index, region in enumerate(item.manual_regions.values(), 1):
         if region["source_sha256"] != asset["sha256"]:
@@ -87,16 +94,24 @@ def page(item, asset, filters, csrf, *, edit="", saved=""):
                "Region restored. You can review it again." if saved == "restore" else "")
     title = "Edit region bounds" if edit else "Mark a person"
     submit = "Save replacement region" if edit else "Save region for review"
+    curator_field = f'<label>Curator<input name="operator" value="{e(item.reviewer)}" required maxlength="150"></label>'
+    save_button = f'<button class="button" name="action" value="{"replace" if edit else "propose"}">{submit}</button>'
+    controls = curator_field + save_button
+    detail = ('<figure id="hint-detail" class="hint-detail"><canvas width="144" height="144" data-hint-detail aria-label="Selected rectangle detail"></canvas>'
+              '<figcaption>Selected area</figcaption></figure>' if selected else "")
+    if selected:
+        detail += curator_field + f'<div class="inline">{save_button}<a class="button secondary" href="#mark-help">Adjust rectangle</a></div>'
+        controls = '<a class="button secondary" href="#hint-detail">Review adjusted area</a>'
     return HTMLResponse(shell(title, f'''
 <section class="panel region-pane" aria-labelledby="mark-title">
 <a href="{e(back)}">Return to this scan</a><h1 id="mark-title">{title}</h1><p>{e(asset["path"])}</p>
+{hints}
 <form action="/regions" method="post" class="stack" data-region-picker>
-{fields}{hidden("region", edit)}
+{fields}{hint_fields}{hidden("region", edit)}{detail}
 <p id="mark-help">Drag over one person, or enter the edges in displayed pixels. The top-left corner is 0, 0.
 {'Changing the bounds creates a replacement and keeps the prior mark in the history.' if edit else 'This creates a region for human review.'}</p>
 {box_picker(size, media_url(item), asset["path"], description="mark-help", prefilled=candidate, outlines="".join(outlines))}
-<label>Curator<input name="operator" value="{e(item.reviewer)}" required maxlength="150"></label>
-<button class="button" name="action" value="{'replace' if edit else 'propose'}">{submit}</button></form>
+{controls}</form>
 {f'<details class="prior-regions"><summary>Manage marked regions ({len(rows)})</summary><ul>{"".join(rows)}</ul></details>' if rows else ''}
 </section>''', message=message, page_assets="regions"))
 
@@ -107,8 +122,13 @@ def get(request):
     query = request.query_params
     item = requested_item(request.app.state.desk, query)
     try:
-        return page(item, source_asset(item, value(query, "asset")), filters_from(query), request.app.state.csrf,
-                    edit=value(query, "edit"), saved=value(query, "saved"))
+        asset = source_asset(item, value(query, "asset"))
+        if query.get("hint_status") == "1":
+            from scripts.curator_hint_jobs import progress
+
+            return JSONResponse(progress(item, asset, value(query, "digest")))
+        return page(item, asset, filters_from(query), request.app.state.csrf,
+                    edit=value(query, "edit"), saved=value(query, "saved"), hint=value(query, "hint"))
     except (OSError, ValueError) as problem:
         raise HTTPException(400, str(problem) if isinstance(problem, ValueError) else "The scan is unavailable.") from None
 
@@ -120,6 +140,40 @@ def save(desk, form):
     action, asset_ref = value(form, "action"), value(form, "asset")
     with desk.locked():
         item = requested_item(desk, form)
+        asset = source_asset(item, asset_ref)
+        if action == "prepare_hints":
+            from scripts.curator_hint_jobs import start_locked
+
+            start_locked(desk, item, asset, value(form, "digest"))
+            query = urlencode({**filters, "b": item.batch_id, "p": item.photo_id, "asset": asset_ref})
+            return RedirectResponse(f"/regions?{query}#hint-review", 303)
+        hint = value(form, "hint")
+        if hint:
+            from scripts.curator_region_hints import prepared, set_visibility
+
+            if value(form, "digest") != asset["sha256"]:
+                raise ValueError("Reload this scan before reviewing its suggestions.")
+            displayed = displayed_size(item)
+            if action in {"hide_hint", "show_hint"}:
+                set_visibility(
+                    item,
+                    asset,
+                    displayed,
+                    hint,
+                    hide=action == "hide_hint",
+                    reviewer=value(form, "operator"),
+                    revision=value(form, "hint_revision"),
+                )
+                query = urlencode({**filters, "b": item.batch_id, "p": item.photo_id, "asset": asset_ref})
+                return RedirectResponse(f"/regions?{query}", 303)
+            current = next((r for r in prepared(item, asset, displayed) or [] if r["id"] == hint), None)
+            if (
+                action != "propose"
+                or not current
+                or current["hidden"]
+                or str(current["revision"]) != value(form, "hint_revision")
+            ):
+                raise ValueError("This suggestion changed. Reload the scan before saving.")
         size = tuple(value(form, key) for key in ("width", "height"))
         if not all(part.isascii() and part.isdecimal() and len(part) <= 8 for part in size):
             raise ValueError("Reload this scan before editing its regions.")
@@ -127,7 +181,7 @@ def save(desk, form):
             marked = update_regions(
                 item, asset_ref=asset_ref, digest=value(form, "digest"), revision=value(form, "revision"),
                 action=action, operator=value(form, "operator"), region_id=value(form, "region"),
-                bounds=tuple(value(form, key) for key, _ in COORDINATES), size=tuple(map(int, size)),
+                bounds=tuple(value(form, key) for key, _ in COORDINATES), size=tuple(map(int, size)), hint=hint,
             )
         except OSError:
             raise ValueError("The scan or regions ledger could not be read safely.") from None

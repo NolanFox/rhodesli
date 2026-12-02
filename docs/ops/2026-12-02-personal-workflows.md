@@ -9,7 +9,7 @@ Open **Open Private Curator.command** in the candidate checkout for your own col
 3. **Undo latest decision** reverses a comparison judgment. **Return to this scan** restores the starting search. On the practice copy, the selected comparison survived a server restart, the undo restored **Unreviewed**, and all three original hashes and person-review revisions stayed intact.
 4. Under **Human review**, choose **Photographs and family records**. The father's record shows the two prints. Follow **Alexandre Dumas fils** to his one confirmed photograph. Open that scan and its evidence, find the pending upper-right inscription, and choose **Open saved crop**. The crop reopened at 557 × 492 source pixels. The three museum attributions and teaching GEDCOM supply the identities and relationship in this example. [Carnavalet photograph](https://www.parismuseescollections.paris.fr/en/node/152245)
 
-For an unfamiliar sitter in your own collection, start with **Mark a person** on the front scan. Compare that region with confirmed references, inspect each source, and enter the evidence under **Human review**. [Face comparison and optional local indexing](private-face-comparison.md)
+For an unfamiliar sitter in your own collection, start with **Mark a person** on the front scan. Compare that region with confirmed references, inspect each source, and enter the evidence under **Human review**. [Face comparison and optional local indexing](private-face-comparison.md) · [Try correcting a missed or extra face on a historical group scan](private-group-face-review.md)
 
 ## Find a source, then hand off one photograph
 

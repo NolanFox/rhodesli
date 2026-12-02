@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import file_digest, sha256
 from importlib.metadata import version
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -145,21 +146,53 @@ def _decisions(bundle, write=False):
     return local_database(bundle, "face-comparisons.sqlite3", _DECISIONS, {}, write=write, version=1)
 
 
+def _same_capture(desk, item, collection):
+    """Follow active, source-bound reprint decisions. Exact copies share a digest."""
+    from scripts.curator_similar import _LEDGER, _SCHEMA, _members
+
+    by_key = {entry.key: entry for entry in collection}
+    neighbors = defaultdict(set)
+    with local_database(desk.workspace, _LEDGER, _SCHEMA, {}) as db:
+        if db is not None:
+            links = db.execute("""
+                SELECT r.pair_id, r.members
+                FROM scan_review r JOIN (
+                    SELECT pair_id, MAX(revision) AS revision FROM scan_review
+                    WHERE collection_ref = ? GROUP BY pair_id
+                ) latest ON r.revision = latest.revision
+                WHERE r.decision = 'same_scan'
+            """, (item.collection_ref,))
+            for row in links:
+                a, b = (by_key.get(member["item"]) for member in json.loads(row["members"]))
+                if a is None or b is None or _members(a, b) != (row["pair_id"], row["members"]):
+                    continue
+                left, right = a.primary["sha256"], b.primary["sha256"]
+                neighbors[left].add(right)
+                neighbors[right].add(left)
+    digests = {item.primary["sha256"]}
+    remaining = list(digests)
+    while remaining:
+        new = neighbors[remaining.pop()] - digests
+        digests.update(new)
+        remaining.extend(new)
+    return {entry.key for entry in collection if entry.primary["sha256"] in digests}
+
+
 def comparison(desk, item, region):
     """Find current human region confirmations; with compatible vectors, keep the closest anchor per person."""
     if item.is_companion or region not in item.regions[1:]:
         raise ValueError("Choose a current person region on a photo.")
     profile, vectors = _selected_vectors(item.bundle, [(item, region)])
     probe = vectors.get(region)
-    from scripts.curator_similar import reviews
-
     collection = [entry for entry in desk.items() if entry.collection_ref == item.collection_ref and not entry.is_companion]
-    same_scan = {entry.key for entry in collection if entry.primary["sha256"] == item.primary["sha256"]}
-    related = reviews(desk, item, [entry for entry in collection if entry.key not in same_scan])
-    same_scan.update(key for key, head in related.items() if head["decision"] == "same_scan")
-    excluded = {head["vault_person_ref"] for entry in collection if entry.key in same_scan for r in entry.regions[1:]
-                if not (entry.key == item.key and r == region)
-                and (head := entry.head(r)) and head["state"] == "human_confirmed"}
+    same_scan = _same_capture(desk, item, collection)
+    # Another mark on this item identifies a different region. A reprint may
+    # label the probe itself; it says nothing about a person's other captures.
+    excluded = {
+        head["vault_person_ref"]
+        for r in item.regions[1:]
+        if r != region and (head := item.head(r)) and head["state"] == "human_confirmed"
+    }
     anchors = defaultdict(list)
     by_bundle = defaultdict(list)
     for entry in collection:

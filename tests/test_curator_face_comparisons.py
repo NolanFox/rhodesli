@@ -103,6 +103,67 @@ def test_other_collections_retracted_anchors_and_manual_only_stay_distinct(sessi
     assert [c.reference for c in comparison(desk, query, face)[0]] == ["fixture:other"]
 
 
+def test_reprints_through_exact_duplicate_hide_connected_anchors_until_undo(session, monkeypatch):
+    from dataclasses import replace
+    from hashlib import sha256
+    from scripts.curator_face_comparisons import comparison
+    from scripts.curator_regions import update_regions
+    from scripts.curator_similar import record, reviews
+
+    _, desk, _ = session
+    scans = seed(desk)
+    probe, anchor, other = (scans[name] for name in ("unknown", "anchor", "other"))
+    region, = probe.regions[1:]
+    # A second intake reproduces the probe's exact bytes plus a differently encoded print.
+    images = {"duplicate.png": scan("blue"), "bridge.png": scan("orange")}
+    manifest = {"schema": "private-photo-intake/1", "batch_ref": "reprints", "collection_ref": probe.collection_ref,
+                "collection": probe.collection, "source": "Fixture copies", "custodian": "Fixture", "rights": "Fixture",
+                "review_approved_by": "Curator", "approved_at": "2026-12-02T00:00:00+00:00",
+                "assets": [{"asset_ref": name, "path": name, "sha256": sha256(data).hexdigest()}
+                           for name, data in images.items()]}
+    desk.import_batch([UploadFile(BytesIO(data), filename=name) for name, data in images.items()], {}, manifest)
+    items = {i.title: i for i in desk.items()}
+    duplicate, bridge = (items[name] for name in images)
+    assert duplicate.key != probe.key and duplicate.primary["sha256"] == probe.primary["sha256"]
+    marked = update_regions(duplicate, asset_ref=duplicate.primary["asset_ref"], digest=duplicate.primary["sha256"],
+                            revision="0", action="propose", operator="Curator", bounds=["3", "4", "21", "18"], size=(32, 24))
+    duplicate = desk.find(duplicate.batch_id, duplicate.photo_id)
+    # The same sitter also has an independent confirmed source. This copy supplies
+    # no independent anchor, but it must not rule out that person on the probe.
+    desk.review(duplicate, marked, "", "human_confirmed", "Curator", "Caption on the exact copy.", "fixture:other")
+
+    def refs():
+        reopened = CuratorWorkspace(desk.workspace)
+        current = reopened.find(probe.batch_id, probe.photo_id)
+        return {c.reference for c in comparison(reopened, current, region)[0]}
+
+    def review_pair(a, b, action):
+        head = reviews(desk, a, [b]).get(b.key)
+        return record(desk, a, b, action=action, expected=head["revision"] if head else None,
+                      reviewer="Reprint reviewer", manually_selected=True)
+
+    # An identical pair of hashes reviewed in another collection cannot join this collection's captures.
+    foreign = seed(desk, ref="foreign")
+    review_pair(foreign["unknown"], foreign["other"], "same_scan")
+    assert refs() == {"fixture:anchor", "fixture:other"}
+    review_pair(duplicate, bridge, "same_scan")
+    review_pair(bridge, anchor, "same_scan")
+    assert refs() == {"fixture:other"}
+    # The old decision is bound to the original source reference as well as the item key and bytes.
+    current_items = desk.items()
+    changed = replace(bridge, assets=[{**bridge.primary, "asset_ref": "different-source"}])
+    with monkeypatch.context() as edit:
+        edit.setattr(CuratorWorkspace, "items", lambda self: [changed if i.key == bridge.key else i for i in current_items])
+        assert refs() == {"fixture:anchor", "fixture:other"}
+    review_pair(bridge, anchor, "distinct")
+    assert refs() == {"fixture:anchor", "fixture:other"}
+    review_pair(bridge, anchor, "undo")
+    assert refs() == {"fixture:other"}
+    review_pair(duplicate, bridge, "undo")
+    assert refs() == {"fixture:anchor", "fixture:other"}
+    assert desk.find(other.batch_id, other.photo_id).head(other.regions[1])["state"] == "human_confirmed"
+
+
 def test_replay_indexes_existing_regions_without_overwriting_reviews(session, tmp_path):
     from scripts.curator_face_comparisons import comparison, index_count
     from scripts.curator_regions import update_regions
