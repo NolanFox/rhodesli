@@ -18,6 +18,7 @@ import json
 import math
 import logging
 from pathlib import Path
+from types import MappingProxyType
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,18 @@ class PhotoRegistry:
         self._face_bboxes: dict[str, list] = {}
         self._filename_to_photo_id: dict[str, str] = {}  # basename -> photo_id
         self._sha256_to_photo_id: dict[str, str] = {}  # SHA256(basename)[:16] -> photo_id
+
+    @property
+    def face_to_photo(self):
+        """Read-only lookup for matching faces against the catalog's canonical photo IDs."""
+        return MappingProxyType(self._face_to_photo)
+
+    def list_photos(self) -> list[dict]:
+        """Snapshot the loaded canonical catalog, retaining its stable photo IDs."""
+        return [
+            {**photo, "photo_id": photo_id, "face_ids": sorted(photo.get("face_ids", ()))}
+            for photo_id, photo in self._photos.items()
+        ]
 
     def register_photo(self, photo_id: str, path: str, source: str = "", collection: str = "") -> None:
         """Register a photo without any faces (e.g., documents, buildings, far-away groups)."""

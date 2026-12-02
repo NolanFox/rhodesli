@@ -1,0 +1,19 @@
+.region-pane { max-width: 58rem; margin: 2rem auto; }
+.region-pane h1 { margin-block-start: .75rem; }
+.region-pane form { margin-block-start: .8rem; }
+.region-figure { margin: 0; padding: .65rem; background: #26302a; border-radius: .4rem; }
+.region-surface { position: relative; margin-inline: auto; }
+.region-scan { display: block; width: 100%; height: auto; cursor: crosshair; touch-action: none; user-select: none; }
+.region-box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 1px #18201a; pointer-events: none; }
+.region-draft { border: 3px solid #ffdf85; background: #ffe08925; }
+.region-pane fieldset.field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.prior-regions { margin-block-start: 1rem; }
+.prior-regions ul { list-style: none; padding-inline-start: .8rem; }
+.prior-regions li + li { border-top: 1px solid var(--line); }
+.prior-regions li form { margin-block-end: .75rem; }
+
+.region-command { display: block; padding: .7rem; overflow-wrap: anywhere; user-select: all; }
+.hint-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+.hint-detail { margin: 0; }
+.hint-detail canvas { display: block; background: #26302a; border-radius: .25rem; }
+.hint-detail figcaption { font-size: .9rem; }

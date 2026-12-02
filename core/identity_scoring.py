@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
-import numpy as np
-from scipy.spatial.distance import cdist
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def extract_face_ids(identity: dict) -> list[str]:
     """Extract all face IDs from an identity (anchors + candidates)."""
     face_ids = []
-
-    for anchor in identity.get("anchor_ids", []):
-        if isinstance(anchor, str):
-            face_ids.append(anchor)
-        elif isinstance(anchor, dict) and anchor.get("face_id"):
-            face_ids.append(anchor["face_id"])
-
-    face_ids.extend(identity.get("candidate_ids", []))
+    for entry in [*identity.get("anchor_ids", []), *identity.get("candidate_ids", [])]:
+        fid = entry.get("face_id") if isinstance(entry, dict) else entry
+        if isinstance(fid, str) and fid:
+            face_ids.append(fid)
     return face_ids
 
 
@@ -29,8 +25,27 @@ def get_photo_id(face_id: str) -> str | None:
     return None
 
 
+def photos_for_faces(face_ids, face_to_photo=None):
+    """Use registered photo IDs for new opaque face IDs, falling back to legacy :faceN IDs."""
+    lookup = face_to_photo or {}
+    return {photo for fid in face_ids if (photo := lookup.get(fid) or get_photo_id(fid))}
+
+
+def rejected_match(source_id, source, target_id, target):
+    """Check pair rejections and explicitly rejected member faces, in either direction."""
+    for record, other_id, other in ((source, target_id, target), (target, source_id, source)):
+        negatives = record.get("negative_ids", [])
+        if negatives and (
+            f"identity:{other_id}" in negatives or not set(negatives).isdisjoint(extract_face_ids(other))
+        ):
+            return True
+    return False
+
+
 def collect_identity_embeddings(face_ids: list[str], face_data: dict) -> tuple[np.ndarray | None, list[str]]:
     """Collect valid embeddings for one identity without averaging anchors."""
+    import numpy as np
+
     embeddings = []
     valid_fids = []
     for fid in face_ids:
@@ -48,6 +63,9 @@ def collect_identity_embeddings(face_ids: list[str], face_data: dict) -> tuple[n
 
 def compute_min_distance(face_embedding, identity_embeddings) -> float:
     """Compute best-linkage Euclidean distance from one face to one identity."""
+    import numpy as np
+    from scipy.spatial.distance import cdist
+
     face_matrix = np.asarray(face_embedding, dtype=np.float32).reshape(1, -1)
     dists = cdist(face_matrix, identity_embeddings, metric="euclidean")
     return float(np.min(dists))
@@ -93,6 +111,7 @@ def build_identity_embedding_index(
     face_data: dict,
     *,
     states: Iterable[str] = ("CONFIRMED",),
+    face_to_photo: dict | None = None,
 ) -> dict[str, dict]:
     """Build a reusable identity -> embedding index for offline scorers."""
     identities = identities_data.get("identities", {})
@@ -113,19 +132,12 @@ def build_identity_embedding_index(
         if emb_matrix is None:
             continue
 
-        photo_ids = {
-            photo_id
-            for fid in valid_fids
-            for photo_id in [get_photo_id(fid)]
-            if photo_id
-        }
-
         index[identity_id] = {
             "name": identity.get("name", f"Unknown ({identity_id[:8]})"),
             "embeddings": emb_matrix,
             "face_ids": valid_fids,
             "face_count": len(valid_fids),
-            "photo_ids": photo_ids,
+            "photo_ids": photos_for_faces(face_ids, face_to_photo),
         }
 
     return index
@@ -163,12 +175,15 @@ def find_candidate_matches(
     *,
     unresolved_states: Iterable[str] = ("INBOX", "PROPOSED", "SKIPPED"),
     ambiguous_margin_threshold: float = 0.15,
+    face_to_photo: dict | None = None,
     reranker=None,
     reranker_top_k: int = 5,
 ) -> list[dict]:
     """Find best-linkage candidate matches for unresolved identities."""
+    import numpy as np
+
     identities = identities_data.get("identities", {})
-    confirmed_index = build_identity_embedding_index(identities_data, face_data, states=("CONFIRMED",))
+    confirmed_index = build_identity_embedding_index(identities_data, face_data, face_to_photo=face_to_photo)
     if not confirmed_index:
         return []
 
@@ -185,13 +200,10 @@ def find_candidate_matches(
         if not face_ids:
             continue
 
-        source_negative_ids = set(identity.get("negative_ids", []))
-        source_photo_ids = {
-            photo_id
-            for fid in face_ids
-            for photo_id in [get_photo_id(fid)]
-            if photo_id
+        excluded_ids = {
+            tid for tid in confirmed_index if rejected_match(identity_id, identity, tid, identities[tid])
         }
+        source_photo_ids = photos_for_faces(face_ids, face_to_photo)
 
         for face_id in face_ids:
             face = face_data.get(face_id)
@@ -201,11 +213,7 @@ def find_candidate_matches(
             score = score_best_identity_match(
                 face["mu"],
                 confirmed_index,
-                excluded_identity_ids={
-                    negative.split(":", 1)[1]
-                    for negative in source_negative_ids
-                    if negative.startswith("identity:")
-                },
+                excluded_identity_ids=excluded_ids,
                 excluded_photo_ids=source_photo_ids,
             )
             ranked_candidates = score["ranked_candidates"]

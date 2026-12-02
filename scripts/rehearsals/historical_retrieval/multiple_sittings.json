@@ -1,0 +1,35 @@
+{
+  "frozen_utc": "2026-12-02T16:42:43.736300+00:00",
+  "new_gallery": {
+    "capture": "gordon-senator",
+    "person": "John Brown Gordon",
+    "catalog": "https://www.loc.gov/pictures/item/2017893292/",
+    "image": "https://tile.loc.gov/storage-services/service/pnp/cwpbh/03700/03784r.jpg",
+    "sha256": "16dceb98e1021812225cc9cdb7dfff32ac3e3c1e36be79ef24482f3e7fac6027",
+    "date": "1870\u201380",
+    "source_evidence": "Title from sleeve; J.B. Gordon scratched on original emulsion per LOC. Later dated civilian sitting, different dress and pose from military NARA and earlier folded-arms standing civilian probe. No known restrictions on publication."
+  },
+  "existing_manifests": {
+    "civil_war.tsv": "076dbff33d0e9791cb1926384fee426333ac758e6bc1a2cd80f770206c3279a2",
+    "civil_war_extension.tsv": "3075fcdab1d435b77ad46fa6e8c4ce1f7dbd899a7e1e66d39f71c943aa746127",
+    "barnes_siblings.tsv": "a88913ee2aa7b6e5f26ce316301bba5d26e883d4e4d30a764c2dec8dbb582cdb"
+  },
+  "gallery_order": [
+    "townsend-gallery",
+    "ruffin-gallery",
+    "gordon-gallery",
+    "jesse-gallery",
+    "gordon-senator"
+  ],
+  "probe_order": [
+    "townsend-probe",
+    "ruffin-probe",
+    "gordon-probe",
+    "eveleth-probe",
+    "william-probe"
+  ],
+  "probe_conditions": "Present and matching identity entirely removed for the three mated probes; naturally absent Eveleth and William Barnes (brother Jesse retained) once each. No withheld probe becomes a gallery reference.",
+  "arms": "Original gallery one anchor per person; expanded gallery minimum normalized-Euclidean distance; expanded gallery L2-normalized arithmetic centroid per person (one equal weight per independent sitting, singletons identical). Fixed display cutoff <1.30 applied as sensitivity only to the uncalibrated centroid; no changes or tuning.",
+  "abstain": "Original RGB with legacy lossless PNG transport; same two pinned models. Exactly one detected face else no feature, retain documented gallery and count coverage.",
+  "excluded": "Alternate Gordon LC 2017894851 looks like near-identical pose/crop; 2017893291 shares sleeve 2641. Townsend plates/cards include a double portrait and overlapping dates with the two held military sitters; Ruffin NPG.99.156 is a distinct exposure but overlapping date and civilian dress leave sitting independence unsettled, so omitted."
+}

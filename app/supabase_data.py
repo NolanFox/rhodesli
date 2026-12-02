@@ -821,7 +821,13 @@ def shadow_write_photo_faces_batch(photos_with_faces: list[dict], strict: bool =
     return written
 
 
-def shadow_write_identities_batch(identities_list: list[dict], strict: bool = False) -> int:
+class IdentityWriteConflict(ValueError):
+    """The curator was editing an older revision of an identity."""
+
+
+def shadow_write_identities_batch(
+    identities_list: list[dict], strict: bool = False, *, expected_versions: dict | None = None
+) -> int:
     """Shadow-write a batch of identities to Supabase. Returns count written.
 
     DATA-020: Never overwrite a meaningful Postgres name with an auto-generated
@@ -857,6 +863,11 @@ def shadow_write_identities_batch(identities_list: list[dict], strict: bool = Fa
                         postgres_versions[row["identity_id"]] = row.get("version_id", 0)
         except Exception as e:
             logger.warning(f"DATA-020 name prefetch failed (proceeding without protection): {e}")
+
+    if strict and expected_versions is not None and any(
+        key in expected_versions and postgres_versions[key] != expected_versions[key] for key in postgres_versions
+    ):
+        raise IdentityWriteConflict("This person changed. Reopen their page before editing again.")
 
     written = 0
     skipped_stale = 0
@@ -933,9 +944,17 @@ def shadow_write_identities_batch(identities_list: list[dict], strict: bool = Fa
         if not rows:
             continue
         try:
-            client.table("identities").upsert(rows).execute()
+            request = client.table("identities").upsert(rows)
+            if expected_versions:
+                bases = {row["identity_id"]: expected_versions[row["identity_id"]] for row in rows
+                         if row["identity_id"] in expected_versions}
+                if bases:
+                    request.request.headers["X-Rhodesli-Expected-Versions"] = json.dumps(bases, separators=(",", ":"))
+            request.execute()
             written += len(rows)
         except Exception as e:
+            if strict and getattr(e, "code", None) in {"PT409", "40001"}:
+                raise IdentityWriteConflict("This person changed. Reopen their page before editing again.") from e
             logger.error(f"Shadow write identities batch failed: {e}")
             if strict:
                 raise

@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from app.auth import _check_origin
+from core.config import existing_archive_host as hosted_archive
 
 # These routes have their own account, read-only query, or sync-token boundary.
 _POST_EXEMPTIONS = {
@@ -37,12 +38,40 @@ _ADMIN_READ_PREFIXES = (
 )
 
 
+_LEGACY_IMAGE_POSTS = {
+    "/api/compare/upload", "/api/compare/upload-multiple", "/api/compare/pair/upload",
+    "/api/estimate/upload", "/api/facecompare/upload", "/api/upload/stream",
+}
+_BACK_IMAGE = re.compile(r"/api/photo/[^/]+/back-image")
+
+
+def archive_uploads_paused():
+    return os.getenv("RHODESLI_ARCHIVE_UPLOADS_PAUSED", "true").strip().lower() != "false"
+
+
+def legacy_custody_hold(upload):
+    return hosted_archive() and not upload.get("manifest")
+
+
+LEGACY_CUSTODY_MESSAGE = "Held for custody review. A named recovery and separate release approval are required."
+
+
+def legacy_image_intake_available():
+    return not archive_uploads_paused() and not hosted_archive()
+
+
 def community_is_public(community):
     """Legacy rows without visibility fields are public archive rows."""
-    return (
-        community.get("is_public", True) is True
-        and community.get("privacy") in (None, "public")
-        and not community.get("is_personal", False)
+    config = community.get("config")
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        return False
+    return all(
+        fields.get("is_public", True) is True
+        and fields.get("privacy") in (None, "public")
+        and fields.get("is_personal", False) is False
+        for fields in (community, config)
     )
 
 
@@ -66,7 +95,7 @@ class ControlledArchiveMiddleware:
             writes = method in {"POST", "PUT", "PATCH", "DELETE"}
             exempt = method == "POST" and (path in _POST_EXEMPTIONS or _NOTIFICATION_READ.fullmatch(path))
             if reads_upload or path in _PERSISTING_READS or (writes and not exempt):
-                if not self.auth_enabled() and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("STORAGE_DIR")):
+                if not self.auth_enabled() and hosted_archive():
                     denied = PlainTextResponse("Archive administration is unavailable.", status_code=503)
                 else:
                     denied = self.check_admin(scope.get("session"))
@@ -74,5 +103,14 @@ class ControlledArchiveMiddleware:
                     denied = _check_origin(Request(scope))
                 if denied is not None:
                     return await denied(scope, receive, send)
+
+                legacy_image = path in _LEGACY_IMAGE_POSTS or _BACK_IMAGE.fullmatch(path)
+                if method == "POST" and (path == "/upload" or legacy_image):
+                    if archive_uploads_paused():
+                        response = PlainTextResponse("Photo uploads are temporarily paused.", status_code=503)
+                        return await response(scope, receive, send)
+                    if legacy_image and hosted_archive():
+                        response = PlainTextResponse("Use the archive upload page to stage originals for review.", status_code=409)
+                        return await response(scope, receive, send)
 
         await self.app(scope, receive, send)

@@ -66,23 +66,31 @@ class TestMergedPersonRedirect:
         assert response.status_code == 301
         assert "/person/target-bbb" in response.headers["location"]
 
-    def test_community_prefixed_merged_preserves_prefix(self, client):
-        """Merged redirect under /c/<slug>/person/ preserves the community prefix."""
+    @pytest.mark.parametrize(("target_is_in_archive", "expected_status"), [(True, 301), (False, 404)])
+    def test_community_prefixed_merge_validates_target_membership(self, client, target_is_in_archive, expected_status):
+        """A merge keeps the real requested prefix and cannot cross the archive boundary."""
         identities = {
             "merged-aaa": _make_identity("merged-aaa", merged_into="target-bbb"),
             "target-bbb": _make_identity("target-bbb", name="Target Person"),
         }
+        identities["target-bbb"]["anchor_ids"] = ["anchor-on-target"]
         registry = _mock_registry(identities)
+        archive = {"id": "fox-family", "slug": "fox-family", "name": "Fox Family", "is_public": True}
+        allowed = {"target-photo"} if target_is_in_archive else {"other-photo"}
 
         with (
             patch("app.main.load_registry", return_value=registry),
-            patch("app.person_routes._main_mod.load_registry", return_value=registry),
-            patch("app.person_routes._main_mod.community_url_prefix", return_value="/c/fox-family"),
+            patch("app.supabase_data.get_community_by_slug", return_value=archive),
+            patch("app.main._get_community_photo_ids", return_value=allowed),
+            patch("app.main.get_photo_id_for_face", return_value="target-photo"),
         ):
-            response = client.get("/person/merged-aaa", follow_redirects=False)
+            response = client.get("/c/fox-family/person/merged-aaa/photos", follow_redirects=False)
 
-        assert response.status_code == 301
-        assert "/c/fox-family/person/target-bbb" in response.headers["location"]
+        assert response.status_code == expected_status
+        if target_is_in_archive:
+            assert response.headers["location"] == "/c/fox-family/person/target-bbb/photos"
+        else:
+            assert "location" not in response.headers
 
     def test_chain_follows_to_final_target(self, client):
         """A→B→C chain follows to C."""

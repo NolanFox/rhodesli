@@ -169,6 +169,9 @@ class TestPersonPageOrdering:
                     "candidate_ids": [],
                 }
 
+            def list_identities(self):
+                return [self.get_identity("test-person")]
+
         class FakePhotoRegistry:
             def get_photos_for_faces(self, _face_ids):
                 return ["photo-1", "photo-2", "photo-3"]
@@ -254,6 +257,9 @@ class TestPersonPageOrdering:
                     "candidate_ids": [],
                 }
 
+            def list_identities(self):
+                return [self.get_identity("test-person")]
+
         class FakePhotoRegistry:
             def get_photos_for_faces(self, _face_ids):
                 return ["photo-1", "photo-2"]
@@ -316,6 +322,9 @@ class TestPersonPageOrdering:
                     "anchor_ids": ["face-a"],
                     "candidate_ids": [],
                 }
+
+            def list_identities(self):
+                return [self.get_identity("test-person")]
 
         class FakePhotoRegistry:
             def get_photos_for_faces(self, _face_ids):
@@ -970,6 +979,9 @@ class TestAdminControlsOnPersonPage:
                     "candidate_ids": [],
                 }
 
+            def list_identities(self):
+                return [self.get_identity("test-person")]
+
         class FakePhotoRegistry:
             def get_photos_for_faces(self, _face_ids):
                 return ["photo-1"]
@@ -1013,6 +1025,9 @@ class TestConfirmedBadgeRegardlessOfName:
                     "anchor_ids": ["face-a"],
                     "candidate_ids": [],
                 }
+
+            def list_identities(self):
+                return [self.get_identity("test-person")]
 
         class FakePhotoRegistry:
             def get_photos_for_faces(self, _face_ids):

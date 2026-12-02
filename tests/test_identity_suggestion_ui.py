@@ -117,15 +117,21 @@ class TestIdentitySuggestionPanel:
         assert "Fox family member" in html
 
     def test_panel_hidden_for_nonadmin(self, client, registry_snapshot, auth_enabled, no_user):
-        """Non-admin (anonymous) users do not see the identity suggestion card."""
-        identity = _get_any_identity(registry_snapshot)
-        if not identity:
-            pytest.skip("No identities available")
+        """A visible identity page never shows private pending staff evidence."""
+        identity = next((
+            item for item in registry_snapshot.list_identities()
+            if item.get("state") == "CONFIRMED" and item.get("anchor_ids") and not item.get("merged_into")
+        ), None)
+        if identity is None:
+            pytest.skip("No public identity with an accepted anchor available")
         person_id = identity["identity_id"]
 
-        response = client.get(f"/person/{person_id}")
+        mock_sb = _mock_supabase_with_suggestion(person_id)
+        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+            response = client.get(f"/person/{person_id}")
         assert response.status_code == 200
         assert 'data-testid="identity-suggestion-card"' not in response.text
+        assert "Fox family member" not in response.text
 
     def test_panel_hidden_when_no_suggestions(self, client, registry_snapshot, person_admin):
         """Admin sees no card when there are no PENDING suggestions."""

@@ -3,8 +3,35 @@ Face cropping script for Leon Capeluto Gallery.
 Extracts face crops from source images using bounding boxes from embeddings.
 """
 
+import logging
 import re
 from pathlib import Path
+
+
+def read_scan_bgr(path: Path):
+    """Return the same upright BGR pixels for indexing and cropping."""
+    import cv2
+
+    if path.suffix.lower() != ".gif":
+        # Retain OpenCV's existing codec, bit-depth, and orientation behavior.
+        return cv2.imread(str(path))
+
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    # The archive accepts GIFs even on OpenCV builds without a GIF codec.
+    # A moving scan has no single source rectangle for the region index.
+    try:
+        with Image.open(path) as original:
+            if original.format != "GIF":
+                return None
+            if original.is_animated:
+                logging.getLogger(__name__).warning("Face extraction needs a single-frame GIF. Choose a still scan.")
+                return None
+            rgb = np.asarray(ImageOps.exif_transpose(original).convert("RGB"))
+    except (OSError, SyntaxError):
+        return None
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
 def add_padding(bbox: list, image_shape: tuple, padding: float = 0.10) -> tuple:
@@ -76,7 +103,7 @@ def main():
         quality = entry['quality']
         original_filename = entry['filename']
 
-        image = cv2.imread(str(filepath))
+        image = read_scan_bgr(filepath)
         if image is None:
             print(f"Warning: Could not read {filepath}")
             continue

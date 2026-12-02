@@ -64,6 +64,7 @@ project_root = Path(__file__).resolve().parent.parent
 from core.registry import IdentityRegistry, IdentityState
 from core.config import (
     HOST,
+    existing_archive_host,
     PORT,
     DEBUG,
     PROCESSING_ENABLED,
@@ -258,6 +259,11 @@ def posthog_capture(event: str, distinct_id: str = "server", properties: dict | 
 @asynccontextmanager
 async def lifespan(app):
     """Lifespan context manager replacing deprecated @app.on_event("startup"/"shutdown")."""
+    if existing_archive_host():
+        # Hosted startup must preserve retained uploads, mirrors and identity decisions.
+        logging.info("Serving the existing archive without startup repairs or backup rotation.")
+        yield
+        return
     await startup_event()
     yield
     await shutdown_event()
@@ -510,7 +516,11 @@ app, rt = fast_app(
         # Global: intercept HTMX 401 responses to show login modal instead of swapping content
         Script("""
             document.addEventListener('htmx:beforeSwap', function(evt) {
-                if (evt.detail.xhr.status === 401) {
+                var xhr = evt.detail.xhr;
+                if ([409, 503].includes(xhr.status) && xhr.getResponseHeader('HX-Retarget') === '#toast-container') {
+                    evt.detail.shouldSwap = true;
+                }
+                if (xhr.status === 401) {
                     evt.detail.shouldSwap = false;
                     var modal = document.getElementById('login-modal');
                     if (modal) {
@@ -1706,7 +1716,7 @@ def load_registry():
     return IdentityRegistry()
 
 
-def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
+def save_registry(registry, confirmed_identity_info=None, changed_ids=None, *, postgres_committed=False):
     """Save registry with atomic write + sync to Supabase (AD-135).
 
     When DATA_SOURCE=postgres (default), writes Supabase synchronously + JSON as backup.
@@ -1726,8 +1736,9 @@ def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
     """
     global _registry_cache, _registry_cache_key, _registry_cache_ts
     # Repopulate cache with the registry we just saved (avoid redundant reload)
-    _registry_cache = registry
-    _registry_cache_ts = time.time()
+    if DATA_SOURCE != "postgres":
+        _registry_cache = registry
+        _registry_cache_ts = time.time()
     # Keep cache_key — it will match on next load
 
     # Clear face-identity lookup cache so get_identity_for_face() rebuilds it
@@ -1778,60 +1789,84 @@ def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
     _community_identity_ids_cache = {}
     _community_ids_cache_ts = 0.0
 
-    # JSON backup in background thread (Postgres is source of truth — PRD-051).
-    # Session 134 perf fix: serialize to JSON string synchronously (cheap) instead
-    # of deepcopy (expensive ~20-50ms for 3400 identities). Write string in bg thread.
-    # Guard: skip when registry._identities is not a real dict (test environment mocks).
-    import threading as _threading
+    # Capture the destination now. A background job must never look up a different
+    # collection or test directory after its request has ended.
+    mirror_path = Path(REGISTRY_PATH)
 
-    _json_str = None
-    if isinstance(registry._identities, dict) and len(registry._identities) > 1:
-        try:
-            _json_str = json.dumps(
-                {"schema_version": 1, "identities": registry._identities, "history": registry._history},
-                ensure_ascii=False,
-                default=str,
-            )
-        except Exception:
-            _json_str = None
+    def save_local_copy(*, committed_ids=None):
+        if not isinstance(registry._identities, dict) or not isinstance(registry._history, list):
+            return
+        if not registry._identities:
+            return
+        pending = getattr(registry, "_pending_postgres_history", {})
+        history = [event for event in registry._history if event.get("event_id") not in pending]
+        snapshot = json.dumps(
+            {"schema_version": 1, "identities": registry._identities, "history": history}, ensure_ascii=False, default=str
+        )
 
-    if _json_str:
+        def write():
+            mirror_path.parent.mkdir(parents=True, exist_ok=True)
+            IdentityRegistry._atomic_write(mirror_path, json.loads(snapshot), committed_ids=committed_ids)
 
-        def _write_json_backup():
-            try:
-                _path = Path(REGISTRY_PATH)
-                _path.parent.mkdir(parents=True, exist_ok=True)
-                _tmp = _path.with_suffix(".tmp")
-                _tmp.write_text(_json_str, encoding="utf-8")
-                _tmp.replace(_path)
-            except Exception as e:
-                logging.warning(f"JSON backup write failed (non-critical): {e}")
+        if committed_ids is None:
+            write()  # The JSON backend acknowledges only after its canonical write.
+        else:
+            def background_write():
+                try:
+                    write()
+                except Exception:
+                    logging.exception("Committed identity mirror update failed")
 
-        _threading.Thread(target=_write_json_backup, daemon=True).start()
+            _registry_threading.Thread(target=background_write, daemon=True).start()
 
-    # FB-069: Only write changed identities to Supabase when changed_ids is provided
     if changed_ids:
-        identities_copy = {k: dict(registry._identities[k]) for k in changed_ids if k in registry._identities}
+        identities_copy = {key: dict(registry._identities[key]) for key in changed_ids if key in registry._identities}
     else:
         identities_copy = dict(registry._identities)
 
     if DATA_SOURCE == "postgres":
-        # Synchronous Supabase write — failures are visible (Session 105b)
-        try:
-            from app.supabase_data import shadow_write_identities_batch
+        from app.supabase_data import IdentityWriteConflict, shadow_write_identities_batch, sync_identity_history_event
 
-            # NOTE: Stale override sync removed (Session 129).
-            # identity_overrides was a stale cache that overwrote correct data.
-            items = [dict(v, identity_id=k) for k, v in identities_copy.items()]
-            shadow_write_identities_batch(items, strict=True)
-        except Exception as e:
-            logging.error(f"Postgres save_registry failed: {e}")
-            # JSON backup already written above — but Postgres is stale.
-            # Extend cache TTL so next requests use the in-memory merged state
-            # instead of reloading stale Postgres data (FB-036 / BUG-001).
+        if not postgres_committed:
+            versions = getattr(registry, "_postgres_versions", None)
+            tracked = isinstance(versions, dict)
+            bases = {key: versions[key] for key in identities_copy if key in versions} if tracked else {}
+            pending = getattr(registry, "_pending_postgres_history", {})
+            events = [event for event in list(pending.values()) if event["identity_id"] in identities_copy]
+            items = [dict(value, identity_id=key) for key, value in identities_copy.items()]
+            try:
+                if tracked:
+                    written = shadow_write_identities_batch(items, strict=True, expected_versions=bases)
+                    if written != len(items):
+                        raise IdentityWriteConflict("This person changed. Reopen their page before editing again.")
+                else:
+                    shadow_write_identities_batch(items, strict=True)
+            except IdentityWriteConflict:
+                _registry_cache = None
+                _registry_cache_ts = 0
+                raise
+            except Exception as err:
+                logging.error("Postgres save_registry failed: %s", err)
+                _registry_cache = None
+                _registry_cache_ts = 0
+                return False
+            for event in events:
+                sync_identity_history_event(event)
+                pending.pop(event["event_id"], None)
+            if tracked:
+                versions.update({key: row["version_id"] for key, row in identities_copy.items()})
+        # A private trial can share unrelated rows with an older cache. A fresh
+        # authoritative read picks up disjoint concurrent changes after the commit.
+        if postgres_committed or getattr(registry, "_private_edit", False) is True:
+            _registry_cache = None
+            _registry_cache_ts = 0
+        else:
+            _registry_cache = registry
             _registry_cache_ts = time.time()
-            return False
+        save_local_copy(committed_ids=set(identities_copy))
         return True
+
+    save_local_copy()
 
     # JSON mode: shadow-write to Supabase in background
     def _background_supabase_sync(identities_dict):
@@ -2222,6 +2257,7 @@ def invalidate_proposals_cache():
     _proposals_cache = None
     _proposals_cache_ts = 0.0
     _proposal_target_counts_cache = None
+    _invalidate_discovery_cache()
 
 
 def _get_proposals_for_identity(identity_id: str) -> list[dict]:
@@ -2256,7 +2292,7 @@ def _get_identities_with_proposals() -> set[str]:
     return {p["source_identity_id"] for p in data.get("proposals", [])}
 
 
-def _build_best_proposals_index() -> dict[str, dict]:
+def _build_best_proposals_index(*, eligible=None) -> dict[str, dict]:
     """Build an index of best (lowest-distance) proposal per source identity.
 
     Returns dict mapping source_identity_id -> best proposal dict.
@@ -2267,7 +2303,8 @@ def _build_best_proposals_index() -> dict[str, dict]:
     best: dict[str, dict] = {}
     for p in data.get("proposals", []):
         sid = p.get("source_identity_id", "")
-        if not sid:
+        tid = p.get("target_identity_id", p.get("target_id", ""))
+        if not sid or (eligible is not None and not eligible(sid, tid)):
             continue
         dist = p.get("distance", float("inf"))
         if sid not in best or dist < best[sid].get("distance", float("inf")):
@@ -2772,9 +2809,10 @@ def _count_pending_birth_year_reviews() -> int:
     return count
 
 
-def _get_decade_counts() -> dict:
+def _get_decade_counts(docs=None) -> dict:
     """Compute photo counts per decade from the search index."""
-    docs = _load_search_index()
+    if docs is None:
+        docs = _load_search_index()
     labels = _load_date_labels()
     counts = {}
     for doc in docs:
@@ -2791,9 +2829,10 @@ def _get_decade_counts() -> dict:
     return dict(sorted(counts.items()))
 
 
-def _get_tag_counts() -> dict:
+def _get_tag_counts(docs=None) -> dict:
     """Compute photo counts per controlled tag from the search index."""
-    docs = _load_search_index()
+    if docs is None:
+        docs = _load_search_index()
     counts = {}
     for doc in docs:
         for tag in doc.get("controlled_tags", []):
@@ -3808,7 +3847,7 @@ def _build_caches():
     with _cache_lock:
         if _photo_cache is not None:
             return  # Double-check after acquiring lock
-        _photo_cache = load_embeddings_for_photos()
+        photos = load_embeddings_for_photos()
 
         # Merge source data and filter faces using photo registry (Supabase-backed).
         # PRD-051 (Session 112): No JSON reads — photo_registry is the single source.
@@ -3817,7 +3856,7 @@ def _build_caches():
 
             # Build filename-based maps from photo registry.
             # These handle the ID mismatch between registry IDs (inbox_*) and
-            # _photo_cache IDs (SHA256) by mapping through filenames.
+            # photos IDs (SHA256) by mapping through filenames.
             filename_to_source = {}
             filename_to_collection = {}
             filename_to_source_url = {}
@@ -3881,8 +3920,8 @@ def _build_caches():
                 filename_to_registry_id[fname] = candidate["pid"]
                 filename_to_registry_order[fname] = candidate["registry_order"]
 
-            for photo_id in _photo_cache:
-                filename = _photo_cache[photo_id].get("filename", "")
+            for photo_id in photos:
+                filename = photos[photo_id].get("filename", "")
                 fname = Path(filename).name
 
                 # Filter faces to only registered ones from photo registry
@@ -3892,7 +3931,7 @@ def _build_caches():
                 if registered_ids:
                     existing_faces = {
                         face["face_id"]: face
-                        for face in _photo_cache[photo_id]["faces"]
+                        for face in photos[photo_id]["faces"]
                         if face["face_id"] in registered_ids
                     }
                     merged_faces = []
@@ -3905,27 +3944,27 @@ def _build_caches():
                         face = _photo_face_without_embedding(photo_registry, face_id)
                         missing_artifacts += face["missing_artifacts"]
                         merged_faces.append(face)
-                    _photo_cache[photo_id]["faces"] = merged_faces
+                    photos[photo_id]["faces"] = merged_faces
                     if missing_artifacts:
-                        _photo_cache[photo_id]["missing_face_artifacts"] = missing_artifacts
+                        photos[photo_id]["missing_face_artifacts"] = missing_artifacts
 
                 # Set source (provenance) — direct registry lookup, then filename fallback
                 source = photo_registry.get_source(photo_id)
                 if not source:
                     source = filename_to_source.get(fname, "")
-                _photo_cache[photo_id]["source"] = source
+                photos[photo_id]["source"] = source
 
                 # Set collection (classification)
                 collection = photo_registry.get_collection(photo_id)
                 if not collection:
                     collection = filename_to_collection.get(fname, "")
-                _photo_cache[photo_id]["collection"] = collection
+                photos[photo_id]["collection"] = collection
 
                 # Set source_url (citation)
                 source_url = photo_registry.get_source_url(photo_id)
                 if not source_url:
                     source_url = filename_to_source_url.get(fname, "")
-                _photo_cache[photo_id]["source_url"] = source_url
+                photos[photo_id]["source_url"] = source_url
 
                 # Merge photo metadata
                 metadata = photo_registry.get_metadata(photo_id)
@@ -3936,14 +3975,14 @@ def _build_caches():
                 for key in ("source", "collection", "source_url"):
                     merged.pop(key, None)
                 if merged:
-                    _photo_cache[photo_id].update(merged)
+                    photos[photo_id].update(merged)
                 if fname in filename_to_registry_order:
-                    _photo_cache[photo_id]["photo_index_order"] = filename_to_registry_order[fname]
+                    photos[photo_id]["photo_index_order"] = filename_to_registry_order[fname]
 
             # Preserve registry-only photos even when embeddings are absent.
             for fname, registry_id in filename_to_registry_id.items():
                 cache_id = generate_photo_id(fname)
-                if cache_id in _photo_cache:
+                if cache_id in photos:
                     continue
                 registered_ids = filename_to_face_ids_ordered.get(fname, [])
                 placeholder_faces = [
@@ -3965,49 +4004,54 @@ def _build_caches():
                 missing_artifacts = sum(face["missing_artifacts"] for face in placeholder_faces)
                 if missing_artifacts:
                     photo_data["missing_face_artifacts"] = missing_artifacts
-                _photo_cache[cache_id] = photo_data
+                photos[cache_id] = photo_data
         except Exception as e:
             logging.error(f"Failed to merge photo registry data into cache: {e}")
-            for photo_id in _photo_cache:
-                _photo_cache[photo_id].setdefault("source", "")
+            for photo_id in photos:
+                photos[photo_id].setdefault("source", "")
 
         # Build reverse mapping AFTER filtering: face_id -> photo_id
-        _face_to_photo_cache = {}
-        for photo_id, photo_data in _photo_cache.items():
+        face_to_photo = {}
+        for photo_id, photo_data in photos.items():
             for face in photo_data["faces"]:
-                _face_to_photo_cache[face["face_id"]] = photo_id
+                face_to_photo[face["face_id"]] = photo_id
 
         # Also include face_to_photo from photo registry for faces not in embeddings.
         # Some faces exist in registry but not in embeddings.npy (e.g., inbox faces
         # from community uploads). Without this, community scoping misses them.
         try:
             for fid, pid in photo_registry._face_to_photo.items():
-                if fid not in _face_to_photo_cache:
-                    _face_to_photo_cache[fid] = pid
+                if fid not in face_to_photo:
+                    face_to_photo[fid] = pid
         except Exception:
             pass
 
         # Build alias map: registry IDs → SHA256 cache IDs
         # Community/inbox photos have IDs like "inbox_community-batch-..."
-        # in the registry, but _photo_cache uses SHA256(filename)[:16].
+        # in the registry, but photos uses SHA256(filename)[:16].
         # PRD-051: uses already-loaded photo_registry (no second JSON load).
-        _photo_id_aliases = {}
+        aliases = {}
         try:
             filename_to_cache_id = {}
-            for cache_id, pdata in _photo_cache.items():
+            for cache_id, pdata in photos.items():
                 fname = Path(pdata.get("filename", "")).name
                 if fname:
                     filename_to_cache_id[fname] = cache_id
             for pid in photo_registry._photos:
-                if pid not in _photo_cache:
+                if pid not in photos:
                     path = photo_registry.get_photo_path(pid)
                     if path:
                         fname = Path(path).name
                         cache_id = filename_to_cache_id.get(fname)
                         if cache_id:
-                            _photo_id_aliases[pid] = cache_id
+                            aliases[pid] = cache_id
         except Exception:
             pass
+
+        # Publish the ready flag last. Concurrent readers wait for filtered faces and aliases.
+        _face_to_photo_cache = face_to_photo
+        _photo_id_aliases = aliases
+        _photo_cache = photos
 
 
 def get_photo_metadata(photo_id: str) -> dict:
@@ -6176,12 +6220,15 @@ def _compute_discoveries(registry=None, community_identity_ids=None) -> list:
     if registry is None:
         registry = load_registry()
 
-    # Cache key: count of inbox + proposed + confirmed + community scope
+    # Human corrections change versions even when identity counts stay fixed.
     inbox = registry.list_identities(state=IdentityState.INBOX)
     proposed = registry.list_identities(state=IdentityState.PROPOSED)
     confirmed_list = registry.list_identities(state=IdentityState.CONFIRMED)
     community_key = frozenset(community_identity_ids) if community_identity_ids is not None else None
-    cache_key = (len(inbox), len(proposed), len(confirmed_list), community_key)
+    cache_key = (
+        tuple((i["identity_id"], i.get("version_id")) for i in inbox + proposed + confirmed_list),
+        community_key,
+    )
 
     if _discovery_cache is not None and _discovery_cache_key == cache_key:
         return _discovery_cache
@@ -6206,9 +6253,16 @@ def _compute_discoveries(registry=None, community_identity_ids=None) -> list:
     # Proposal-only discovery: O(p) where p = number of proposals
     # No batch_best_neighbor_distances fallback — identities without proposals
     # simply don't appear in discoveries. Run clustering pipeline to generate proposals.
+    from core.identity_scoring import rejected_match
+
+    sources = {u["identity_id"]: u for u in unreviewed}
+    targets = {c["identity_id"]: c for c in confirmed_list}
+
+    def eligible(sid, tid):
+        return sid in sources and tid in targets and not rejected_match(sid, sources[sid], tid, targets[tid])
+
     ids_with_proposals = _get_identities_with_proposals()
-    best_proposals = _build_best_proposals_index()
-    unreviewed_ids = {u["identity_id"] for u in unreviewed}
+    best_proposals = _build_best_proposals_index(eligible=eligible)
 
     for identity in unreviewed:
         iid = identity["identity_id"]
@@ -6276,18 +6330,27 @@ def _load_discovery_log() -> dict:
         return {"schema_version": 1, "entries": []}
 
 
-def _get_pending_discovery_entries() -> tuple:
+def _get_pending_discovery_entries(registry=None) -> tuple:
     """Get pending discovery log entries split by tier.
 
     Returns:
         (tier_1_entries, tier_2_entries) — only entries without a user_decision.
     """
+    from core.identity_scoring import rejected_match
+
     log = _load_discovery_log()
     tier_1 = []
     tier_2 = []
     for entry in log.get("entries", []):
         if entry.get("user_decision") is not None:
             continue  # Already acted on
+        if registry is not None:
+            sid, tid = entry.get("source_identity_id"), entry.get("target_identity_id")
+            source, target = _safe_get_identity(registry, sid), _safe_get_identity(registry, tid)
+            if not source or not target or source.get("merged_into") or target.get("merged_into"):
+                continue
+            if entry.get("face_id") in target.get("negative_ids", []) or rejected_match(sid, source, tid, target):
+                continue
         if entry.get("tier") == 1:
             tier_1.append(entry)
         elif entry.get("tier") == 2:
@@ -6475,11 +6538,6 @@ def _build_skipped_focus_actions(identity_id: str, state: str, nav_prefix: str =
                 type="button",
                 id="focus-btn-confirm",
                 title=f"Merge with {target_name}" if target_name else "Merge with suggestion",
-                **{
-                    "data-undo-url": f"{nav_prefix}/api/identity/{target_id}/undo-merge",
-                    "data-undo-type": "merge",
-                    "data-undo-identity": identity_id,
-                },
             )
         )
         buttons.append(
@@ -8224,14 +8282,14 @@ if __name__ == "__main__":
         print("[data] WARNING: photo_index.json not found")
 
     # Ensure staging directory exists for production uploads
-    staging_dir = data_path / "staging"
-    staging_dir.mkdir(parents=True, exist_ok=True)
+    if not existing_archive_host():
+        (data_path / "staging").mkdir(parents=True, exist_ok=True)
 
     # Eagerly load hybrid models at startup to avoid 502 timeout on first request.
     # Only load det_500m + w600k_r50 (hybrid path) — NOT full buffalo_l FaceAnalysis,
     # which would double memory usage and OOM on Railway 512MB (AD-119).
     # buffalo_l FaceAnalysis is lazy-loaded only if hybrid models are unavailable.
-    if PROCESSING_ENABLED:
+    if PROCESSING_ENABLED and not existing_archive_host():
         import time as _startup_time
 
         try:

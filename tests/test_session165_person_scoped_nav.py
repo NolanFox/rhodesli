@@ -475,19 +475,13 @@ class TestPublicPhotoPageClampAndXss:
         assert "pB" in targets  # prev exists
         assert "pA" not in targets  # no wrap to first
 
-    def test_keyboard_nav_script_escapes_identity_id(self):
-        """Codex P1: identity_id must be url/JSON-escaped inside the inline nav
-        <script> blocks — never break out of the JS string. A quote-bearing
-        identity that still resolves in-set must not yield an executable breakout
-        in any <script> tag (href attributes are single-quoted and inert)."""
-        import re
+    def test_keyboard_nav_reads_encoded_links_without_interpolating_identity_id(self):
+        """Navigation scripts never contain the quote-bearing identity ID."""
+        from bs4 import BeautifulSoup
+
         html = self._render("pB", identity_id="id1\");alert(1)//")
-        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
-        joined = "\n".join(scripts)
-        # The breakout sequence must not appear executable in any script block.
-        assert ");alert(1)//" not in joined
-        assert "alert(1)" not in joined
-        # The nav scripts serialize URLs via JSON string vars (not raw interpolation).
-        assert "var prevUrl =" in joined and "nextUrl =" in joined
-        # identity_id is url-encoded in the emitted nav URLs (quote/paren escaped).
-        assert "%22" in joined and "%29" in joined
+        dom = BeautifulSoup(html, "html.parser")
+        assert all("alert(1)" not in script.text for script in dom.select("script"))
+        links = dom.select("#public-photo-carousel a[href]")
+        assert len(links) == 2
+        assert all("identity_id=id1%22%29%3Balert%281%29%2F%2F" in link["href"] for link in links)

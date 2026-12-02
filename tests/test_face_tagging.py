@@ -67,7 +67,7 @@ class TestTagDropdownInOverlay:
     @patch("app.main.load_registry")
     @patch("app.main.get_identity_for_face")
     def test_face_overlay_has_go_to_face_card(self, mock_get_id, mock_reg, mock_dim, mock_meta):
-        """Tag dropdown includes 'Go to Face Card' button."""
+        """Staff can open the underlying review card from the tag dropdown."""
         from app.main import photo_view_content, to_xml
 
         mock_meta.return_value = {
@@ -81,10 +81,11 @@ class TestTagDropdownInOverlay:
         }
         mock_reg.return_value = MagicMock()
 
-        result = photo_view_content("p1", is_partial=True)
+        result = photo_view_content("p1", is_partial=True, is_admin=True)
         html = to_xml(result)
 
         assert "Go to Face Card" in html
+        assert "/person/id-1" in html
 
     @patch("app.main.get_photo_metadata")
     @patch("app.main.get_photo_dimensions", return_value=(800, 600))

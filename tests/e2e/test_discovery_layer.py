@@ -113,6 +113,7 @@ def test_decade_filter_filters_gallery(app_server, page):
     assert decade_match, f"Could not parse decade from pill text: {decade_text}"
 
     decade = decade_match.group(1)
+    page.get_by_text("Filters and sort", exact=True).click()
     pill.click()
     page.wait_for_timeout(SETTLE_MS)
 
@@ -258,6 +259,7 @@ def test_tag_filter_works(app_server, page):
 
     # Find and click the Studio tag
     studio_pill = page.locator("[data-testid='tag-pill']:has-text('Studio')")
+    page.get_by_text("Filters and sort", exact=True).click()
     if studio_pill.count() == 0:
         # Fall back to first tag
         tag_pills.first.click()

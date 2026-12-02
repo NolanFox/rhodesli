@@ -1,5 +1,17 @@
 # ML & Algorithmic Decisions
 
+[AD-261 · Apply EXIF before detection and preserve displayed landmarks and recognition quality](../assessments/2026-12-02-orientation.md)
+
+[AD-260 · Rank approved local crops against current, source-backed face references](../ops/private-face-comparison.md)
+
+[AD-259 · Preserve a rejected identity pair across scoring, reruns and Discoveries](../assessments/2026-12-02-match-corrections.md)
+
+[AD-258 · Compare installed SCRFD detector proposals against historical evidence before changing defaults](../assessments/2026-12-02-pipeline.md)
+
+[AD-257 · Run optional OCR and text-only translation locally, bind derived wording to its reviewed source](../ops/private-curator-desk.md)
+
+[AD-256 · Evaluate open-set reviewer shortlists offline and retain the current display policy](../assessments/2026-12-01-review-retrieval.md)
+
 All data science and algorithmic decisions for the Rhodesli face recognition pipeline.
 **Claude Code: Read this ENTIRE file before modifying any ML code.**
 

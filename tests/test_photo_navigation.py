@@ -408,12 +408,11 @@ class TestConfirmedFaceClick:
         }
         mock_reg_inst = MagicMock()
         mock_reg_inst.get_identity.return_value = mock_identity
-        mock_reg_inst.get_all_identities.return_value = {"id1": mock_identity}
+        mock_reg_inst.list_identities.return_value = [mock_identity]
         mock_reg.return_value = mock_reg_inst
 
-        with patch("app.main.get_identity_for_face", return_value=mock_identity):
-            result = photo_view_content("p1", is_partial=True)
-            html = to_xml(result)
+        result = photo_view_content("p1", is_partial=True)
+        html = to_xml(result)
 
         # Should have navigation to person page (FB-010 Session 142)
         assert "/person/id1" in html

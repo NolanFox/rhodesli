@@ -30,6 +30,7 @@ from core.config import (
 )
 
 # Import route decorators (bound once, never reassigned)
+from app.archive_access import LEGACY_CUSTODY_MESSAGE, hosted_archive, legacy_custody_hold
 from app.main import rt, app
 
 # All other main.py functions accessed via module reference
@@ -579,7 +580,10 @@ def get(request, sess=None):
     reviewed_items = reviewed_items[:10]  # Show last 10
 
     # Separate contributor-pending items (eligible for batch approve) from staged
-    contributor_pending_ids = [item["job_id"] for item in pending_items if item.get("status") == "pending"]
+    contributor_pending_ids = [
+        item["job_id"] for item in pending_items
+        if item.get("status") == "pending" and not item.get("manifest") and not legacy_custody_hold(item)
+    ]
 
     # Build pending cards
     if pending_items:
@@ -610,13 +614,15 @@ def get(request, sess=None):
                     cls="batch-select-checkbox mt-0.5 accent-green-500",
                     data_testid=f"batch-checkbox-{job_id}",
                 )
-                if not is_staged
+                if not is_staged and job_id in contributor_pending_ids
                 else None
             )
 
             # Staged items (admin uploads) show status badge, no approve/reject
             # Pending items (contributor uploads) show approve/reject buttons
-            if is_staged:
+            if legacy_custody_hold(item):
+                actions = P(LEGACY_CUSTODY_MESSAGE, cls="text-sm text-amber-200", role="status")
+            elif is_staged:
                 actions = Div(
                     Span(
                         "Staged", cls="px-2 py-1 bg-indigo-600/30 text-indigo-300 text-xs font-bold rounded uppercase"
@@ -697,7 +703,7 @@ def get(request, sess=None):
                     staging_path = _main_mod.data_path / "staging" / job_id / fname
                     if staging_path.exists():
                         thumb_url = f"/admin/staging-preview/{quote(job_id)}/{quote(fname)}"
-                    elif os.environ.get("R2_PUBLIC_URL"):
+                    elif not hosted_archive() and os.environ.get("R2_PUBLIC_URL"):
                         r2_base = os.environ["R2_PUBLIC_URL"]
                         if is_compare:
                             # Compare uploads stored at uploads/pending/{job_id}/{filename} on R2
@@ -1220,6 +1226,8 @@ def post(job_id: str, sess=None, request=None):
         )
 
     upload = pending["uploads"][job_id]
+    if legacy_custody_hold(upload):
+        return Response(LEGACY_CUSTODY_MESSAGE, status_code=409)
     if upload.get("manifest"):
         return Response("Use the offline review workflow for checksummed batches.", status_code=409)
     # Allow approving both "pending" (contributor) and "staged" (admin) uploads.
@@ -1433,6 +1441,8 @@ def post(job_id: str, rejection_reason: str = "", sess=None):
         )
 
     upload = pending["uploads"][job_id]
+    if legacy_custody_hold(upload):
+        return Response(LEGACY_CUSTODY_MESSAGE, status_code=409)
     # Allow rejecting both "pending" and "staged" uploads.
     if upload["status"] in ("approved", "rejected", "processed"):
         return Div(
@@ -1598,6 +1608,8 @@ def post(job_id: str, publication_receipt: UploadFile = None, sess=None):
         )
 
     upload = pending["uploads"][job_id]
+    if legacy_custody_hold(upload):
+        return Response(LEGACY_CUSTODY_MESSAGE, status_code=409)
     if upload["status"] != "staged":
         return Div(
             P(f"Upload already {upload['status']}.", cls="text-slate-400 text-sm"),
@@ -1687,7 +1699,7 @@ async def post(request, sess=None):
             skipped_ids.append(job_id)
             continue
         upload = pending["uploads"][job_id]
-        if upload.get("manifest") or upload["status"] in ("approved", "rejected", "processed"):
+        if legacy_custody_hold(upload) or upload.get("manifest") or upload["status"] in ("approved", "rejected", "processed"):
             skipped_ids.append(job_id)
             continue
         upload["status"] = "approved"
@@ -1834,7 +1846,7 @@ async def post(request, sess=None):
     _batch_prefix = _main_mod.community_url_prefix(_batch_slug)
     msg_parts = [f"Approved {len(approved_ids)} upload{'s' if len(approved_ids) != 1 else ''}"]
     if skipped_ids:
-        msg_parts.append(f"{len(skipped_ids)} skipped (already reviewed)")
+        msg_parts.append(f"{len(skipped_ids)} skipped (held or already reviewed)")
     summary = " | ".join(msg_parts)
 
     return Div(

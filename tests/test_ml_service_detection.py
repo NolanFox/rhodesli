@@ -132,6 +132,16 @@ class TestTransformMLResponse:
         faces, _, _ = self._detect(fixture_photo, self._make_ml_response())
         assert np.linalg.norm(faces[0]["mu"]) == pytest.approx(1.0)
 
+    def test_normalized_service_vector_retains_original_quality(self, fixture_photo):
+        response = self._make_ml_response()
+        entry = response["faces"][0]
+        vector = np.array(entry["embedding"])
+        entry["embedding"] = (vector / np.linalg.norm(vector)).tolist()
+        entry["quality"] = 24.5
+        faces, _, _ = self._detect(fixture_photo, response)
+        assert np.linalg.norm(faces[0]["mu"]) == pytest.approx(1.0)
+        assert faces[0]["quality"] == 24.5
+
     def test_embedding_is_512_dim(self, fixture_photo):
         faces, _, _ = self._detect(fixture_photo, self._make_ml_response())
         assert faces[0]["mu"].shape == (512,)

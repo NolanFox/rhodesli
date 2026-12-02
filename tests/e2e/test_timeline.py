@@ -10,6 +10,7 @@ Selectors based on PRD 006 acceptance criteria.
 """
 
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -103,28 +104,44 @@ def test_timeline_person_filter_exists(app_server, page):
     assert options.count() > 1, "Expected person options in filter dropdown"
 
 
-# ---- TEST 6: Person filter works via HTMX ----
+# ---- TEST 6: Person filter navigates to matching photos ----
 
 def test_timeline_person_filter_works(app_server, page):
     """Selecting a person filters the timeline to show only their photos."""
-    _goto(page, f"{app_server}/timeline")
+    page.route("https://**/*", lambda route: route.abort())
+    assert page.goto(f"{app_server}/timeline", **GOTO_OPTS).ok
+    select = page.get_by_test_id("person-filter")
+    selected = select.locator("option[value]:not([value=''])").first
+    value = selected.get_attribute("value")
+    label = selected.text_content()
+    match = re.fullmatch(r"(.+) \((\d+) photos?\)", label.strip())
+    assert value and match, "Expected a named person with a photo count"
+    name, count = match.groups()
+    expected_count = int(count)
+    assert expected_count > 0
 
-    # Get initial card count
-    initial_cards = page.locator("[data-testid='timeline-photo-card']").count()
+    def selected_timeline(url):
+        parsed = urlsplit(url)
+        return parsed.path == "/timeline" and parse_qs(parsed.query).get("person") == [value]
 
-    # Select a person from the filter (pick first non-default option)
-    select = page.locator("[data-testid='person-filter']")
-    options = select.locator("option")
-    if options.count() > 1:
-        # Select second option (first is "All people")
-        value = options.nth(1).get_attribute("value")
+    with page.expect_response(
+        lambda response: response.request.is_navigation_request() and selected_timeline(response.url)
+    ) as navigation:
         select.select_option(value)
-        page.wait_for_timeout(SETTLE_MS)
+    assert navigation.value.ok
+    page.wait_for_url(selected_timeline, **GOTO_OPTS)
+    page.get_by_role("heading", name=f"{name}’s Life in Photos", exact=True).wait_for()
+    assert select.input_value() == value
 
-        # Card count should change (filtered down)
-        filtered_cards = page.locator("[data-testid='timeline-photo-card']").count()
-        assert filtered_cards <= initial_cards, "Person filter should reduce or maintain card count"
-        assert filtered_cards > 0, "Person filter should show at least one photo"
+    cards = page.get_by_test_id("timeline-photo-card")
+    cards.first.wait_for(state="visible")
+    # The initial page renders whole decades until at least 20 photos are visible.
+    assert min(20, expected_count) <= cards.count() <= expected_count
+    filtered_images = set(cards.locator("img").evaluate_all("images => images.map(image => image.src)"))
+
+    assert page.goto(f"{app_server}/person/{value}/photos", **GOTO_OPTS).ok
+    gallery_images = set(page.locator('a[href*="/photo/"] img').evaluate_all("images => images.map(image => image.src)"))
+    assert filtered_images and filtered_images <= gallery_images
 
 
 # ---- TEST 7: Year range filter works ----

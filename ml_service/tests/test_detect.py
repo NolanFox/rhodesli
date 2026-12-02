@@ -167,3 +167,25 @@ def test_detect_no_faces_returns_empty_list(mock_analyzer, client, auth_headers)
     )
     assert resp.status_code == 200
     assert resp.json()["faces"] == []
+
+
+@patch("ml_service.detect.get_face_analyzer")
+def test_exif_rotated_scan_and_padded_landmarks_use_display_coordinates(mock_analyzer, client, auth_headers):
+    source = Image.new("RGB", (80, 50), "navy")
+    source.paste("red", (4, 6, 14, 19))
+    orientation = source.getexif()
+    orientation[274] = 6
+    content = io.BytesIO()
+    source.save(content, format="JPEG", quality=100, subsampling=0, exif=orientation)
+    face = _make_mock_face([51.0, 36.0, 64.0, 46.0])  # display box + 20 x 32 retry border
+    face.kps = np.array([[56.0, 41.0]])
+    mock_analyzer.return_value.get.side_effect = [[], [face]]
+    response = client.post("/api/v1/detect-and-embed", headers=auth_headers,
+                           files={"file": ("rotated.jpg", content.getvalue(), "image/jpeg")})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["image_size"] == {"width": 50, "height": 80}
+    bgr = mock_analyzer.return_value.get.call_args_list[0].args[0]
+    assert bgr.shape == (80, 50, 3) and bgr[9, 36, 2] > 220
+    assert data["faces"][0]["bbox"] == [31, 4, 44, 14]
+    assert data["faces"][0]["landmarks"] == [[36, 9]]

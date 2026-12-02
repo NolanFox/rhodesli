@@ -19,7 +19,7 @@ from core.ingest_inbox import extract_faces, process_directory
 from core.photo_registry import PhotoRegistry
 
 
-def prepare_batch(batch_dir: Path, destination: Path) -> dict:
+def prepare_batch(batch_dir: Path, destination: Path, *, detector=None) -> dict:
     """Verify originals, run local ingest, and create a portable review bundle."""
     metadata = json.loads((batch_dir / "_metadata.json").read_text(encoding="utf-8"))
     job_id = metadata["job_id"]
@@ -81,7 +81,8 @@ def prepare_batch(batch_dir: Path, destination: Path) -> dict:
             collection=metadata["collection"],
             uploaded_by=metadata["uploader_email"],
             upload_date=metadata["uploaded_at"],
-            detector=extract_faces,
+            detector=detector if detector is not None else extract_faces,
+            sync_identity_history=False,
         )
         if result["status"] != "success" or not result["photo_ids"]:
             raise ValueError("Ingest did not produce a complete batch. Originals remain staged.")
@@ -94,7 +95,11 @@ def prepare_batch(batch_dir: Path, destination: Path) -> dict:
             path = registry.get_photo_path(photo_id)
             name = Path(path).name
             prepared[input_digests[name]] = (photo_id, name)
-            with Image.open(workspace / path) as image:
+            prepared_original = workspace / path
+            with prepared_original.open("rb") as original_file:
+                if hashlib.file_digest(original_file, "sha256").hexdigest() != input_digests[name]:
+                    raise ValueError("Prepared original failed its checksum.")
+            with Image.open(prepared_original) as image:
                 image.load()
                 if image.format == "TIFF":
                     preview = Path("previews") / f"{Path(path).stem}.jpg"
@@ -154,7 +159,7 @@ def prepare_batch(batch_dir: Path, destination: Path) -> dict:
     return result
 
 
-def prepare_private_manifest(manifest_path: Path, destination: Path) -> dict:
+def prepare_private_manifest(manifest_path: Path, destination: Path, *, detector=None, temp_parent=None) -> dict:
     """Prepare explicitly approved originals without submitting them to the shared site."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("schema") != "private-photo-intake/1" or not manifest.get("review_approved_by"):
@@ -178,7 +183,7 @@ def prepare_private_manifest(manifest_path: Path, destination: Path) -> dict:
         "uploaded_at": manifest["approved_at"],
         "manifest": [],
     }
-    with TemporaryDirectory(prefix="rhodesli-intake-") as temp:
+    with TemporaryDirectory(prefix="rhodesli-intake-", dir=temp_parent) as temp:
         batch = Path(temp) / job_id
         batch.mkdir(mode=0o700)
         for index, item in enumerate(sorted(items, key=lambda row: row["asset_ref"])):
@@ -201,7 +206,7 @@ def prepare_private_manifest(manifest_path: Path, destination: Path) -> dict:
                 "sha256": digest,
             })
         (batch / "_metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-        return prepare_batch(batch, destination)
+        return prepare_batch(batch, destination, detector=detector)
 
 
 def prepare_legacy_manifest(approval_path: Path, destination: Path) -> dict:

@@ -1,6 +1,6 @@
 # Rhodesli
 
-A family lineage tool built with FastHTML.
+Rhodesli is a historical photo archive for community browsing and private family research.
 
 ## Architecture: Hybrid (Local Ingestion + Web Interface)
 
@@ -69,6 +69,10 @@ rhodesli/
 
 ## Quick Start
 
+For a private family collection on macOS, double-click **Open Private Curator.command**. Import and file scans, read a paired back, check a person in a local GEDCOM, and share selected copies for feedback. [Private desk guide](docs/ops/private-curator-desk.md)
+
+For the public archive application, run the web server.
+
 ```bash
 # Activate the virtual environment (required for every new terminal)
 source venv/bin/activate
@@ -102,5 +106,5 @@ pip install -r requirements-local.txt
 
 - **Framework**: Built with [FastHTML](https://fastht.ml/) for server-rendered HTML with HTMX interactivity.
 - **Styling**: Tailwind CSS with an "archival" aesthetic—muted tones, sepia accents, and typography that evokes historical documents.
-- **Philosophy**: No generative AI. We use forensic face matching (InsightFace/AdaFace) to surface connections, not fabricate them.
+- **Human review**: Face matching proposes candidates. The private desk can draft source-bound text and research questions for curator review.
 

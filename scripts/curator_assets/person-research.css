@@ -1,0 +1,18 @@
+.person-research { max-width: 68rem; margin: 1.5rem auto; display: grid; gap: 1.3rem; }
+.person-research :is(section,article,li,p,nav,header) { min-width: 0; overflow-wrap: anywhere; }
+.person-research header h1 { margin: .35rem 0 .5rem; }
+.person-research header p { margin: .22rem 0; }
+.person-research .record-return { display: inline-flex; align-items: center; min-height: 44px; }
+.person-research .scan-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap: .85rem; }
+.person-research .scan-cards article { display: flex; align-items: flex-start; flex-direction: column; gap: .35rem; }
+.person-research .scan-cards :is(p,h3,h4,ul) { margin: .2rem 0; }
+.person-research .scan-cards ul { padding-left: 1.15rem; }
+.person-research .scan-cards img { width: 100%; height: 14rem; object-fit: contain; background: #26302a; border-radius: .4rem; }
+.person-research .supporting-records { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap: .85rem; align-items: start; }
+.person-research .supporting-records ul { padding-left: 1.2rem; }
+.person-research .supporting-records li + li { margin-top: .5rem; }
+@media(max-width: 42rem) {
+  .person-research { margin-block: .6rem; }
+  .person-research header h1 { font-size: 2.1rem; }
+  .person-research .quick-actions { column-gap: .8rem; row-gap: 0; }
+}

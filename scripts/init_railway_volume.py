@@ -533,13 +533,27 @@ def _run_r2_backup():
         print(f"[init] WARNING: Startup backup failed (non-fatal): {e}")
 
 
-if __name__ == "__main__":
+def start_volume(*, existing_only=False):
+    if existing_only:
+        # A containment deploy must never reseed the mounted archive or rotate backups.
+        data_dir = Path(VOLUME_DATA_DIR)
+        required = [Path(MARKER_DIR) / ".initialized", *(data_dir / name for name in REQUIRED_DATA_FILES)]
+        ready = all(path.is_file() and not path.is_symlink() for path in required)
+        print("[init] Existing volume verified." if ready else "[init] Expected an initialized archive volume.")
+        return ready
     success = init_volume()
-
-    # Run R2 backup after successful volume init
     if success:
         _run_r2_backup()
+    return success
 
-    # Exit with error code if initialization failed
-    # This helps Railway detect failed deploys
-    exit(0 if success else 1)
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--existing-only", action="store_true")
+    parser.add_argument("--preserve-hosted", action="store_true")
+    args = parser.parse_args()
+    from core.config import existing_archive_host
+
+    exit(0 if start_volume(existing_only=args.existing_only or (args.preserve_hosted and existing_archive_host())) else 1)

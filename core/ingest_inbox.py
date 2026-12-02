@@ -271,6 +271,8 @@ def repair_batch_orphan_faces(
     photo_index_path: Path,
     photo_ids: list[str],
     job_id: str,
+    *,
+    sync_identity_history: bool = True,
 ) -> list[str]:
     """Repair any orphan faces left behind across a completed ingest batch."""
     if not photo_ids:
@@ -280,9 +282,9 @@ def repair_batch_orphan_faces(
     from core.registry import IdentityRegistry
 
     try:
-        identity_registry = IdentityRegistry.load(identity_path)
+        identity_registry = IdentityRegistry.load(identity_path, sync_history=sync_identity_history)
     except FileNotFoundError:
-        identity_registry = IdentityRegistry()
+        identity_registry = IdentityRegistry(sync_history=sync_identity_history)
 
     try:
         photo_registry = PhotoRegistry.load(photo_index_path)
@@ -446,7 +448,8 @@ def detect_faces(filepath: Path, prefer_hybrid: bool = False) -> tuple:
                     "filename": filepath.name,
                     "filepath": str(filepath),
                     "embedding": normed,
-                    "quality": raw_norm,
+                    # The service returns a unit vector plus the original recognition norm.
+                    "quality": float(face_data_raw.get("quality", raw_norm)),
                     "det_score": float(face_data_raw["det_score"]),
                     "bbox": face_data_raw["bbox"],
                 }
@@ -503,12 +506,13 @@ def extract_faces(filepath: Path, prefer_hybrid: bool = False) -> list[dict]:
     import cv2
     import numpy as np
 
+    from core.crop_faces import read_scan_bgr
     from core.pfe import create_pfe
 
     if not filepath.exists():
         raise FileNotFoundError(f"Image not found: {filepath}")
 
-    img = cv2.imread(str(filepath))
+    img = read_scan_bgr(filepath)
     if img is None:
         raise ValueError(f"Could not read image: {filepath}")
 
@@ -569,6 +573,7 @@ def extract_faces_hybrid(filepath: Path):
     import cv2
     import numpy as np
     from insightface.utils.face_align import norm_crop
+    from core.crop_faces import read_scan_bgr
     from core.pfe import create_pfe
 
     if not filepath.exists():
@@ -591,7 +596,7 @@ def extract_faces_hybrid(filepath: Path):
     )
 
     t_read = _time.time()
-    img = cv2.imread(str(filepath))
+    img = read_scan_bgr(filepath)
     if img is None:
         raise ValueError(f"Could not read image: {filepath}")
 
@@ -688,13 +693,13 @@ def generate_crop(
     # Defer heavy imports
     import cv2
 
-    from core.crop_faces import add_padding
+    from core.crop_faces import add_padding, read_scan_bgr
 
     filepath = Path(face["filepath"])
     bbox = face["bbox"]
     face_id = face["face_id"]
 
-    img = cv2.imread(str(filepath))
+    img = read_scan_bgr(filepath)
     if img is None:
         logger.warning(f"Could not read image for crop: {filepath}")
         return None
@@ -742,6 +747,8 @@ def process_single_image(
     uploaded_by: str = "",
     upload_date: str = "",
     detector=None,
+    *,
+    sync_identity_history: bool = True,
 ) -> dict:
     """
     Process a single image file (internal helper).
@@ -885,9 +892,9 @@ def process_single_image(
 
     # Create INBOX identities
     try:
-        identity_registry = IdentityRegistry.load(identity_path)
+        identity_registry = IdentityRegistry.load(identity_path, sync_history=sync_identity_history)
     except FileNotFoundError:
-        identity_registry = IdentityRegistry()
+        identity_registry = IdentityRegistry(sync_history=sync_identity_history)
 
     identity_ids = create_inbox_identities(
         registry=identity_registry,
@@ -1265,6 +1272,8 @@ def process_directory(
     uploaded_by: str = "",
     upload_date: str = "",
     detector=None,
+    *,
+    sync_identity_history: bool = True,
 ) -> dict:
     """
     Process a directory of uploaded files (images and/or ZIPs).
@@ -1387,6 +1396,7 @@ def process_directory(
                 uploaded_by=uploaded_by,
                 upload_date=upload_date,
                 detector=detector,
+                sync_identity_history=sync_identity_history,
             )
 
             total_faces += result["faces_extracted"]
@@ -1457,6 +1467,7 @@ def process_directory(
                                 uploaded_by=uploaded_by,
                                 upload_date=upload_date,
                                 detector=detector,
+                                sync_identity_history=sync_identity_history,
                             )
 
                             total_faces += result["faces_extracted"]
@@ -1505,6 +1516,7 @@ def process_directory(
         photo_index_path=photo_index_path,
         photo_ids=all_photo_ids,
         job_id=job_id,
+        sync_identity_history=sync_identity_history,
     )
     if repaired_identity_ids:
         all_identity_ids.extend(repaired_identity_ids)

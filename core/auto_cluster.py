@@ -27,6 +27,8 @@ from pathlib import Path
 from core.identity_scoring import (
     build_identity_embedding_index,
     extract_face_ids as shared_extract_face_ids,
+    photos_for_faces,
+    rejected_match,
     score_identity_distances,
     score_best_identity_match,
 )
@@ -150,15 +152,21 @@ def dedup_inbox(identities_data, dry_run=True):
     """
     identities = identities_data.get("identities", {})
 
-    # Build confirmed face lookup: face_id -> confirmed identity_id
+    # A model candidate can appear on the target after the first backfill. A
+    # second run must not turn that overlap into identity confirmation.
     confirmed_face_lookup = {}
+    confirmed_anchors = {}
     for identity_id, identity in identities.items():
-        if identity.get("state") != "CONFIRMED":
+        if identity.get("state") != "CONFIRMED" or identity.get("merged_into"):
             continue
-        if identity.get("merged_into"):
-            continue
+        # Preserve legacy string anchors. Explicit model provenance still requires review.
+        anchors = [
+            entry for entry in identity.get("anchor_ids", [])
+            if not isinstance(entry, dict) or entry.get("provenance") != "model"
+        ]
+        confirmed_anchors[identity_id] = set(_extract_face_ids({"anchor_ids": anchors}))
         for fid in _extract_face_ids(identity):
-            confirmed_face_lookup[fid] = identity_id
+            confirmed_face_lookup.setdefault(fid, set()).add(identity_id)
 
     full_duplicates = []
     partial_duplicates = []
@@ -180,8 +188,8 @@ def dedup_inbox(identities_data, dry_run=True):
         for fid in face_ids:
             if fid in confirmed_face_lookup:
                 shared.append(fid)
-                target = confirmed_face_lookup[fid]
-                confirmed_targets.setdefault(target, []).append(fid)
+                for target in sorted(confirmed_face_lookup[fid]):
+                    confirmed_targets.setdefault(target, []).append(fid)
 
         if not shared:
             continue
@@ -189,9 +197,14 @@ def dedup_inbox(identities_data, dry_run=True):
         total_face_dups += len(shared)
         unshared = [fid for fid in face_ids if fid not in confirmed_face_lookup]
 
-        if len(shared) == len(face_ids) and len(confirmed_targets) == 1:
+        target_id = next(iter(confirmed_targets))
+        can_dedup = (
+            len(confirmed_targets) == 1
+            and confirmed_anchors[target_id].issuperset(shared)
+            and not rejected_match(identity_id, identity, target_id, identities[target_id])
+        )
+        if can_dedup and len(shared) == len(face_ids):
             # Case 1: Full duplicate — all faces belong to one confirmed identity
-            target_id = next(iter(confirmed_targets))
             full_duplicates.append((identity_id, target_id, shared))
 
             if not dry_run:
@@ -200,9 +213,8 @@ def dedup_inbox(identities_data, dry_run=True):
                 identity["version_id"] = identity.get("version_id", 1) + 1
                 identity["updated_at"] = now
 
-        elif len(confirmed_targets) == 1:
+        elif can_dedup:
             # Case 2: Partial duplicate, single target — some faces in one confirmed
-            target_id = next(iter(confirmed_targets))
             partial_duplicates.append({
                 "inbox_id": identity_id,
                 "confirmed_targets": {target_id: confirmed_targets[target_id]},
@@ -218,7 +230,7 @@ def dedup_inbox(identities_data, dry_run=True):
                 identity["updated_at"] = now
 
         else:
-            # Case 3: Partial duplicate, multiple targets — ambiguous
+            # A pending candidate, rejection, or conflicting owner needs a human decision.
             partial_duplicates.append({
                 "inbox_id": identity_id,
                 "confirmed_targets": dict(confirmed_targets),
@@ -241,26 +253,14 @@ def _remove_face_ids_from_identity(identity, face_ids_to_remove):
     """
     remove_set = set(face_ids_to_remove)
 
-    # Filter anchor_ids
-    new_anchors = []
-    for anchor in identity.get("anchor_ids", []):
-        if isinstance(anchor, str):
-            if anchor not in remove_set:
-                new_anchors.append(anchor)
-        elif isinstance(anchor, dict):
-            if anchor.get("face_id") not in remove_set:
-                new_anchors.append(anchor)
-    identity["anchor_ids"] = new_anchors
-
-    # Filter candidate_ids
-    new_candidates = [
-        fid for fid in identity.get("candidate_ids", [])
-        if fid not in remove_set
-    ]
-    identity["candidate_ids"] = new_candidates
+    for key in ("anchor_ids", "candidate_ids"):
+        identity[key] = [
+            entry for entry in identity.get(key, [])
+            if (entry.get("face_id") if isinstance(entry, dict) else entry) not in remove_set
+        ]
 
 
-def build_confirmed_clusters(identities_data, face_data):
+def build_confirmed_clusters(identities_data, face_data, *, face_to_photo=None):
     """
     Build the confirmed cluster lookup from identities and face embeddings.
 
@@ -271,11 +271,11 @@ def build_confirmed_clusters(identities_data, face_data):
             "face_ids": list[str],
         }}
     """
-    return build_identity_embedding_index(identities_data, face_data, states=("CONFIRMED",))
+    return build_identity_embedding_index(identities_data, face_data, face_to_photo=face_to_photo)
 
 
 def run_backfill(identities_data, face_data, log_path="data/discovery_log.json",
-                 dry_run=True):
+                 dry_run=True, *, face_to_photo=None):
     """
     Run auto-clustering on all current inbox/unresolved faces.
 
@@ -344,7 +344,7 @@ def run_backfill(identities_data, face_data, log_path="data/discovery_log.json",
 
     # Pass 2: Distance-based clustering
     # Build confirmed clusters (after dedup)
-    confirmed_clusters = build_confirmed_clusters(identities_data, face_data)
+    confirmed_clusters = build_confirmed_clusters(identities_data, face_data, face_to_photo=face_to_photo)
 
     if not confirmed_clusters:
         return {
@@ -360,17 +360,27 @@ def run_backfill(identities_data, face_data, log_path="data/discovery_log.json",
     no_match_count = 0
     total_processed = 0
 
-    # Process all unresolved identities
+    # Match only faces that survive the duplicate check. The preview makes the
+    # same choices as execute without mutating the snapshot.
+    held_sources = {row[0] for row in full_duplicates}
+    removed_faces = {}
+    for partial in partial_duplicates:
+        if partial["action"] == "review_needed":
+            held_sources.add(partial["inbox_id"])
+        else:
+            removed_faces[partial["inbox_id"]] = set(partial["shared_faces"])
     unresolved_states = {"INBOX", "PROPOSED", "SKIPPED"}
-    for identity_id, identity in list(identities.items()):
-        if identity.get("state") not in unresolved_states:
+    for identity_id, identity in identities.items():
+        if identity.get("state") not in unresolved_states or identity.get("merged_into") or identity_id in held_sources:
             continue
-        if identity.get("merged_into"):
-            continue
-
-        face_ids = _extract_face_ids(identity)
-        if not face_ids:
-            continue
+        removed = removed_faces.get(identity_id, set())
+        face_ids = [fid for fid in _extract_face_ids(identity) if fid not in removed]
+        source_photos = photos_for_faces(face_ids, face_to_photo)
+        eligible = {
+            tid: info for tid, info in confirmed_clusters.items()
+            if source_photos.isdisjoint(info["photo_ids"])
+            and not rejected_match(identity_id, identity, tid, identities[tid])
+        }
 
         for fid in face_ids:
             if fid not in face_data:
@@ -381,9 +391,9 @@ def run_backfill(identities_data, face_data, log_path="data/discovery_log.json",
             total_processed += 1
             face_mu = face_data[fid]["mu"]
 
-            tier, target_id, distance = auto_cluster_face(
-                fid, face_mu, confirmed_clusters, face_data
-            )
+            photo_ids = photos_for_faces([fid], face_to_photo)
+            choices = {tid: info for tid, info in eligible.items() if photo_ids.isdisjoint(info["photo_ids"])}
+            tier, target_id, distance = auto_cluster_face(fid, face_mu, choices, face_data)
 
             if tier == "tier_1":
                 target_identity = identities.get(target_id, {})
@@ -396,6 +406,9 @@ def run_backfill(identities_data, face_data, log_path="data/discovery_log.json",
                     "distance": distance,
                 }
                 tier_1_results.append(result)
+                # Reserve this photo even in preview so two new sitters from one
+                # group photo cannot both attach to the same target in this run.
+                confirmed_clusters[target_id]["photo_ids"].update(photo_ids)
 
                 # Apply: add face as candidate on confirmed identity
                 if not dry_run and target_id in identities:

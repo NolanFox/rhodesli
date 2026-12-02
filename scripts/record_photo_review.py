@@ -12,20 +12,27 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 
-def record_decision(bundle, photo_id, *, region, reviewer, state, evidence, person_ref=None, supersedes=None):
+def record_decision(bundle, photo_id, *, region, reviewer, state, evidence, person_ref=None, supersedes=None,
+                    validate_person_ref=None, allow_manual_region=False):
     """Append an immutable decision for a photo or one of its regions."""
     bundle = bundle.resolve()
     if Path(__file__).resolve().parents[1] in bundle.parents:
         raise ValueError("Store photo reviews outside the application checkout.")
     photo_index = json.loads((bundle / "data/photo_index.json").read_text(encoding="utf-8"))
     photo = photo_index["photos"].get(photo_id)
-    if photo is None or (region != "photo" and region not in photo.get("face_ids", [])):
+    if photo is None:
         raise ValueError("Unknown photo or region.")
-    if not reviewer.strip() or not evidence.strip():
+    if region != "photo" and region not in photo.get("face_ids", []):
+        from scripts.curator_regions import is_active_region
+
+        if not allow_manual_region or not is_active_region(bundle, photo_id, region):
+            raise ValueError("Unknown photo or region.")
+    undo = state == "undo"
+    if not reviewer.strip() or (not undo and not evidence.strip()):
         raise ValueError("Reviewer and documentary or first-hand evidence are required.")
-    if state not in {"unresolved", "human_confirmed", "retracted"}:
+    if not undo and state not in {"unresolved", "human_confirmed", "retracted"}:
         raise ValueError("Unknown review state.")
-    if (state == "human_confirmed") != bool(person_ref):
+    if not undo and (state == "human_confirmed") != bool(person_ref):
         raise ValueError("Provide a vault person reference only for a human-confirmed decision.")
     annotation_id = hashlib.sha256(f"{photo_id}\0{region}".encode()).hexdigest()[:32]
     ledger = bundle / "reviews" / annotation_id
@@ -33,12 +40,28 @@ def record_decision(bundle, photo_id, *, region, reviewer, state, evidence, pers
     with (ledger / ".revision.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         history = [json.loads(path.read_text(encoding="utf-8")) for path in ledger.glob("*.json")]
+        by_revision = {decision["revision"]: decision for decision in history}
         superseded = {decision["supersedes"] for decision in history}
-        heads = {decision["revision"] for decision in history} - superseded
+        heads = set(by_revision) - superseded
         if history and heads != {supersedes}:
             raise ValueError("Provide the current prior revision for this annotation.")
-        if not history and (supersedes or state == "retracted"):
+        if not history and (supersedes or state == "retracted" or undo):
             raise ValueError("Provide the prior revision for a correction or retraction.")
+
+        undo_event = {}
+        if undo:
+            from scripts.curator_review_history import undo_step
+
+            revoked, prior = undo_step(
+                by_revision.get(supersedes), by_revision.get, state_key="state", empty_state="retracted"
+            )
+            undo_event = {"undo_of": revoked, "restores": prior["revision"] if prior else None, "undo_by": reviewer}
+            state = prior["state"] if prior else "retracted"
+            evidence = prior["evidence"] if prior else f"Undo revision {revoked}."
+            person_ref = prior["vault_person_ref"] if prior else None
+            reviewer = prior["reviewer"] if prior else reviewer
+            if person_ref and validate_person_ref is not None:
+                validate_person_ref(person_ref)
 
         revision = uuid4().hex
         decision = {
@@ -54,6 +77,7 @@ def record_decision(bundle, photo_id, *, region, reviewer, state, evidence, pers
             "evidence": evidence,
             "vault_person_ref": person_ref,
             "reviewed_at": datetime.now(timezone.utc).isoformat(),
+            **undo_event,
         }
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=ledger, delete=False) as file:
             json.dump(decision, file, indent=2)
