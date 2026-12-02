@@ -77,7 +77,7 @@ async def detect_and_embed(
     landmarks for each detected face.
     """
     import cv2
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     start_ms = time.time() * 1000
 
@@ -92,11 +92,11 @@ async def detect_and_embed(
     # Read and decode image
     try:
         contents = await file.read()
-        pil_image = Image.open(io.BytesIO(contents))
-        pil_image.verify()
+        with Image.open(io.BytesIO(contents)) as original:
+            original.verify()
         # Re-open after verify (verify exhausts the stream)
-        pil_image = Image.open(io.BytesIO(contents)).convert("RGB")
-        img_array = np.array(pil_image)
+        with Image.open(io.BytesIO(contents)) as original:
+            img_array = np.array(ImageOps.exif_transpose(original).convert("RGB"))
         # Convert RGB to BGR for OpenCV/InsightFace
         img_bgr = cv2.cvtColor(img_array, cv2.COLOR_RGB2BGR)
     except Exception as e:
@@ -112,6 +112,7 @@ async def detect_and_embed(
     faces = analyzer.get(img_bgr)
 
     # Close-crop fallback (AD-204): pad small/tight crops and retry
+    dx = dy = 0
     if not faces:
         pad_ratio = 0.4
         pad_h = int(image_height * pad_ratio)
@@ -128,11 +129,7 @@ async def detect_and_embed(
         faces = analyzer.get(padded)
         if faces:
             logger.info(f"Close-crop fallback: padded {pad_ratio:.0%}, found {len(faces)} face(s)")
-            for face in faces:
-                face.bbox[0] -= pad_w
-                face.bbox[1] -= pad_h
-                face.bbox[2] -= pad_w
-                face.bbox[3] -= pad_h
+            dx, dy = pad_w, pad_h
 
     # Build response
     face_results = []
@@ -140,7 +137,7 @@ async def detect_and_embed(
         embedding = face.normed_embedding
         raw_norm = float(np.linalg.norm(face.embedding))
         det_score = float(face.det_score)
-        bbox = face.bbox.tolist()
+        bbox = (face.bbox - [dx, dy, dx, dy]).tolist()
 
         face_entry = {
             "bbox": bbox,
@@ -151,9 +148,9 @@ async def detect_and_embed(
 
         # Include landmarks if available
         if hasattr(face, "landmark_2d_106") and face.landmark_2d_106 is not None:
-            face_entry["landmarks"] = face.landmark_2d_106.tolist()
+            face_entry["landmarks"] = (face.landmark_2d_106 - [dx, dy]).tolist()
         elif hasattr(face, "kps") and face.kps is not None:
-            face_entry["landmarks"] = face.kps.tolist()
+            face_entry["landmarks"] = (face.kps - [dx, dy]).tolist()
 
         face_results.append(face_entry)
 

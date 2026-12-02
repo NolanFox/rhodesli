@@ -448,7 +448,8 @@ def detect_faces(filepath: Path, prefer_hybrid: bool = False) -> tuple:
                     "filename": filepath.name,
                     "filepath": str(filepath),
                     "embedding": normed,
-                    "quality": raw_norm,
+                    # The service returns a unit vector plus the original recognition norm.
+                    "quality": float(face_data_raw.get("quality", raw_norm)),
                     "det_score": float(face_data_raw["det_score"]),
                     "bbox": face_data_raw["bbox"],
                 }

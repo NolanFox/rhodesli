@@ -134,26 +134,21 @@ def caches_from_synthetic(synthetic_data_dir):
     """Run _build_caches() against synthetic data and return (_photo_cache, _face_to_photo_cache)."""
     import app.main as main
 
-    # Point data_path at our synthetic dir
-    original_data_path = main.data_path
-    original_photo_registry_cache = main._photo_registry_cache
-    original_raw_embeddings_cache = main._raw_embeddings_cache
-    main.data_path = synthetic_data_dir
-    main._photo_cache = None
-    main._face_to_photo_cache = None
-    main._photo_registry_cache = None
-    main._raw_embeddings_cache = None  # Force re-read from synthetic data_path
-
+    # A TestClient startup in an earlier test may still be warming the process cache.
+    # Swap the whole fixture under the same lock used by that builder.
+    with main._cache_lock:
+        old = (main.data_path, main._photo_cache, main._face_to_photo_cache,
+               main._photo_id_aliases, main._photo_registry_cache, main._raw_embeddings_cache)
+        main.data_path = synthetic_data_dir
+        main._photo_cache = main._face_to_photo_cache = main._photo_id_aliases = None
+        main._photo_registry_cache = main._raw_embeddings_cache = None
     try:
         main._build_caches()
         yield main._photo_cache, main._face_to_photo_cache
     finally:
-        # Restore original state so other tests are unaffected
-        main.data_path = original_data_path
-        main._photo_cache = None
-        main._face_to_photo_cache = None
-        main._photo_registry_cache = original_photo_registry_cache
-        main._raw_embeddings_cache = original_raw_embeddings_cache
+        with main._cache_lock:
+            (main.data_path, main._photo_cache, main._face_to_photo_cache,
+             main._photo_id_aliases, main._photo_registry_cache, main._raw_embeddings_cache) = old
 
 
 # ---------------------------------------------------------------------------
@@ -291,3 +286,42 @@ class TestPhotoViewFaceCount:
         noisy_pid = _photo_id("photo_noisy.jpg")
         noisy_faces = photo_cache[noisy_pid]["faces"]
         assert len(noisy_faces) == 2, f"Lightbox for noisy photo would show {len(noisy_faces)} overlays, expected 2"
+
+
+def test_cold_reader_waits_until_faces_and_reverse_lookup_are_ready(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import app.main as main
+    from core.photo_registry import PhotoRegistry
+
+    registry = PhotoRegistry()
+    registry.register_face("album-1", "raw_photos/study.jpg", "keeper")
+    cache_id = _photo_id("study.jpg")
+    raw = {cache_id: {"filename": "study.jpg", "faces": [{"face_id": "keeper"}, {"face_id": "noise"}]}}
+    building = Event()
+    resume = Event()
+
+    def paused_registry():
+        building.set()
+        assert resume.wait(5)
+        return registry
+
+    with main._cache_lock:
+        monkeypatch.setattr(main, "_photo_cache", None)
+        monkeypatch.setattr(main, "_face_to_photo_cache", None)
+        monkeypatch.setattr(main, "_photo_id_aliases", None)
+        monkeypatch.setattr(main, "load_embeddings_for_photos", lambda: raw)
+        monkeypatch.setattr(main, "load_photo_registry", paused_registry)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        builder = threads.submit(main._build_caches)
+        try:
+            assert building.wait(5)
+            assert main._photo_cache is None
+            cold_read = threads.submit(main.get_photo_metadata, "album-1")
+        finally:
+            resume.set()
+        builder.result(timeout=5)
+        photo = cold_read.result(timeout=5)
+    assert [face["face_id"] for face in photo["faces"]] == ["keeper"]
+    assert main._face_to_photo_cache == {"keeper": cache_id}

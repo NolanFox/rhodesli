@@ -1,5 +1,7 @@
 # ML & Algorithmic Decisions
 
+[AD-261 · Apply EXIF before detection and preserve displayed landmarks and recognition quality](../assessments/2026-12-02-orientation.md)
+
 [AD-260 · Rank approved local crops against current, source-backed face references](../ops/private-face-comparison.md)
 
 [AD-259 · Preserve a rejected identity pair across scoring, reruns and Discoveries](../assessments/2026-12-02-match-corrections.md)

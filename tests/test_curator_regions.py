@@ -36,6 +36,7 @@ def test_manual_region_lifecycle_and_existing_approval_snapshot(session):
     source = oriented_scan()
     assert import_scans(session, [("1-front.jpg", source), ("1-back.png", scan("ivory"))]).status_code == 303
     item = next(item for item in desk.items() if not item.is_companion)
+    assert (item.photo["width"], item.photo["height"]) == (50, 80)
     prior_index = (item.bundle / "data/photo_index.json").read_bytes()
     assert item.regions == ["photo"]
     form = _form(item, csrf)

@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from unicodedata import normalize
 from uuid import uuid4
 
-from PIL import Image
+from PIL import Image, ImageOps
 from starlette.datastructures import UploadFile
 
 from app.upload_staging import BATCH_LIMIT, FILE_LIMIT, IMAGE_FORMATS, ITEM_LIMIT
@@ -68,7 +68,8 @@ def media_path(bundle, relative, directories):
 
 def inventory_dimensions(path, **_kwargs):
     with Image.open(path) as image:
-        return [], image.width, image.height
+        width, height = ImageOps.exif_transpose(image).size
+        return [], width, height
 
 
 def build_manifest(files, details):

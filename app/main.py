@@ -3818,7 +3818,7 @@ def _build_caches():
     with _cache_lock:
         if _photo_cache is not None:
             return  # Double-check after acquiring lock
-        _photo_cache = load_embeddings_for_photos()
+        photos = load_embeddings_for_photos()
 
         # Merge source data and filter faces using photo registry (Supabase-backed).
         # PRD-051 (Session 112): No JSON reads — photo_registry is the single source.
@@ -3827,7 +3827,7 @@ def _build_caches():
 
             # Build filename-based maps from photo registry.
             # These handle the ID mismatch between registry IDs (inbox_*) and
-            # _photo_cache IDs (SHA256) by mapping through filenames.
+            # photos IDs (SHA256) by mapping through filenames.
             filename_to_source = {}
             filename_to_collection = {}
             filename_to_source_url = {}
@@ -3891,8 +3891,8 @@ def _build_caches():
                 filename_to_registry_id[fname] = candidate["pid"]
                 filename_to_registry_order[fname] = candidate["registry_order"]
 
-            for photo_id in _photo_cache:
-                filename = _photo_cache[photo_id].get("filename", "")
+            for photo_id in photos:
+                filename = photos[photo_id].get("filename", "")
                 fname = Path(filename).name
 
                 # Filter faces to only registered ones from photo registry
@@ -3902,7 +3902,7 @@ def _build_caches():
                 if registered_ids:
                     existing_faces = {
                         face["face_id"]: face
-                        for face in _photo_cache[photo_id]["faces"]
+                        for face in photos[photo_id]["faces"]
                         if face["face_id"] in registered_ids
                     }
                     merged_faces = []
@@ -3915,27 +3915,27 @@ def _build_caches():
                         face = _photo_face_without_embedding(photo_registry, face_id)
                         missing_artifacts += face["missing_artifacts"]
                         merged_faces.append(face)
-                    _photo_cache[photo_id]["faces"] = merged_faces
+                    photos[photo_id]["faces"] = merged_faces
                     if missing_artifacts:
-                        _photo_cache[photo_id]["missing_face_artifacts"] = missing_artifacts
+                        photos[photo_id]["missing_face_artifacts"] = missing_artifacts
 
                 # Set source (provenance) — direct registry lookup, then filename fallback
                 source = photo_registry.get_source(photo_id)
                 if not source:
                     source = filename_to_source.get(fname, "")
-                _photo_cache[photo_id]["source"] = source
+                photos[photo_id]["source"] = source
 
                 # Set collection (classification)
                 collection = photo_registry.get_collection(photo_id)
                 if not collection:
                     collection = filename_to_collection.get(fname, "")
-                _photo_cache[photo_id]["collection"] = collection
+                photos[photo_id]["collection"] = collection
 
                 # Set source_url (citation)
                 source_url = photo_registry.get_source_url(photo_id)
                 if not source_url:
                     source_url = filename_to_source_url.get(fname, "")
-                _photo_cache[photo_id]["source_url"] = source_url
+                photos[photo_id]["source_url"] = source_url
 
                 # Merge photo metadata
                 metadata = photo_registry.get_metadata(photo_id)
@@ -3946,14 +3946,14 @@ def _build_caches():
                 for key in ("source", "collection", "source_url"):
                     merged.pop(key, None)
                 if merged:
-                    _photo_cache[photo_id].update(merged)
+                    photos[photo_id].update(merged)
                 if fname in filename_to_registry_order:
-                    _photo_cache[photo_id]["photo_index_order"] = filename_to_registry_order[fname]
+                    photos[photo_id]["photo_index_order"] = filename_to_registry_order[fname]
 
             # Preserve registry-only photos even when embeddings are absent.
             for fname, registry_id in filename_to_registry_id.items():
                 cache_id = generate_photo_id(fname)
-                if cache_id in _photo_cache:
+                if cache_id in photos:
                     continue
                 registered_ids = filename_to_face_ids_ordered.get(fname, [])
                 placeholder_faces = [
@@ -3975,49 +3975,54 @@ def _build_caches():
                 missing_artifacts = sum(face["missing_artifacts"] for face in placeholder_faces)
                 if missing_artifacts:
                     photo_data["missing_face_artifacts"] = missing_artifacts
-                _photo_cache[cache_id] = photo_data
+                photos[cache_id] = photo_data
         except Exception as e:
             logging.error(f"Failed to merge photo registry data into cache: {e}")
-            for photo_id in _photo_cache:
-                _photo_cache[photo_id].setdefault("source", "")
+            for photo_id in photos:
+                photos[photo_id].setdefault("source", "")
 
         # Build reverse mapping AFTER filtering: face_id -> photo_id
-        _face_to_photo_cache = {}
-        for photo_id, photo_data in _photo_cache.items():
+        face_to_photo = {}
+        for photo_id, photo_data in photos.items():
             for face in photo_data["faces"]:
-                _face_to_photo_cache[face["face_id"]] = photo_id
+                face_to_photo[face["face_id"]] = photo_id
 
         # Also include face_to_photo from photo registry for faces not in embeddings.
         # Some faces exist in registry but not in embeddings.npy (e.g., inbox faces
         # from community uploads). Without this, community scoping misses them.
         try:
             for fid, pid in photo_registry._face_to_photo.items():
-                if fid not in _face_to_photo_cache:
-                    _face_to_photo_cache[fid] = pid
+                if fid not in face_to_photo:
+                    face_to_photo[fid] = pid
         except Exception:
             pass
 
         # Build alias map: registry IDs → SHA256 cache IDs
         # Community/inbox photos have IDs like "inbox_community-batch-..."
-        # in the registry, but _photo_cache uses SHA256(filename)[:16].
+        # in the registry, but photos uses SHA256(filename)[:16].
         # PRD-051: uses already-loaded photo_registry (no second JSON load).
-        _photo_id_aliases = {}
+        aliases = {}
         try:
             filename_to_cache_id = {}
-            for cache_id, pdata in _photo_cache.items():
+            for cache_id, pdata in photos.items():
                 fname = Path(pdata.get("filename", "")).name
                 if fname:
                     filename_to_cache_id[fname] = cache_id
             for pid in photo_registry._photos:
-                if pid not in _photo_cache:
+                if pid not in photos:
                     path = photo_registry.get_photo_path(pid)
                     if path:
                         fname = Path(path).name
                         cache_id = filename_to_cache_id.get(fname)
                         if cache_id:
-                            _photo_id_aliases[pid] = cache_id
+                            aliases[pid] = cache_id
         except Exception:
             pass
+
+        # Publish the ready flag last. Concurrent readers wait for filtered faces and aliases.
+        _face_to_photo_cache = face_to_photo
+        _photo_id_aliases = aliases
+        _photo_cache = photos
 
 
 def get_photo_metadata(photo_id: str) -> dict:
