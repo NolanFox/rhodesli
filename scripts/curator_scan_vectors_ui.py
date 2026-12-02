@@ -4,7 +4,8 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Route
 
 from scripts.curator_desk_ui import e, hidden
-from scripts.curator_scan_vectors import installed, request_locked, scan_state
+from scripts.curator_scan_vectors import installed, request_locked, scan_state, snapshot, receipt, _save as save_receipt
+from scripts.curator_source_alignment import active_alignment, restore
 
 PATH = "/prepare-face-comparisons"
 
@@ -14,6 +15,9 @@ def preparation_panel(item, region, back, csrf):
 
     info = scan_state(item)
     total, ready = info["total"], info["ready"]
+    related = (info["token"] or "").split("/")
+    on_original = len(related) == 3 and related[0] == "original"
+    this_original = on_original and related[1] == region
     summary = f"{ready} of {total} current person crops have saved comparison data."
     unavailable = total - ready - info["pending"]
     if unavailable:
@@ -25,7 +29,13 @@ def preparation_panel(item, region, back, csrf):
         "incompatible": "This intake uses different comparison models. Its saved data is preserved.",
         "changed": "The original or its crops changed. Check the scan before trying again.",
         "done": "Preparation complete.",
+        "unbound": "The saved mark could not be verified against its original. You can still compare its crop.",
+        "ambiguous": "The detector could not uniquely locate this mark. You can still compare its crop.",
+        "original_ready": "Original alignment complete.",
+        "restored": "Source alignment undone.",
     }.get(info["state"], "")
+    if on_original and not this_original and info["state"] != "running":
+        status = ""
     fields = {
         "b": item.batch_id,
         "p": item.photo_id,
@@ -42,6 +52,8 @@ def preparation_panel(item, region, back, csrf):
             f'<a class="button secondary" href="{e(_url(item, region, back))}">Check preparation</a> '
             '<button class="button secondary" name="action" value="cancel">Cancel preparation</button>'
         )
+        if on_original and not this_original:
+            buttons = f'<a class="button secondary" href="{e(_url(item, region, back))}">Check preparation</a>'
     elif info["pending"] and info["state"] != "done":
         if info["slot"] in {"running", "busy"}:
             status += " Another local preparation is finishing."
@@ -69,6 +81,32 @@ def preparation_panel(item, region, back, csrf):
     if buttons:
         inputs = "".join(hidden(k, v) for k, v in fields.items())
         form = f'<form method="post" action="{PATH}" class="stack">{inputs}{buttons}</form>'
+    if info["state"] != "running" and info["slot"] not in {"busy", "running"}:
+        alignment = active_alignment(item, region)
+        if alignment:
+            button = "Restore earlier vector" if alignment["restorable"] else "Remove source-aligned vector"
+            source_controls = (
+                f"<p>Region {item.regions.index(region)} uses landmarks from its verified original.</p>"
+                + hidden("approval", alignment["approval"])
+                + f'<button class="button secondary" name="action" value="undo_original">{button}</button>'
+            )
+        elif installed():
+            source_controls = (
+                f"<p>Detect face positions across {e(item.display_title)} on this Mac. "
+                f"Only Region {item.regions.index(region)} can receive a vector, for comparison in {e(item.collection)}. "
+                "An ambiguous mark is skipped. You can restore prior data.</p>"
+                '<label><input type="checkbox" name="original_consent" value="yes" required> '
+                "I authorize face-position detection on this original and storage of comparison data for this region only.</label>"
+                '<button class="button secondary" name="action" value="original">Use original for this region</button>'
+            )
+        else:
+            source_controls = ""
+        if source_controls:
+            inputs = "".join(hidden(k, v) for k, v in fields.items())
+            form += (
+                f'<details><summary>Original alignment for this region</summary><form method="post" action="{PATH}" class="stack">'
+                f"{inputs}{source_controls}</form></details>"
+            )
     return f'<section class="panel"><h2>Local comparison data</h2><p>{e(summary)}</p>{status_text}{explanation}{form}</section>'
 
 
@@ -82,15 +120,29 @@ def _save(desk, form):
         if region not in item.regions[1:] or item.is_companion:
             raise ValueError("Choose a current region on this scan.")
         action = value(form, "action")
-        if action not in {"cancel", "prepare"}:
+        if action not in {"cancel", "prepare", "original", "undo_original"}:
             raise ValueError("Choose a preparation action.")
-        request_locked(
-            desk,
-            item,
-            value(form, "snapshot"),
-            consent=value(form, "consent") == "yes",
-            cancel=value(form, "request") if action == "cancel" else None,
-        )
+        if action == "undo_original":
+            snap, crops = snapshot(item)
+            if value(form, "snapshot") != snap:
+                raise ValueError("The mark changed. Reopen this region.")
+            expected = value(form, "approval")
+            restore(item, region, crops[region], expected)
+            if receipt(item).get("token") == expected:
+                save_receipt(item, snap, expected, "restored")
+        else:
+            if action == "cancel":
+                target = value(form, "request").split("/")
+                if len(target) == 3 and target[0] == "original" and target[1] != region:
+                    raise ValueError("Open the approved region to cancel its original alignment.")
+            request_locked(
+                desk,
+                item,
+                value(form, "snapshot"),
+                consent=value(form, "original_consent" if action == "original" else "consent") == "yes",
+                original_region=region if action == "original" else None,
+                cancel=value(form, "request") if action == "cancel" else None,
+            )
     return RedirectResponse(_url(item, region, _back(item, region, form)), 303)
 
 

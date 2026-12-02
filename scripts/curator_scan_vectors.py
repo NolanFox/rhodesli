@@ -30,6 +30,8 @@ def snapshot(item):
         content = _crop(item, region)
         crops[region] = sha256(content).hexdigest() if content else None
     scope = [item.key, item.collection_ref, item.primary["sha256"], sorted(crops.items())]
+    if item.manual_region_ids:
+        scope.append([(region, item.manual_regions[region]["revision"]) for region in sorted(item.manual_region_ids)])
     return sha256(json.dumps(scope).encode()).hexdigest(), crops
 
 
@@ -78,7 +80,7 @@ def scan_state(item):
     )
 
 
-def request_locked(desk, item, expected, *, consent=False, cancel=None):
+def request_locked(desk, item, expected, *, consent=False, cancel=None, original_region=None):
     snap, crops = snapshot(item)
     if snap != expected:
         raise ValueError("The source or its marked crops changed. Reopen this scan before approving comparison.")
@@ -92,12 +94,23 @@ def request_locked(desk, item, expected, *, consent=False, cancel=None):
         raise ValueError(
             "Local preparation needs explicit permission for this scan and the installed comparison models."
         )
-    if rec.get("snapshot") == snap and rec.get("state") == "done":
-        return
     saved = coverage(item, crops)
-    if not any(digest and r not in saved for r, digest in crops.items()):
-        return
     token = uuid4().hex
+    if original_region is not None:
+        from scripts.curator_source_alignment import active_alignment
+
+        if not crops.get(original_region) or (
+            original_region in saved and saved[original_region] != crops[original_region]
+        ):
+            raise ValueError("The selected mark or its saved crop changed. Reopen this region.")
+        if active_alignment(item, original_region):
+            return
+        # The persisted approval fixes one mark. Region IDs cannot contain a slash.
+        token = f"original/{original_region}/{token}"
+    elif (rec.get("snapshot") == snap and rec.get("state") == "done") or not any(
+        digest and r not in saved for r, digest in crops.items()
+    ):
+        return
     args = [
         sys.executable,
         "-m",
@@ -172,6 +185,11 @@ def prepare(desk, batch, photo, snap, token, scorer=_local_scorer):
             _save(item, snap, token, "changed")
             return
         saved = coverage(item, crops)
+    if token.startswith("original/"):
+        from scripts.curator_source_alignment import prepare_original
+
+        prepare_original(desk, item, snap, token, token.split("/")[1])
+        return
     model, score = scorer()
     with _vectors(item.bundle) as db:
         incompatible = not _compatible(db, model)

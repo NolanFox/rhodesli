@@ -22,6 +22,12 @@ Choose **Check preparation** for the result. The local worker can finish while t
 
 In Chromium, the curator tried this on a copy of the three generated drawings with the existing index omitted. Cancelling the unknown left zero vectors. Its second preparation survived a desk restart and saved one. Preparing the confirmed Linden drawing produced a visual distance of 0.282. The Valley drawing remained a manual reference. All three original review histories were preserved.
 
+### Compare one mark using its original
+
+Open **Original alignment for this region** on the comparison page. Check the separate permission box and choose **Use original for this region**. The local worker detects face positions across that one original and computes a comparison vector only for the selected mark. A mark must reproduce its saved crop from the verified upright scan, overlap one detected face at IoU ≥0.50, and intersect no other detected face. If the worker cannot verify the geometry or locate a unique sitter, use the ordinary crop or compare by eye.
+
+The source-aligned vector can change a distance or candidate order. The private record stores the extraction method, source and crop checksums, source and detector boxes, model fingerprint and earlier vector, if present. Open the same control and choose **Restore earlier vector** or **Remove source-aligned vector** to undo it. Human reviews have their own history.
+
 ## Enable visual ordering for a named intake
 
 Choose a manifest and adjacent originals that you have permission to use for offline face comparison. The manifest selects the batch and collection. Use the existing project Python environment on the Mac with its installed InsightFace `buffalo_l` weights. Run the command offline in the candidate checkout.
