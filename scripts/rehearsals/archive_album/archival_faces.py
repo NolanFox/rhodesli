@@ -46,7 +46,7 @@ def truth_boxes(label, width, height):
     boxes = []
     for line in label.read_text().splitlines():
         values = line.split()
-        if len(values) != 20 or values[0] != "0":
+        if len(values) != 20 or float(values[0]) != 0:
             raise ValueError("Expected one YOLO face and five annotated landmarks per row.")
         x, y, w, h = map(float, values[1:5])
         bounds = [(x - w / 2) * width, (y - h / 2) * height, (x + w / 2) * width, (y + h / 2) * height]
