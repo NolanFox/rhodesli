@@ -444,7 +444,9 @@ class TestDedupInbox:
         identities_data["identities"]["conf-1"]["candidate_ids"] = ["face_a"]
 
         result = dedup_inbox(identities_data, dry_run=True)
-        assert len(result["full_duplicates"]) == 1
+        assert result["total_face_dups"] == 1
+        assert result["full_duplicates"] == []
+        assert result["partial_duplicates"][0]["action"] == "review_needed"
 
 
 class TestBuildConfirmedClusters:

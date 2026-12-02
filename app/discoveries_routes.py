@@ -110,7 +110,7 @@ def get(sess=None, request=None):
     community_identity_ids = _main_mod._get_community_identity_ids(community)
 
     # Discovery log tier counts — filter by community
-    tier_1_entries, tier_2_entries = _main_mod._get_pending_discovery_entries()
+    tier_1_entries, tier_2_entries = _main_mod._get_pending_discovery_entries(registry)
     if community_identity_ids is not None:
         tier_1_entries = [
             e
@@ -364,9 +364,11 @@ def get(sess=None, request=None, photo_id: str = "", min_confidence: int = 0):
     registry = _main_mod.load_registry()
     discoveries = _main_mod._compute_discoveries(registry, community_identity_ids=community_identity_ids)
     crop_files = _main_mod.get_crop_files()
+    # Enrich a local copy. Log additions and presentation fields belong to this response.
+    discoveries = [dict(row) for row in discoveries]
 
     # Merge discovery_log Tier 2 entries that aren't in dynamic discoveries
-    tier_1_entries, tier_2_entries = _main_mod._get_pending_discovery_entries()
+    tier_1_entries, tier_2_entries = _main_mod._get_pending_discovery_entries(registry)
     # Filter discovery log entries by community
     if community_identity_ids is not None:
         tier_1_entries = [
@@ -615,7 +617,7 @@ def get(sess=None, request=None):
 
     registry = _main_mod.load_registry()
     discoveries = _main_mod._compute_discoveries(registry, community_identity_ids=community_identity_ids)
-    tier_1_entries, tier_2_entries = _main_mod._get_pending_discovery_entries()
+    tier_1_entries, tier_2_entries = _main_mod._get_pending_discovery_entries(registry)
     if community_identity_ids is not None:
         tier_1_entries = [
             e

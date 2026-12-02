@@ -2228,6 +2228,7 @@ def invalidate_proposals_cache():
     _proposals_cache = None
     _proposals_cache_ts = 0.0
     _proposal_target_counts_cache = None
+    _invalidate_discovery_cache()
 
 
 def _get_proposals_for_identity(identity_id: str) -> list[dict]:
@@ -2262,7 +2263,7 @@ def _get_identities_with_proposals() -> set[str]:
     return {p["source_identity_id"] for p in data.get("proposals", [])}
 
 
-def _build_best_proposals_index() -> dict[str, dict]:
+def _build_best_proposals_index(*, eligible=None) -> dict[str, dict]:
     """Build an index of best (lowest-distance) proposal per source identity.
 
     Returns dict mapping source_identity_id -> best proposal dict.
@@ -2273,7 +2274,8 @@ def _build_best_proposals_index() -> dict[str, dict]:
     best: dict[str, dict] = {}
     for p in data.get("proposals", []):
         sid = p.get("source_identity_id", "")
-        if not sid:
+        tid = p.get("target_identity_id", p.get("target_id", ""))
+        if not sid or (eligible is not None and not eligible(sid, tid)):
             continue
         dist = p.get("distance", float("inf"))
         if sid not in best or dist < best[sid].get("distance", float("inf")):
@@ -6184,12 +6186,15 @@ def _compute_discoveries(registry=None, community_identity_ids=None) -> list:
     if registry is None:
         registry = load_registry()
 
-    # Cache key: count of inbox + proposed + confirmed + community scope
+    # Human corrections change versions even when identity counts stay fixed.
     inbox = registry.list_identities(state=IdentityState.INBOX)
     proposed = registry.list_identities(state=IdentityState.PROPOSED)
     confirmed_list = registry.list_identities(state=IdentityState.CONFIRMED)
     community_key = frozenset(community_identity_ids) if community_identity_ids is not None else None
-    cache_key = (len(inbox), len(proposed), len(confirmed_list), community_key)
+    cache_key = (
+        tuple((i["identity_id"], i.get("version_id")) for i in inbox + proposed + confirmed_list),
+        community_key,
+    )
 
     if _discovery_cache is not None and _discovery_cache_key == cache_key:
         return _discovery_cache
@@ -6214,9 +6219,16 @@ def _compute_discoveries(registry=None, community_identity_ids=None) -> list:
     # Proposal-only discovery: O(p) where p = number of proposals
     # No batch_best_neighbor_distances fallback — identities without proposals
     # simply don't appear in discoveries. Run clustering pipeline to generate proposals.
+    from core.identity_scoring import rejected_match
+
+    sources = {u["identity_id"]: u for u in unreviewed}
+    targets = {c["identity_id"]: c for c in confirmed_list}
+
+    def eligible(sid, tid):
+        return sid in sources and tid in targets and not rejected_match(sid, sources[sid], tid, targets[tid])
+
     ids_with_proposals = _get_identities_with_proposals()
-    best_proposals = _build_best_proposals_index()
-    unreviewed_ids = {u["identity_id"] for u in unreviewed}
+    best_proposals = _build_best_proposals_index(eligible=eligible)
 
     for identity in unreviewed:
         iid = identity["identity_id"]
@@ -6284,18 +6296,27 @@ def _load_discovery_log() -> dict:
         return {"schema_version": 1, "entries": []}
 
 
-def _get_pending_discovery_entries() -> tuple:
+def _get_pending_discovery_entries(registry=None) -> tuple:
     """Get pending discovery log entries split by tier.
 
     Returns:
         (tier_1_entries, tier_2_entries) — only entries without a user_decision.
     """
+    from core.identity_scoring import rejected_match
+
     log = _load_discovery_log()
     tier_1 = []
     tier_2 = []
     for entry in log.get("entries", []):
         if entry.get("user_decision") is not None:
             continue  # Already acted on
+        if registry is not None:
+            sid, tid = entry.get("source_identity_id"), entry.get("target_identity_id")
+            source, target = _safe_get_identity(registry, sid), _safe_get_identity(registry, tid)
+            if not source or not target or source.get("merged_into") or target.get("merged_into"):
+                continue
+            if entry.get("face_id") in target.get("negative_ids", []) or rejected_match(sid, source, tid, target):
+                continue
         if entry.get("tier") == 1:
             tier_1.append(entry)
         elif entry.get("tier") == 2:

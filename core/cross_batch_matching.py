@@ -25,10 +25,9 @@ from core.config import (
 )
 from core.identity_scoring import (
     build_identity_embedding_index,
-    collect_identity_embeddings,
     compute_min_distance,
     extract_face_ids,
-    get_photo_id,
+    rejected_match,
 )
 
 if TYPE_CHECKING:
@@ -83,11 +82,19 @@ def find_cross_batch_matches(
     if not all_identities:
         return []
 
+    # Build face-to-photo map for co-occurrence checks
+    face_to_photo = {}
+    if photo_registry:
+        face_to_photo = getattr(photo_registry, "face_to_photo", {})
+        if not face_to_photo:
+            face_to_photo = getattr(photo_registry, "_face_to_photo", {})
+
     # Build index of ALL non-merged identities (not just CONFIRMED)
     identity_index = build_identity_embedding_index(
         identities,
         face_data,
         states=("CONFIRMED", "PROPOSED", "INBOX", "SKIPPED"),
+        face_to_photo=face_to_photo,
     )
     if not identity_index:
         return []
@@ -112,13 +119,6 @@ def find_cross_batch_matches(
             if community_id in identity_communities:
                 community_identity_ids.add(iid)
 
-    # Build face-to-photo map for co-occurrence checks
-    face_to_photo = {}
-    if photo_registry:
-        face_to_photo = getattr(photo_registry, "face_to_photo", {})
-        if not face_to_photo:
-            face_to_photo = getattr(photo_registry, "_face_to_photo", {})
-
     matches = []
     seen_pairs = set()  # (source_identity_id, target_identity_id) dedup
 
@@ -128,13 +128,11 @@ def find_cross_batch_matches(
             continue
 
         source_identity_id = new_face_identity_map.get(face_id)
-        if not source_identity_id:
+        if source_identity_id not in identity_index:
             continue
 
-        # Get photo IDs for the source face (for co-occurrence check)
-        source_photo_id = get_photo_id(face_id)
-        if not source_photo_id and face_to_photo:
-            source_photo_id = face_to_photo.get(face_id)
+        source = all_identities[source_identity_id]
+        source_photo_ids = identity_index[source_identity_id]["photo_ids"]
 
         face_embedding = np.asarray(face["mu"], dtype=np.float32).reshape(1, -1)
 
@@ -153,20 +151,10 @@ def find_cross_batch_matches(
             if pair_key in seen_pairs:
                 continue
 
-            # Co-occurrence check: skip if any target face shares a photo with source
-            if source_photo_id:
-                target_photo_ids = target_info.get("photo_ids", set())
-                if source_photo_id in target_photo_ids:
-                    continue
-                # Also check via face_to_photo map (for inbox-style face IDs
-                # where get_photo_id returns None)
-                if face_to_photo:
-                    for tfid in target_info.get("face_ids", []):
-                        if face_to_photo.get(tfid) == source_photo_id:
-                            target_photo_ids = None  # signal to skip
-                            break
-                    if target_photo_ids is None:
-                        continue
+            if source_photo_ids.intersection(target_info["photo_ids"]):
+                continue
+            if rejected_match(source_identity_id, source, target_iid, all_identities[target_iid]):
+                continue
 
             distance = compute_min_distance(face_embedding, target_info["embeddings"])
             if distance >= threshold:

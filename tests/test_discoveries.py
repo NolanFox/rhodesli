@@ -738,6 +738,57 @@ class TestApiDiscoveryReject:
         assert registry._history[-1]["metadata"]["negative_ref"] == "identity:conf1"
         mock_save.assert_called_once()
 
+    def test_reopen_after_dismissal_uses_next_stored_proposal_and_excludes_old_log(self, client, tmp_path):
+        from core.registry import IdentityRegistry
+        from app import main
+
+        registry = _make_real_registry([
+            _make_identity("query", "Practice scan", "INBOX", anchor_ids=["q"]),
+            _make_identity("first", "Closest practice anchor", "CONFIRMED", anchor_ids=["a"]),
+            _make_identity("second", "Alternate practice anchor", "CONFIRMED", anchor_ids=["b"]),
+        ])
+        registry._sync_history = False
+        path = tmp_path / "identities.json"
+        registry.save(path)
+        proposals = [
+            {"source_identity_id": "query", "target_identity_id": tid, "target_name": name, "distance": distance}
+            for tid, name, distance in (("first", "Closest practice anchor", 0.4), ("second", "Alternate practice anchor", 0.5))
+        ]
+        pending = {"tier": 1, "face_id": "q", "source_identity_id": "query", "target_identity_id": "first",
+                   "target_identity_name": "Stale practice log", "distance": 0.4}
+        main._invalidate_discovery_cache()
+        with (
+            patch("app.main._check_admin", return_value=None),
+            patch("app.main._get_community_identity_ids", return_value=None),
+            patch("app.supabase_data.get_community_by_slug", return_value=None),
+            patch("app.main.load_registry", side_effect=lambda: IdentityRegistry.load(path, sync_history=False)),
+            patch("app.main.save_registry", side_effect=lambda changed, **_: changed.save(path)),
+            patch("app.main._load_proposals", return_value={"proposals": proposals}),
+            patch("app.main._load_discovery_log", return_value={"entries": [pending]}),
+            patch("app.main._update_discovery_log_entry"),
+            patch("app.supabase_data.sync_discovery_log_entry"),
+            patch("app.main._compute_co_occurrence", return_value=0),
+            patch("app.main.load_photo_registry"),
+            patch("app.main.get_crop_files", return_value=set()),
+            patch("app.main.get_photo_id_for_face", return_value=None),
+            patch("app.discoveries_routes._resolve_identity_crop", return_value=None),
+        ):
+            before = client.get("/api/discoveries")
+            assert before.status_code == 200 and "Closest practice anchor" in before.text
+            dismissed = client.post("/api/discovery/reject?source_id=query&target_id=first")
+            assert dismissed.status_code == 200 and "Match dismissed" in dismissed.text
+            reopened = client.get("/api/discoveries")
+            assert reopened.status_code == 200 and "Alternate practice anchor" in reopened.text
+            assert "Closest practice anchor" not in reopened.text and "Stale practice log" not in reopened.text
+            reloaded = IdentityRegistry.load(path, sync_history=False)
+            assert "identity:first" in reloaded.get_identity("query")["negative_ids"]
+            with patch("app.main.log_user_action"):
+                undo = client.post("/api/identity/query/unreject/first")
+            assert undo.status_code == 200 and "Rejection undone" in undo.text
+            restored = client.get("/api/discoveries")
+            assert restored.status_code == 200 and "Closest practice anchor" in restored.text
+        main._invalidate_discovery_cache()
+
     def test_reject_requires_admin(self, client):
         """Reject endpoint requires admin auth."""
         from app.main import Response

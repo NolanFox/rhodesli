@@ -803,7 +803,9 @@ async def post(request, sess):
         face_data_dict = load_face_data(data_path)
 
         # Step 1: Find matches against confirmed identities
-        suggestions = find_matches(identities_data, face_data_dict, threshold)
+        suggestions = find_matches(
+            identities_data, face_data_dict, threshold, photo_index_path=data_path / "photo_index.json"
+        )
         results["proposals_found"] = len(suggestions)
 
         if not dry_run and suggestions:

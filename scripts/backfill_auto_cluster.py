@@ -7,7 +7,7 @@ current unresolved faces:
 1. Dedup pass: removes inbox identities whose faces already exist in
    confirmed clusters (exact face_id match, distance = 0.0)
 2. Tier 1 pass (distance < 0.85): auto-add face as candidate on confirmed identity
-3. Tier 2 pass (0.85 <= distance < 1.10): log as suggestion for Discoveries UI
+3. Tier 2 pass (0.85 <= distance < 1.30): log as suggestion for Discoveries UI
 
 Creates data/discovery_log.json with all results.
 
@@ -125,8 +125,11 @@ def main():
     print(f"Thresholds: Tier 1 < {TIER_1_THRESHOLD}, Tier 2 < {TIER_2_THRESHOLD}")
     print()
 
+    from core.photo_registry import PhotoRegistry
+
+    photos = PhotoRegistry.load(data_path / "photo_index.json")
     results = run_backfill(
-        identities_data, face_data, log_path=log_path, dry_run=args.dry_run
+        identities_data, face_data, log_path=log_path, dry_run=args.dry_run, face_to_photo=photos.face_to_photo
     )
 
     # Display results

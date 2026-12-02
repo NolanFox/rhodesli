@@ -1,5 +1,7 @@
 # ML & Algorithmic Decisions
 
+[AD-259 · Preserve a rejected identity pair across scoring, reruns and Discoveries](../assessments/2026-12-02-match-corrections.md)
+
 [AD-258 · Compare installed SCRFD detector proposals against historical evidence before changing defaults](../assessments/2026-12-02-pipeline.md)
 
 [AD-257 · Run optional OCR and text-only translation locally, bind derived wording to its reviewed source](../ops/private-curator-desk.md)

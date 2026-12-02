@@ -129,6 +129,7 @@ def find_matches(
     threshold: float,
     *,
     reranker=None,
+    photo_index_path: Path | None = None,
 ) -> list[dict]:
     """Find suggested matches for unresolved faces.
 
@@ -146,7 +147,10 @@ def find_matches(
         return []
 
     print(f"Confirmed identities (multi-anchor): {confirmed_count}")
-    return find_candidate_matches(identities_data, face_data, threshold, reranker=reranker)
+    from core.photo_registry import PhotoRegistry
+
+    lookup = PhotoRegistry.load(photo_index_path).face_to_photo if photo_index_path is not None else None
+    return find_candidate_matches(identities_data, face_data, threshold, reranker=reranker, face_to_photo=lookup)
 
 
 def apply_suggestions(
@@ -411,7 +415,9 @@ def main():
         print(f"Loaded shadow reranker from {args.reranker_artifact_dir}")
 
     # Find matches
-    suggestions = find_matches(identities_data, face_data, args.threshold, reranker=reranker)
+    suggestions = find_matches(
+        identities_data, face_data, args.threshold, reranker=reranker, photo_index_path=data_path / "photo_index.json"
+    )
 
     if args.limit:
         suggestions = suggestions[: args.limit]

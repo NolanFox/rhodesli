@@ -874,7 +874,9 @@ async def post(
 
                     identities_data = load_identities(data_path)
                     face_data_dict = load_face_data(data_path)
-                    suggestions = find_matches(identities_data, face_data_dict, MATCH_THRESHOLD_HIGH)
+                    suggestions = find_matches(
+                        identities_data, face_data_dict, MATCH_THRESHOLD_HIGH, photo_index_path=data_path / "photo_index.json"
+                    )
 
                     if suggestions:
                         import json as _json_cluster
