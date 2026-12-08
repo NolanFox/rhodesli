@@ -152,3 +152,14 @@ def test_degradations_are_deterministic_and_shape_preserving():
         out = degrade(crop, kind, seed=3)
         assert out.shape == (112, 112, 3) and out.dtype == np.uint8
         assert np.array_equal(out, degrade(crop, kind, seed=3))
+
+
+def test_age_gap_holdout_removes_near_age_same_identity_rows():
+    labels = np.array(["P", "P", "P", "Q"], dtype=object)
+    groups = np.arange(4)
+    years = np.array([1920.0, 1925.0, 1960.0, 1921.0])
+    ex = ib.age_gap_holdout_exclusions(0, labels, groups, np.arange(4), years, 20)
+    assert list(ex) == [1]  # near-age same-person photo removed, far one kept, impostor untouched
+    assert ib.age_gap_holdout_exclusions(0, labels, groups, np.arange(4), years, 50) is None
+    years[0] = np.nan
+    assert ib.age_gap_holdout_exclusions(0, labels, groups, np.arange(4), years, 20) is None

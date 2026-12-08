@@ -200,7 +200,10 @@ def main() -> None:
     transform_seconds = round(time.time() - t_feat, 1)
     for spec in args.extra_emb:
         name, path = spec.split("=", 1)
-        conditions[name] = (l2n(np.load(path).astype(np.float32)), {})
+        extra = l2n(np.load(path).astype(np.float32))
+        conditions[name] = (extra, {})
+        # Pre-registered combination (no tuning): challenger + the same S-norm cohort.
+        conditions[f"{name}+snorm"] = (extra, {"dist": ib.snorm_matrix(ib.distance_matrix(extra), cohort, groups), "units": "z"})
 
     receipt = {
         "campaign": "photo-intel-2026-12-08",
@@ -281,6 +284,45 @@ def main() -> None:
         "rank1": ib.rank1(prod_res), "n_candidate_faces_added": int(len(cand_rows)),
         "delta_vs_anchor_only": ib.paired_bootstrap_delta(per_query["C0_production_stored"], prod_res, ib.rank1, n_boot=500),
     }
+
+    # Age-gap holdout: same-identity gallery restricted to photos >= N estimated years away.
+    year_arr = np.array([years.get(k, np.nan) for k in photo_keys], dtype=np.float64)
+    birth_arr = np.array([births.get(l, np.nan) if l else np.nan for l in labels], dtype=np.float64)
+    age_arr = year_arr - birth_arr
+    receipt["age_gap_holdout"] = {}
+    holdouts = {f"gap>={g}y": ("gap", g) for g in (10, 20, 30)}
+    holdouts["child(<16)_vs_adult(>=20)_gallery"] = ("child", None)
+    for hname, (kind, gap) in holdouts.items():
+        plan = {}
+        for q in closed_q:
+            if kind == "gap":
+                ex = ib.age_gap_holdout_exclusions(q, labels, groups, anchors, year_arr, gap)
+            else:
+                if not (age_arr[q] < 16):
+                    continue
+                same = anchors[(labels[anchors] == labels[q]) & (groups[anchors] != groups[q])]
+                adult = same[age_arr[same] >= 20]
+                ex = np.setdiff1d(same, adult) if len(adult) else None
+            if ex is not None:
+                plan[q] = ex
+        block = {"n_queries": len(plan), "n_identities": len({labels[q] for q in plan}), "conditions": {}}
+        base = None
+        for name, (emb, kw) in conditions.items():
+            if kw.get("prototype"):
+                continue
+            bench = ib.Benchmark(emb=emb, labels=labels, groups=groups, gallery_rows=anchors,
+                                 **{k: v for k, v in kw.items() if k != "units"})
+            res = [bench.query(q, exclude_rows=ex) for q, ex in plan.items()]
+            m = {"rank1": ib.rank1(res), "rank5": float(np.mean([(r.true_rank or 99) <= 5 for r in res])) if res else None}
+            if res:
+                m["rank1_ci95"] = ib.cluster_bootstrap(res, ib.rank1, n_boot=500)
+                if base is None:
+                    base = res
+                else:
+                    m["paired_delta_vs_C0"] = ib.paired_bootstrap_delta(base, res, ib.rank1, n_boot=1000)
+            block["conditions"][name] = m
+        receipt["age_gap_holdout"][hname] = block
+        print(hname, block["n_queries"], {k: round(v["rank1"], 3) for k, v in block["conditions"].items() if v["rank1"] is not None})
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(receipt, indent=2, default=float))

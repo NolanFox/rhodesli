@@ -159,11 +159,17 @@ class Benchmark:
     weights: np.ndarray | None = None  # per-row quality weights for prototype mode
     prototype: bool = False  # score = distance to quality-weighted identity prototype
 
-    def query(self, q: int, *, drop_identity: str | None = None, vector: np.ndarray | None = None) -> QueryResult:
+    def query(
+        self, q: int, *, drop_identity: str | None = None, vector: np.ndarray | None = None,
+        exclude_rows: np.ndarray | None = None,
+    ) -> QueryResult:
         """Score row ``q`` (or a substitute ``vector`` for row q, e.g. a degraded
-        re-embedding) against the gallery, excluding q's exposure group."""
+        re-embedding) against the gallery, excluding q's exposure group and any
+        ``exclude_rows`` (used by the age-gap holdout)."""
         g = self.gallery_rows
         g = g[(self.groups[g] != self.groups[q]) & (g != q)]
+        if exclude_rows is not None and len(exclude_rows):
+            g = np.setdiff1d(g, exclude_rows, assume_unique=False)
         if drop_identity is not None:
             g = g[self.labels[g] != drop_identity]
         labs = self.labels[g]
@@ -412,3 +418,22 @@ def dir_at_fpir(closed: list[QueryResult], opened: list[QueryResult], fpir: floa
     thr = float(probe_best[k]) if k < len(probe_best) else float("inf")  # accept iff score < thr
     hits = [r.true_rank == 1 and r.best_distance < thr for r in closed]
     return {"dir": float(np.mean(hits)), "threshold": thr, "n_probes": len(opened), "achieved_fpir": float(np.mean(probe_best < thr))}
+
+
+def age_gap_holdout_exclusions(
+    q: int, labels: np.ndarray, groups: np.ndarray, gallery_rows: np.ndarray, years: np.ndarray, min_gap: float
+) -> np.ndarray | None:
+    """Rows of q's OWN identity that are undated or closer than ``min_gap`` years to q.
+
+    Removing them forces the match to bridge a real age gap (the discovery case:
+    a childhood photo of someone known only from adult photos). Other identities'
+    galleries are untouched, so impostors keep their near-age photos. Returns None
+    when q is undated or no same-identity row survives (query not eligible).
+    """
+    if not np.isfinite(years[q]):
+        return None
+    same = gallery_rows[(labels[gallery_rows] == labels[q]) & (groups[gallery_rows] != groups[q])]
+    far = same[np.isfinite(years[same]) & (np.abs(years[same] - years[q]) >= min_gap)]
+    if len(far) == 0:
+        return None
+    return np.setdiff1d(same, far)
