@@ -1,0 +1,65 @@
+{
+ "photos_measured": 942,
+ "color_photos": 223,
+ "gemini_color_flag_agreement": {
+  "n": 204,
+  "agree": 182,
+  "pixel_color_but_gemini_bw": 1,
+  "pixel_bw_but_gemini_color": 21
+ },
+ "coral_all": {
+  "dated": 467,
+  "color_dated": 147,
+  "color_before_1955": 44,
+  "share_color_before_1955": 0.299,
+  "median_year_color": 1961.0,
+  "median_year_mono": 1951.5
+ },
+ "coral_fox_collections": {
+  "dated": 410,
+  "color_dated": 147,
+  "color_before_1955": 44,
+  "share_color_before_1955": 0.299,
+  "median_year_color": 1961.0,
+  "median_year_mono": 1953.0
+ },
+ "gemini_all": {
+  "dated": 271,
+  "color_dated": 5,
+  "color_before_1955": 2,
+  "share_color_before_1955": 0.4,
+  "median_year_color": 1968.0,
+  "median_year_mono": 1944.5
+ },
+ "thresholds": {
+  "min_colorfulness": 20.0,
+  "min_hue_spread": 0.15,
+  "early_year": 1955
+ },
+ "by_kind": {
+  "print": {
+   "dated": 388,
+   "color": 130,
+   "color_before_1955": 34,
+   "color_before_1950": 22,
+   "median_coral_color": 1962.5,
+   "median_coral_mono": 1952.5
+  },
+  "slide": {
+   "dated": 22,
+   "color": 17,
+   "color_before_1955": 10,
+   "color_before_1950": 8,
+   "median_coral_color": 1950.0,
+   "median_coral_mono": 1959.0
+  },
+  "other": {
+   "dated": 57,
+   "color": 0,
+   "color_before_1955": 0,
+   "color_before_1950": 0,
+   "median_coral_color": null,
+   "median_coral_mono": 1948.0
+  }
+ }
+}

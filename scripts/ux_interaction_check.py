@@ -83,6 +83,17 @@ def run_flow(ctx, base, label, shots, expect):
     step("scan_timestamp_not_shown_as_date", "File timestamp" in body or "Date:" not in body,
          has_file_timestamp="File timestamp" in body, has_date_label="Date:" in body)
 
+    # People search by typing: a surname spelling variant must find the same family
+    counts = {}
+    for q in expect["search_variants"]:
+        page.goto(base + "c/rhodes/people", wait_until="networkidle")
+        box = page.locator('[data-testid="people-search"]')
+        box.fill(q)
+        box.press("Enter")
+        page.wait_for_load_state("networkidle")
+        counts[q] = len(set(page.eval_on_selector_all('a[href*="/person/"]', "els => els.map(e => e.getAttribute('href'))")))
+    step("people_search_variants_agree", len(set(counts.values())) == 1 and min(counts.values()) > 0, counts=counts)
+
     resp = page.goto(base + "c/fox-family/collection/" + expect["other_archive_slug"], wait_until="domcontentloaded")
     step("other_archive_collection_not_found", "Collection Not Found" in page.inner_text("body"), status=resp.status if resp else None)
     page.goto(base + "c/rhodes/collections", wait_until="networkidle")
@@ -99,8 +110,8 @@ def main() -> None:
     ap.add_argument("--base", default="http://127.0.0.1:5099")
     ap.add_argument("--out", required=True)
     ap.add_argument("--shots")
-    ap.add_argument("--fox-collections", default="Charles Fox Dayton Ohio Collection,Fox Family Internet Research")
-    ap.add_argument("--big-collection", default="Charles Fox Dayton Ohio Collection")
+    ap.add_argument("--fox-collections", required=True, help="comma-separated names the fox-family archive must list")
+    ap.add_argument("--big-collection", required=True, help="name of a fox-family collection with more than 96 photos")
     ap.add_argument("--other-archive-slug", default="vida-capeluto-nyc-collection")
     args = ap.parse_args()
     base = args.base.rstrip("/") + "/"
@@ -108,7 +119,7 @@ def main() -> None:
         raise SystemExit("loopback bases only")
     origin = f"{urlparse(base).scheme}://{urlparse(base).netloc}"
     expect = {"fox_collections": args.fox_collections.split(","), "big_collection": args.big_collection,
-              "other_archive_slug": args.other_archive_slug}
+              "other_archive_slug": args.other_archive_slug, "search_variants": ["Capeluto", "Capelluto", "Capelouto"]}
     out = {"base": base, "runs": []}
     with sync_playwright() as p:
         browser = p.chromium.launch()

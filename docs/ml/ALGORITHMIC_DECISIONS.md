@@ -3057,3 +3057,30 @@ age), blocked on linking GEDCOM birth years to confirmed identities.
 
 **Rejected today:** restoration before matching (AD-037 upheld by 2025-2026 literature), backbone
 LoRA/fine-tuning (no GPU, 92 labeled identities, skewed), InsightFace genderage for age slices.
+
+## AD-256: Capture dates carry provenance; scan timestamps are never photo dates; documented claims outrank estimates (photo-intel phase 2, 2026-12-08)
+
+**Date:** 2026-12-08 · **Affects:** `core/photo_dates.py` (new), five year-for-sorting/age call sites
+(`app/person_routes.py` x2, `app/page_routes.py` x3, `app/main.py`), `app/engagement_routes.py` photo
+metadata display, `core/ingest_inbox.py` (EXIF now `exif_datetime`), `rhodesli_ml/chronology.py`.
+**Evidence:** `docs/experiments/photo-intel-2026-12-08/PHASE2_RESULTS.md`, `PHASE2_HISTORICAL_FINDINGS.md`,
+`FABLE52_SYNTHESIS.md`, `receipts/phase2/`.
+
+1. A photo's year comes from a documented (person-entered) date first, then a model estimate labelled
+   as such, else unknown. A value with a time of day in `date_taken` is a device/scan timestamp and is
+   never a capture year. Stored values are untouched.
+2. Chronology "sourced" means a documentary citation (GEDCOM xref, `gedcom...`, `record:`/`document:`).
+   Empty, unrecognized, admin-entered-without-citation, model and scan sources never qualify. Capture
+   estimates refuse scan sources. Open-ended dates bound only the side they constrain.
+3. **Design adopted for the next phase (not implemented):** an append-only claims table with provenance
+   classes D1 (documented on the object: inscription, stamp, sworn/civil document read by a person),
+   D2 (documented, derived: indexes, compiled captions, GEDCOM events without a viewed image), D3
+   (physical bound: studio active years, print process), E1 (estimate from pixels only: CORAL, Gemini
+   without context), E2 (estimate made with family-tree context), U (unknown). Precedence D1 > D2 > D3
+   > E1 > E2; documented intervals intersect and estimates never narrow them; in-class conflicts stay
+   disputed until a human resolution cites its rule; the chronology checker reads D1-D3 only and rejects
+   any claim derived from the fact under test. Source: Fable 5.2 synthesis, accepted by the coordinator.
+4. **Evidence that motivates it:** CORAL probably dates color prints too early (34 of 130 color prints
+   before 1955, unvalidated pixel flag; seven Fox sitting groups 15-50 years off), copies of one
+   negative get CORAL years up to 27 years apart, and Gemini transcription errors include fluent wrong
+   studio names. Estimates must never overwrite or narrow documented dates.

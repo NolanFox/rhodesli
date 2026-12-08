@@ -36,3 +36,16 @@ Never judge a matcher change on aggregate rank-1 or a top-k shortlist. Run, offl
 Lessons: labels exclude model candidates; one sitting = one exposure group; labeled anchors are
 far larger faces than unlabeled ones (1.1% vs 12.4% under 48 px), so the benchmark understates
 low-resolution difficulty; challenger embeddings go to shadow files, never `embeddings.npy` (AD-002).
+
+
+## Dating and transcription checks (photo-intel phase 2, AD-256)
+- Never use `photo_index.date_taken` with a time of day as a capture year; use `core/photo_dates.py`.
+- Treat CORAL and Gemini dates as estimates (E1/E2). CORAL probably dates color prints too early and
+  gives copies of one negative years up to 27 apart; Gemini dates made with GEDCOM context must not feed
+  chronology checks (circular). Check estimates against print color (`scripts/run_dating_color_check.py`)
+  and against on-object dates before trusting a rate.
+- Transcription: Gemini pooled CER 0.27 on 12 hand-read items, with fluent wrong names; Apple Vision
+  0.49; TrOCR 0.84-0.87 (rejected). Date digits and studio names need a person's check. Build gold
+  readings blind to model output.
+- Detection: same-detector re-find rates are consistency checks, not recall; sample zero-face photos
+  before claiming misses.

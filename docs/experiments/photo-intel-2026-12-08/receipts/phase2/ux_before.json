@@ -1,0 +1,2276 @@
+{
+ "summary": {
+  "pages": 60,
+  "non_200_pages": [],
+  "mobile_overflow_pages": [],
+  "pages_with_console_errors": [
+   [
+    "desktop",
+    "/people",
+    5
+   ],
+   [
+    "desktop",
+    "/collections",
+    3
+   ],
+   [
+    "desktop",
+    "/map",
+    5
+   ],
+   [
+    "desktop",
+    "/tree",
+    5
+   ],
+   [
+    "desktop",
+    "/discoveries",
+    5
+   ],
+   [
+    "desktop",
+    "/help",
+    5
+   ],
+   [
+    "desktop",
+    "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+    3
+   ],
+   [
+    "desktop",
+    "/photo/895f3924485f42da",
+    5
+   ],
+   [
+    "desktop",
+    "/c/rhodes/people",
+    5
+   ],
+   [
+    "desktop",
+    "/c/rhodes/collections",
+    3
+   ],
+   [
+    "desktop",
+    "/c/fox-family/people",
+    5
+   ],
+   [
+    "desktop",
+    "/c/fox-family/collections",
+    3
+   ],
+   [
+    "desktop",
+    "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+    5
+   ],
+   [
+    "desktop",
+    "/c/fox-family/photo/5a6f8a7c90928724",
+    4
+   ],
+   [
+    "iphone13",
+    "/people",
+    5
+   ],
+   [
+    "iphone13",
+    "/collections",
+    3
+   ],
+   [
+    "iphone13",
+    "/map",
+    5
+   ],
+   [
+    "iphone13",
+    "/tree",
+    5
+   ],
+   [
+    "iphone13",
+    "/discoveries",
+    5
+   ],
+   [
+    "iphone13",
+    "/help",
+    5
+   ],
+   [
+    "iphone13",
+    "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+    3
+   ],
+   [
+    "iphone13",
+    "/photo/895f3924485f42da",
+    5
+   ],
+   [
+    "iphone13",
+    "/c/rhodes/people",
+    5
+   ],
+   [
+    "iphone13",
+    "/c/rhodes/collections",
+    3
+   ],
+   [
+    "iphone13",
+    "/c/fox-family/people",
+    5
+   ],
+   [
+    "iphone13",
+    "/c/fox-family/collections",
+    3
+   ],
+   [
+    "iphone13",
+    "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+    5
+   ],
+   [
+    "iphone13",
+    "/c/fox-family/photo/5a6f8a7c90928724",
+    4
+   ]
+  ],
+  "broken_links": {},
+  "links_checked": 300,
+  "mobile_small_tap_targets_median": 5
+ },
+ "pages": [
+  {
+   "viewport": "desktop",
+   "path": "/",
+   "status": 200,
+   "load_s": 4.79,
+   "title": "Rhodesli \u2014 Community Archives",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [],
+   "tapTargets": 13,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Compare",
+    "Estimate",
+    "About"
+   ],
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/people",
+   "status": 200,
+   "load_s": 0.85,
+   "title": "People \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 107,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 87,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/photos",
+   "status": 200,
+   "load_s": 1.82,
+   "title": "Photos \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 60,
+   "smallTapTargets": 32,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/collections",
+   "status": 200,
+   "load_s": 3.15,
+   "title": "Collections \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 29,
+   "smallTapTargets": 13,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/timeline",
+   "status": 200,
+   "load_s": 1.07,
+   "title": "A Century of Rhodes \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 68,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/map",
+   "status": 200,
+   "load_s": 1.16,
+   "title": "Map \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 36,
+   "smallTapTargets": 22,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 29,
+   "brokenImages": 29,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/tree",
+   "status": 200,
+   "load_s": 0.98,
+   "title": "Family Tree \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 19,
+   "smallTapTargets": 14,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/events",
+   "status": 200,
+   "load_s": 0.96,
+   "title": "Life Events \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 23,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/tools",
+   "status": 200,
+   "load_s": 0.82,
+   "title": "ML Tools",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 19,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/tools/search",
+   "status": 200,
+   "load_s": 0.84,
+   "title": "Archive Search | Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 23,
+   "smallTapTargets": 17,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/compare",
+   "status": 200,
+   "load_s": 0.91,
+   "title": "Compare Faces \u2014 Face Comparison Tool",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 25,
+   "smallTapTargets": 18,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 4,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/discoveries",
+   "status": 200,
+   "load_s": 1.05,
+   "title": "Discoveries - Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "ASIDE",
+     "id": "sidebar",
+     "cls": "sidebar-container fixed left-0 top-0 h-screen flex flex-col ",
+     "widthFrac": 0.17,
+     "left": 0
+    },
+    {
+     "tag": "H1",
+     "id": "",
+     "cls": "sidebar-label text-xl font-bold text-amber-50 leading-tight ",
+     "widthFrac": 0.13,
+     "left": 12
+    },
+    {
+     "tag": "P",
+     "id": "",
+     "cls": "sidebar-label text-[10px] text-amber-500/60 mt-1 tracking-[0",
+     "widthFrac": 0.13,
+     "left": 12
+    },
+    {
+     "tag": "BUTTON",
+     "id": "",
+     "cls": "sidebar-collapse-btn hidden lg:flex items-center justify-cen",
+     "widthFrac": 0.02,
+     "left": 203
+    },
+    {
+     "tag": "svg",
+     "id": "",
+     "cls": "[object SVGAnimatedString]",
+     "widthFrac": 0.01,
+     "left": 207
+    },
+    {
+     "tag": "DIV",
+     "id": "",
+     "cls": "sidebar-search px-3 pt-3 pb-1 relative",
+     "widthFrac": 0.17,
+     "left": 0
+    }
+   ],
+   "tapTargets": 27,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Toggle sidebar",
+    "INPUT",
+    "Sign in",
+    "View all unidentified faces"
+   ],
+   "images": 6,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/about",
+   "status": 200,
+   "load_s": 0.8,
+   "title": "About Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 6,
+   "smallTapTargets": 6,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "People",
+    "Timeline"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/help",
+   "status": 200,
+   "load_s": 1.09,
+   "title": "Help Identify \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 162,
+   "smallTapTargets": 112,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 50,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family",
+   "status": 200,
+   "load_s": 1.99,
+   "title": "Rhodesli \u2014 Community Archives",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [],
+   "tapTargets": 13,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Compare",
+    "Estimate",
+    "About"
+   ],
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/rhodes",
+   "status": 200,
+   "load_s": 1.93,
+   "title": "Rhodesli \u2014 Community Archives",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [],
+   "tapTargets": 13,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Compare",
+    "Estimate",
+    "About"
+   ],
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+   "status": 200,
+   "load_s": 0.86,
+   "title": "Abraham Almaleh \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 42,
+   "smallTapTargets": 23,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 3,
+   "brokenImages": 1,
+   "searchInputs": 2,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "hyperscript errors were found on the following element: JSHandle@node \n\n Expected 'end' but found '-'\n\non click set el to my.closest('.merge-confirm-gate') then"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/photo/895f3924485f42da",
+   "status": 200,
+   "load_s": 1.12,
+   "title": "Jews of Rhodes: Family Memories & Heritage \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 60,
+   "smallTapTargets": 44,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 12,
+   "brokenImages": 8,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/collection/fox-collection-a",
+   "status": 200,
+   "load_s": 10.47,
+   "title": "Fox collection A \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 675,
+   "smallTapTargets": 38,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 636,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/rhodes/people",
+   "status": 200,
+   "load_s": 0.97,
+   "title": "People \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 107,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 87,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/rhodes/photos",
+   "status": 200,
+   "load_s": 1.94,
+   "title": "Photos \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 60,
+   "smallTapTargets": 32,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/rhodes/collections",
+   "status": 200,
+   "load_s": 2.86,
+   "title": "Collections \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 29,
+   "smallTapTargets": 13,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/rhodes/timeline",
+   "status": 200,
+   "load_s": 1.18,
+   "title": "A Century of Rhodes \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 68,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/people",
+   "status": 200,
+   "load_s": 0.99,
+   "title": "People \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 45,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 25,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/photos",
+   "status": 200,
+   "load_s": 4.37,
+   "title": "Photos \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 60,
+   "smallTapTargets": 32,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/collections",
+   "status": 200,
+   "load_s": 2.82,
+   "title": "Collections \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 29,
+   "smallTapTargets": 13,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/timeline",
+   "status": 200,
+   "load_s": 1.28,
+   "title": "A Century of Rhodes \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 68,
+   "smallTapTargets": 12,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+   "status": 200,
+   "load_s": 0.9,
+   "title": "Albert Fox \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 106,
+   "smallTapTargets": 23,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 67,
+   "brokenImages": 1,
+   "searchInputs": 2,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/photo/5a6f8a7c90928724",
+   "status": 200,
+   "load_s": 0.91,
+   "title": "Fox collection A \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 55,
+   "smallTapTargets": 37,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 5,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family/collection/fox-collection-a",
+   "status": 200,
+   "load_s": 10.36,
+   "title": "Fox collection A \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 1440,
+   "innerWidth": 1440,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 675,
+   "smallTapTargets": 38,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 636,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/",
+   "status": 200,
+   "load_s": 2.0,
+   "title": "Rhodesli \u2014 Community Archives",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [],
+   "tapTargets": 13,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Compare",
+    "Estimate",
+    "About"
+   ],
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/people",
+   "status": 200,
+   "load_s": 0.97,
+   "title": "People \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 98,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 87,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/photos",
+   "status": 200,
+   "load_s": 1.13,
+   "title": "Photos \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 51,
+   "smallTapTargets": 14,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Share",
+    "All",
+    "1900s (1)"
+   ],
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/collections",
+   "status": 200,
+   "load_s": 2.62,
+   "title": "Collections \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 20,
+   "smallTapTargets": 3,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Share"
+   ],
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/timeline",
+   "status": 200,
+   "load_s": 1.18,
+   "title": "A Century of Rhodes \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 745,
+   "innerWidth": 745,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 0.52,
+     "left": 0
+    }
+   ],
+   "tapTargets": 68,
+   "smallTapTargets": 11,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/map",
+   "status": 200,
+   "load_s": 1.14,
+   "title": "Map \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 18,
+   "smallTapTargets": 8,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "+",
+    "\u2212",
+    "Leaflet"
+   ],
+   "images": 4,
+   "brokenImages": 4,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/tree",
+   "status": 200,
+   "load_s": 1.06,
+   "title": "Family Tree \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 10,
+   "smallTapTargets": 4,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "INPUT",
+    "INPUT"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/events",
+   "status": 200,
+   "load_s": 0.97,
+   "title": "Life Events \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 14,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/tools",
+   "status": 200,
+   "load_s": 0.88,
+   "title": "ML Tools",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 10,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/tools/search",
+   "status": 200,
+   "load_s": 0.86,
+   "title": "Archive Search | Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 14,
+   "smallTapTargets": 7,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Nace Capeluto",
+    "Photos from the 1940s",
+    "Wedding photos"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/compare",
+   "status": 200,
+   "load_s": 0.85,
+   "title": "Compare Faces \u2014 Face Comparison Tool",
+   "overflowX": false,
+   "scrollWidth": 745,
+   "innerWidth": 745,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 0.52,
+     "left": 0
+    }
+   ],
+   "tapTargets": 25,
+   "smallTapTargets": 17,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 4,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/discoveries",
+   "status": 200,
+   "load_s": 0.96,
+   "title": "Discoveries - Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "ASIDE",
+     "id": "sidebar",
+     "cls": "sidebar-container fixed left-0 top-0 h-screen flex flex-col ",
+     "widthFrac": 0.62,
+     "left": -240
+    },
+    {
+     "tag": "H1",
+     "id": "",
+     "cls": "sidebar-label text-xl font-bold text-amber-50 leading-tight ",
+     "widthFrac": 0.43,
+     "left": -228
+    },
+    {
+     "tag": "P",
+     "id": "",
+     "cls": "sidebar-label text-[10px] text-amber-500/60 mt-1 tracking-[0",
+     "widthFrac": 0.53,
+     "left": -228
+    },
+    {
+     "tag": "DIV",
+     "id": "",
+     "cls": "sidebar-search px-3 pt-3 pb-1 relative",
+     "widthFrac": 0.61,
+     "left": -240
+    },
+    {
+     "tag": "INPUT",
+     "id": "sidebar-search-input",
+     "cls": "sidebar-label bg-transparent border-none outline-none text-s",
+     "widthFrac": 0.43,
+     "left": -192
+    },
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "flex-1 px-2 py-2 space-y-0 overflow-y-auto",
+     "widthFrac": 0.61,
+     "left": -240
+    }
+   ],
+   "tapTargets": 28,
+   "smallTapTargets": 4,
+   "smallExamples": [
+    "Skip to main content",
+    "INPUT",
+    "Sign in",
+    "View all unidentified faces"
+   ],
+   "images": 6,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/about",
+   "status": 200,
+   "load_s": 0.93,
+   "title": "About Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 3,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/help",
+   "status": 200,
+   "load_s": 1.03,
+   "title": "Help Identify \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 153,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 50,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family",
+   "status": 200,
+   "load_s": 1.95,
+   "title": "Rhodesli \u2014 Community Archives",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [],
+   "tapTargets": 13,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Compare",
+    "Estimate",
+    "About"
+   ],
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/rhodes",
+   "status": 200,
+   "load_s": 1.83,
+   "title": "Rhodesli \u2014 Community Archives",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [],
+   "tapTargets": 13,
+   "smallTapTargets": 5,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Compare",
+    "Estimate",
+    "About"
+   ],
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+   "status": 200,
+   "load_s": 0.92,
+   "title": "Abraham Almaleh \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 32,
+   "smallTapTargets": 10,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "INPUT",
+    "INPUT",
+    "INPUT"
+   ],
+   "images": 3,
+   "brokenImages": 1,
+   "searchInputs": 2,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "hyperscript errors were found on the following element: JSHandle@node \n\n Expected 'end' but found '-'\n\non click set el to my.closest('.merge-confirm-gate') then"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/photo/895f3924485f42da",
+   "status": 200,
+   "load_s": 1.23,
+   "title": "Jews of Rhodes: Family Memories & Heritage \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 640,
+   "innerWidth": 640,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 0.61,
+     "left": 0
+    }
+   ],
+   "tapTargets": 51,
+   "smallTapTargets": 13,
+   "smallExamples": [
+    "Skip to main content",
+    "INPUT",
+    "Jews of Rhodes: Family Memories & Herita",
+    "INPUT",
+    "INPUT"
+   ],
+   "images": 8,
+   "brokenImages": 4,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/collection/fox-collection-a",
+   "status": 200,
+   "load_s": 3.32,
+   "title": "Fox collection A \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 666,
+   "smallTapTargets": 4,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Collections",
+    "View on Timeline \u2192"
+   ],
+   "images": 636,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/rhodes/people",
+   "status": 200,
+   "load_s": 1.01,
+   "title": "People \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 98,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 87,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/rhodes/photos",
+   "status": 200,
+   "load_s": 1.27,
+   "title": "Photos \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 51,
+   "smallTapTargets": 14,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Share",
+    "All",
+    "1900s (1)"
+   ],
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/rhodes/collections",
+   "status": 200,
+   "load_s": 2.52,
+   "title": "Collections \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 20,
+   "smallTapTargets": 3,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Share"
+   ],
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/rhodes/timeline",
+   "status": 200,
+   "load_s": 1.12,
+   "title": "A Century of Rhodes \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 745,
+   "innerWidth": 745,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 0.52,
+     "left": 0
+    }
+   ],
+   "tapTargets": 68,
+   "smallTapTargets": 11,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/people",
+   "status": 200,
+   "load_s": 1.07,
+   "title": "People \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 36,
+   "smallTapTargets": 2,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli"
+   ],
+   "images": 25,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/photos",
+   "status": 200,
+   "load_s": 2.12,
+   "title": "Photos \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 51,
+   "smallTapTargets": 14,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Share",
+    "All",
+    "1900s (1)"
+   ],
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/collections",
+   "status": 200,
+   "load_s": 2.73,
+   "title": "Collections \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 20,
+   "smallTapTargets": 3,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Share"
+   ],
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/timeline",
+   "status": 200,
+   "load_s": 1.06,
+   "title": "A Century of Rhodes \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 745,
+   "innerWidth": 745,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 0.52,
+     "left": 0
+    }
+   ],
+   "tapTargets": 68,
+   "smallTapTargets": 11,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Photos",
+    "Collections",
+    "People"
+   ],
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+   "status": 200,
+   "load_s": 0.91,
+   "title": "Albert Fox \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 96,
+   "smallTapTargets": 10,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "INPUT",
+    "INPUT",
+    "INPUT"
+   ],
+   "images": 67,
+   "brokenImages": 1,
+   "searchInputs": 2,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/photo/5a6f8a7c90928724",
+   "status": 200,
+   "load_s": 0.92,
+   "title": "Fox collection A \u2014 Rhodesli Heritage Archive",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "bg-slate-900/80 backdrop-blur-md border-b border-slate-800 s",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 46,
+   "smallTapTargets": 10,
+   "smallExamples": [
+    "Skip to main content",
+    "INPUT",
+    "Fox collection A",
+    "INPUT",
+    "INPUT"
+   ],
+   "images": 5,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "pageErrors": []
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family/collection/fox-collection-a",
+   "status": 200,
+   "load_s": 3.31,
+   "title": "Fox collection A \u2014 Rhodesli",
+   "overflowX": false,
+   "scrollWidth": 390,
+   "innerWidth": 390,
+   "sidebarLike": [
+    {
+     "tag": "NAV",
+     "id": "",
+     "cls": "fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blu",
+     "widthFrac": 1,
+     "left": 0
+    }
+   ],
+   "tapTargets": 666,
+   "smallTapTargets": 4,
+   "smallExamples": [
+    "Skip to main content",
+    "Rhodesli",
+    "Collections",
+    "View on Timeline \u2192"
+   ],
+   "images": 636,
+   "brokenImages": 0,
+   "searchInputs": 0,
+   "consoleErrors": [],
+   "pageErrors": []
+  }
+ ],
+ "blocked_third_party_requests_count": 50
+}

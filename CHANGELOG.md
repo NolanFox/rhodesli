@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-08 evening (photo-intel phase 2, same review branch; nothing deployed)
+### Added
+- Credential-free local environment: in-memory Supabase stand-in (`RHODESLI_FIXTURE_DIR`) + fixture builder, both archives on the production code path
+- Interactive browser acceptance check (`scripts/ux_interaction_check.py`) and community routes + CDN allowlist in `scripts/ux_diagnostic.py`
+- Collection photo grids load 48 at a time with a "Show more" button (no-JS fallback link)
+- People search matches surname spelling variants (Capeluto/Capelluto/Capelouto/Capuano)
+- `core/photo_dates.py`: documented vs estimated vs unknown capture dates (AD-256)
+- Detection-only recall probe and a pixel-color vs dating check (offline scripts)
+### Fixed
+- Collections index and collection pages, and the timeline with its lazy-load endpoint, are scoped to the visiting archive (fail closed)
+- Scan/EXIF timestamps no longer used as photo years for sorting and age arithmetic; photo page labels them as file timestamps; uploads store `exif_datetime`
+- Chronology prototype: empty/model/scan sources no longer count as sourced; open-ended dates no longer invent bounds
+
 ## [Unreleased] — 2026-12-08 (photo-intel campaign, review branch research/photo-intel-2026-12-08; offline only, nothing deployed)
 ### Added
 - Exposure-separated identity benchmark with age-gap holdout, degradation suite and identity-bootstrap CIs (AD-253)

@@ -6,11 +6,12 @@ shaped like the production rows the loaders expect (see ``app/supabase_data.py``
 ``core/registry.py``, ``core/photo_registry.py``). Point the app at it with
 ``RHODESLI_FIXTURE_DIR`` and ``DATA_SOURCE=postgres`` (the production code path):
 
-  python scripts/build_local_fixture.py --data /path/to/snapshot/data --out /tmp/fixture_db
+  python scripts/build_local_fixture.py --data /path/to/snapshot/data --out /tmp/fixture_db \
+      --fox-collections "<collection A>,<collection B>"
   RHODESLI_FIXTURE_DIR=/tmp/fixture_db DATA_DIR=/path/to/COPY/of/data PHOTOS_DIR=... python app/main.py
 
 Communities: ``rhodes`` (default) and ``fox-family``. A photo belongs to fox-family when
-its collection is in FOX_COLLECTIONS, otherwise to rhodes; an identity belongs to every
+its collection is named in ``--fox-collections``, otherwise to rhodes; an identity belongs to every
 community holding one of its faces (primary = the community with most of its faces).
 Read-only on the snapshot; refuses to write inside the snapshot directory.
 """
@@ -25,7 +26,6 @@ from pathlib import Path
 
 RHODES_ID = "00000000-0000-0000-0000-000000000001"
 FOX_ID = "00000000-0000-0000-0000-000000000002"
-FOX_COLLECTIONS = {"Charles Fox Dayton Ohio Collection", "Fox Family Internet Research"}
 
 COMMUNITIES = [
     {
@@ -59,7 +59,7 @@ def _face_id(entry):
     return entry if isinstance(entry, str) else (entry or {}).get("face_id", "")
 
 
-def build(data_dir: Path) -> dict[str, list[dict]]:
+def build(data_dir: Path, fox_collections: set[str]) -> dict[str, list[dict]]:
     photo_index = _load(data_dir / "photo_index.json", {"photos": {}, "face_to_photo": {}})
     identities = _load(data_dir / "identities.json", {"identities": {}})["identities"]
 
@@ -72,7 +72,7 @@ def build(data_dir: Path) -> dict[str, list[dict]]:
         photos.append(row)
         for fid in p.get("face_ids") or []:
             faces[fid] = pid
-        photo_community[pid] = FOX_ID if p.get("collection") in FOX_COLLECTIONS else RHODES_ID
+        photo_community[pid] = FOX_ID if p.get("collection") in fox_collections else RHODES_ID
     for fid, pid in (photo_index.get("face_to_photo") or {}).items():
         faces.setdefault(fid, pid)
     tables["photos"] = photos
@@ -116,12 +116,14 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", required=True, type=Path, help="snapshot data directory (read-only)")
     ap.add_argument("--out", required=True, type=Path, help="fixture output directory")
+    ap.add_argument("--fox-collections", required=True,
+                    help="comma-separated collection names that belong to the fox-family archive")
     args = ap.parse_args(argv)
     data, out = args.data.resolve(), args.out.resolve()
     if out == data or data in out.parents:
         print("refusing to write the fixture inside the snapshot directory", file=sys.stderr)
         return 2
-    tables = build(data)
+    tables = build(data, {c.strip() for c in args.fox_collections.split(",") if c.strip()})
     out.mkdir(parents=True, exist_ok=True)
     for name, rows in tables.items():
         (out / f"{name}.json").write_text(json.dumps(rows))

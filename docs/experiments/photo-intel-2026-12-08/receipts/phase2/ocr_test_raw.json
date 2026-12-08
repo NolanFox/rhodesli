@@ -1,0 +1,1050 @@
+{
+ "per_item": {
+  "Gemini (whole-photo text, best substring)": {
+   "1": {
+    "text": "PERMAN 152 RIVINGTON ST N.Y.",
+    "edits": 2,
+    "glen": 18,
+    "cer": 0.1111111111111111,
+    "crit_ok": false,
+    "missing": [
+     "newman"
+    ],
+    "note": ""
+   },
+   "2": {
+    "text": "The Newman Studio 152 RIVINGTON ST. N.Y.C. NEWMAN 152 RIVINGTON ST.",
+    "edits": 0,
+    "glen": 32,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "3": {
+    "text": "Gus Studio 156 RIVINGTON ST. NEW YORK",
+    "edits": 0,
+    "glen": 30,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "5": {
+    "text": "Ferrara Studio\n2110 THIRD AVE. N.Y.\nM. VACCARO PROP.",
+    "edits": 0,
+    "glen": 39,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "6": {
+    "text": "Village Photographers\n75-51 METROPOLITAN AVE.\nMIDDLE VILLAGE, N. Y.\nTW 4-7799",
+    "edits": 0,
+    "glen": 61,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "7": {
+    "text": "H. Tarr N.Y.",
+    "edits": 0,
+    "glen": 7,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "8": {
+    "text": "Hilaire NY.",
+    "edits": 4,
+    "glen": 7,
+    "cer": 0.5714285714285714,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": ""
+   },
+   "9": {
+    "text": "",
+    "edits": 70,
+    "glen": 70,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": ""
+   },
+   "12": {
+    "text": "Rodi. 24-12-38",
+    "edits": 0,
+    "glen": 10,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "13": {
+    "text": "1942 N.H.",
+    "edits": 0,
+    "glen": 6,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "19": {
+    "text": "SEP 68",
+    "edits": 0,
+    "glen": 5,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": ""
+   },
+   "20": {
+    "text": "82 3",
+    "edits": 1,
+    "glen": 4,
+    "cer": 0.25,
+    "crit_ok": false,
+    "missing": [
+     "1"
+    ],
+    "note": ""
+   }
+  },
+  "Apple Vision lang-corr off": {
+   "1": {
+    "text": "",
+    "edits": 18,
+    "glen": 18,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152"
+    ],
+    "note": "rot0_lc0"
+   },
+   "2": {
+    "text": "\u0e3f'umun Slndi 152 RIVINGTON ST N.Y.C.",
+    "edits": 10,
+    "glen": 32,
+    "cer": 0.3125,
+    "crit_ok": false,
+    "missing": [
+     "newman"
+    ],
+    "note": "rot0_lc0"
+   },
+   "3": {
+    "text": "na\u0442\u0438 5 6 GTON ST. RIY NEW YORK",
+    "edits": 18,
+    "glen": 30,
+    "cer": 0.6,
+    "crit_ok": false,
+    "missing": [
+     "gus",
+     "156",
+     "rivington"
+    ],
+    "note": "rot0_lc0"
+   },
+   "5": {
+    "text": "ACCARO PROP. 211O THIRD AVE.N.Y ezora",
+    "edits": 22,
+    "glen": 39,
+    "cer": 0.5641025641025641,
+    "crit_ok": false,
+    "missing": [
+     "ferrara",
+     "2110",
+     "vaccaro"
+    ],
+    "note": "rot90_lc0"
+   },
+   "6": {
+    "text": "Village Photographers 75-5I METROPOLITAN AVE. MIDDLE VILLAGE, N.Y. TW 4-7799",
+    "edits": 1,
+    "glen": 61,
+    "cer": 0.01639344262295082,
+    "crit_ok": false,
+    "missing": [
+     "7551"
+    ],
+    "note": "rot0_lc0"
+   },
+   "7": {
+    "text": "TAR",
+    "edits": 4,
+    "glen": 7,
+    "cer": 0.5714285714285714,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_lc0"
+   },
+   "8": {
+    "text": "AN\u2022 HTATErE",
+    "edits": 6,
+    "glen": 7,
+    "cer": 0.8571428571428571,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_lc0"
+   },
+   "9": {
+    "text": "6/24 Yu\u0442o \u0440\u0438\u0442\u0430 \u041a\u0435 nuer, Br. Vires, \u0437\u043d\u0435\u0447\u0438\u043a\u0430 Vol. \u0440\u0438\u0435\u043d. afeeo R\u043e",
+    "edits": 56,
+    "glen": 70,
+    "cer": 0.8,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": "rot0_lc0"
+   },
+   "12": {
+    "text": "Rodi. 24-12-38",
+    "edits": 0,
+    "glen": 10,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot0_lc0"
+   },
+   "13": {
+    "text": "1947",
+    "edits": 3,
+    "glen": 6,
+    "cer": 0.5,
+    "crit_ok": false,
+    "missing": [
+     "1942"
+    ],
+    "note": "rot0_lc0"
+   },
+   "19": {
+    "text": "SEP 68",
+    "edits": 0,
+    "glen": 5,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot90_lc0"
+   },
+   "20": {
+    "text": "",
+    "edits": 4,
+    "glen": 4,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "82",
+     "3",
+     "1"
+    ],
+    "note": "rot0_lc0"
+   }
+  },
+  "Apple Vision lang-corr on": {
+   "1": {
+    "text": "",
+    "edits": 18,
+    "glen": 18,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152"
+    ],
+    "note": "rot0_lc1"
+   },
+   "2": {
+    "text": "Buman Sludi 152 RIVINGTON ST N.Y.C.",
+    "edits": 8,
+    "glen": 32,
+    "cer": 0.25,
+    "crit_ok": false,
+    "missing": [
+     "newman"
+    ],
+    "note": "rot0_lc1"
+   },
+   "3": {
+    "text": "5 6 GTON ST. RIY NEW YORK",
+    "edits": 18,
+    "glen": 30,
+    "cer": 0.6,
+    "crit_ok": false,
+    "missing": [
+     "gus",
+     "156",
+     "rivington"
+    ],
+    "note": "rot0_lc1"
+   },
+   "5": {
+    "text": "MACCARO PROP. 211O THIRD AVE. N.% cora",
+    "edits": 22,
+    "glen": 39,
+    "cer": 0.5641025641025641,
+    "crit_ok": false,
+    "missing": [
+     "ferrara",
+     "2110",
+     "vaccaro"
+    ],
+    "note": "rot90_lc1"
+   },
+   "6": {
+    "text": "Village Photographers 75-5I METROPOLITAN AVE. MIDDLE VILLAGE, N. Y. TW 4-7799",
+    "edits": 1,
+    "glen": 61,
+    "cer": 0.01639344262295082,
+    "crit_ok": false,
+    "missing": [
+     "7551"
+    ],
+    "note": "rot0_lc1"
+   },
+   "7": {
+    "text": "TAR",
+    "edits": 4,
+    "glen": 7,
+    "cer": 0.5714285714285714,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_lc1"
+   },
+   "8": {
+    "text": "AN\u2022 HITATE rE",
+    "edits": 7,
+    "glen": 7,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_lc1"
+   },
+   "9": {
+    "text": "6/24 Yumo \u0440\u0438\u0442\u0430 Br. Vires, Vol.",
+    "edits": 60,
+    "glen": 70,
+    "cer": 0.8571428571428571,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": "rot0_lc1"
+   },
+   "12": {
+    "text": "Rodi. 24-12-38",
+    "edits": 0,
+    "glen": 10,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot0_lc1"
+   },
+   "13": {
+    "text": "1947",
+    "edits": 3,
+    "glen": 6,
+    "cer": 0.5,
+    "crit_ok": false,
+    "missing": [
+     "1942"
+    ],
+    "note": "rot0_lc1"
+   },
+   "19": {
+    "text": "SEP 68",
+    "edits": 0,
+    "glen": 5,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot90_lc1"
+   },
+   "20": {
+    "text": "",
+    "edits": 4,
+    "glen": 4,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "82",
+     "3",
+     "1"
+    ],
+    "note": "rot0_lc1"
+   }
+  },
+  "TrOCR-handwritten (strips)": {
+   "1": {
+    "text": "spoken 2",
+    "edits": 16,
+    "glen": 18,
+    "cer": 0.8888888888888888,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152"
+    ],
+    "note": "rot0_strips"
+   },
+   "2": {
+    "text": "What links hereRelated changesUpload fileSpecial pagesPermanent linkPage informationCite this pageWikidata item What links hereRelated changesUpload fileSpecial pagesPermanent linkPage informationCite this pageWikidata item What links hereRelated changesUpload fileSpecial pagesPermanent linkPage informationCite this pageWikidata item 2 2 2 Phonemeteries. 2 1 (Y 0/2 PRODUCTions. \" a bibliographical career. What links hereRelated changesUpload fileSpecial pagesPermanent linkPage informationCite this pageWikidata item",
+    "edits": 430,
+    "glen": 32,
+    "cer": 13.4375,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152",
+     "rivington"
+    ],
+    "note": "rot0_strips"
+   },
+   "3": {
+    "text": "0 0 well of the American",
+    "edits": 27,
+    "glen": 30,
+    "cer": 0.9,
+    "crit_ok": false,
+    "missing": [
+     "gus",
+     "156",
+     "rivington"
+    ],
+    "note": "rot0_strips"
+   },
+   "5": {
+    "text": "Print export",
+    "edits": 33,
+    "glen": 39,
+    "cer": 0.8461538461538461,
+    "crit_ok": false,
+    "missing": [
+     "ferrara",
+     "2110",
+     "vaccaro"
+    ],
+    "note": "rot270_strips"
+   },
+   "6": {
+    "text": "0 1",
+    "edits": 60,
+    "glen": 61,
+    "cer": 0.9836065573770492,
+    "crit_ok": false,
+    "missing": [
+     "village",
+     "7551",
+     "metropolitan",
+     "47799"
+    ],
+    "note": "rot0_strips"
+   },
+   "7": {
+    "text": "- HH.PAOYT.",
+    "edits": 6,
+    "glen": 7,
+    "cer": 0.8571428571428571,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_strips"
+   },
+   "8": {
+    "text": "three types.",
+    "edits": 8,
+    "glen": 7,
+    "cer": 1.1428571428571428,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_strips"
+   },
+   "9": {
+    "text": "What links hereRelated changesUpload fileSpecial pagesPermanent linkPage informationCite this pageWikidata item NCIS Tennessee House a member of the Government of America \" LONDON COUNTY Robertson Scott Ellis 0 1",
+    "edits": 146,
+    "glen": 70,
+    "cer": 2.085714285714286,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": "rot0_strips"
+   },
+   "12": {
+    "text": "Mackie's 2/4-L2-38",
+    "edits": 7,
+    "glen": 10,
+    "cer": 0.7,
+    "crit_ok": false,
+    "missing": [
+     "rodi",
+     "241238"
+    ],
+    "note": "rot0_strips"
+   },
+   "13": {
+    "text": "1942- North",
+    "edits": 3,
+    "glen": 6,
+    "cer": 0.5,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot0_strips"
+   },
+   "19": {
+    "text": "1.",
+    "edits": 5,
+    "glen": 5,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "sep",
+     "68"
+    ],
+    "note": "rot0_strips"
+   },
+   "20": {
+    "text": "0 0000 0",
+    "edits": 6,
+    "glen": 4,
+    "cer": 1.5,
+    "crit_ok": false,
+    "missing": [
+     "82",
+     "3",
+     "1"
+    ],
+    "note": "rot0_strips"
+   }
+  },
+  "TrOCR-handwritten (whole)": {
+   "1": {
+    "text": "0 1",
+    "edits": 17,
+    "glen": 18,
+    "cer": 0.9444444444444444,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152"
+    ],
+    "note": "rot0_whole"
+   },
+   "2": {
+    "text": "IRMNG.",
+    "edits": 28,
+    "glen": 32,
+    "cer": 0.875,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152",
+     "rivington"
+    ],
+    "note": "rot0_whole"
+   },
+   "3": {
+    "text": "management of the Government of America",
+    "edits": 30,
+    "glen": 30,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "gus",
+     "156",
+     "rivington"
+    ],
+    "note": "rot0_whole"
+   },
+   "5": {
+    "text": "Print export",
+    "edits": 33,
+    "glen": 39,
+    "cer": 0.8461538461538461,
+    "crit_ok": false,
+    "missing": [
+     "ferrara",
+     "2110",
+     "vaccaro"
+    ],
+    "note": "rot270_whole"
+   },
+   "6": {
+    "text": "0 1",
+    "edits": 60,
+    "glen": 61,
+    "cer": 0.9836065573770492,
+    "crit_ok": false,
+    "missing": [
+     "village",
+     "7551",
+     "metropolitan",
+     "47799"
+    ],
+    "note": "rot0_whole"
+   },
+   "7": {
+    "text": "- HH.PAOYT.",
+    "edits": 6,
+    "glen": 7,
+    "cer": 0.8571428571428571,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_whole"
+   },
+   "8": {
+    "text": "attorneys.",
+    "edits": 5,
+    "glen": 7,
+    "cer": 0.7142857142857143,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_whole"
+   },
+   "9": {
+    "text": "Census designated place Washington D C.",
+    "edits": 56,
+    "glen": 70,
+    "cer": 0.8,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": "rot0_whole"
+   },
+   "12": {
+    "text": "Radio PH.12-38",
+    "edits": 4,
+    "glen": 10,
+    "cer": 0.4,
+    "crit_ok": false,
+    "missing": [
+     "rodi",
+     "241238"
+    ],
+    "note": "rot0_whole"
+   },
+   "13": {
+    "text": "1942. North",
+    "edits": 3,
+    "glen": 6,
+    "cer": 0.5,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot0_whole"
+   },
+   "19": {
+    "text": "1.",
+    "edits": 5,
+    "glen": 5,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "sep",
+     "68"
+    ],
+    "note": "rot0_whole"
+   },
+   "20": {
+    "text": "py",
+    "edits": 4,
+    "glen": 4,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "82",
+     "3",
+     "1"
+    ],
+    "note": "rot0_whole"
+   }
+  },
+  "TrOCR-printed (strips)": {
+   "1": {
+    "text": ".... CASHIER",
+    "edits": 16,
+    "glen": 18,
+    "cer": 0.8888888888888888,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152"
+    ],
+    "note": "rot0_strips"
+   },
+   "2": {
+    "text": "GST REGISTER AND RECEIPT FOR DISPLAYING ON BACK OF RECEIPT SUMMARY WWW.W.K.K.K.K.K.K.KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK AMOUNT SUMMARY.COM.MY.COM.MY.MY.MY.MY.MY.MY.MY.MY.MY.MY.MY TELAMANSTURNS (152 RWINGTON ST) WWW. WWW.K.K.K.K.K.K.K.K.KKKKKKKKKKKKKKKKKKKKKKKK",
+    "edits": 197,
+    "glen": 32,
+    "cer": 6.15625,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "rivington"
+    ],
+    "note": "rot0_strips"
+   },
+   "3": {
+    "text": "*** THE HAVE COMEIPT.",
+    "edits": 26,
+    "glen": 30,
+    "cer": 0.8666666666666667,
+    "crit_ok": false,
+    "missing": [
+     "gus",
+     "156",
+     "rivington"
+    ],
+    "note": "rot0_strips"
+   },
+   "5": {
+    "text": "CASHIER",
+    "edits": 33,
+    "glen": 39,
+    "cer": 0.8461538461538461,
+    "crit_ok": false,
+    "missing": [
+     "ferrara",
+     "2110",
+     "vaccaro"
+    ],
+    "note": "rot270_strips"
+   },
+   "6": {
+    "text": "WWW.MY.COM.MY.",
+    "edits": 57,
+    "glen": 61,
+    "cer": 0.9344262295081968,
+    "crit_ok": false,
+    "missing": [
+     "village",
+     "7551",
+     "metropolitan",
+     "47799"
+    ],
+    "note": "rot0_strips"
+   },
+   "7": {
+    "text": "ITARY",
+    "edits": 3,
+    "glen": 7,
+    "cer": 0.42857142857142855,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_strips"
+   },
+   "8": {
+    "text": "THANK YOU.",
+    "edits": 7,
+    "glen": 7,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_strips"
+   },
+   "9": {
+    "text": "GST SUMMARY SUMMARY / INVOICE WWW.WW AM PAX: PLEIPT NOODS",
+    "edits": 58,
+    "glen": 70,
+    "cer": 0.8285714285714286,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": "rot0_strips"
+   },
+   "12": {
+    "text": "REOL: 24-12-38",
+    "edits": 3,
+    "glen": 10,
+    "cer": 0.3,
+    "crit_ok": false,
+    "missing": [
+     "rodi"
+    ],
+    "note": "rot0_strips"
+   },
+   "13": {
+    "text": "1947 M++",
+    "edits": 3,
+    "glen": 6,
+    "cer": 0.5,
+    "crit_ok": false,
+    "missing": [
+     "1942"
+    ],
+    "note": "rot0_strips"
+   },
+   "19": {
+    "text": "AMOUNT",
+    "edits": 6,
+    "glen": 5,
+    "cer": 1.2,
+    "crit_ok": false,
+    "missing": [
+     "sep",
+     "68"
+    ],
+    "note": "rot90_strips"
+   },
+   "20": {
+    "text": "CASHIER COME AGAIN TAX",
+    "edits": 19,
+    "glen": 4,
+    "cer": 4.75,
+    "crit_ok": false,
+    "missing": [
+     "82",
+     "3",
+     "1"
+    ],
+    "note": "rot0_strips"
+   }
+  },
+  "TrOCR-printed (whole)": {
+   "1": {
+    "text": "C",
+    "edits": 18,
+    "glen": 18,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152"
+    ],
+    "note": "rot0_whole"
+   },
+   "2": {
+    "text": "BELAN BHDOR'S",
+    "edits": 25,
+    "glen": 32,
+    "cer": 0.78125,
+    "crit_ok": false,
+    "missing": [
+     "newman",
+     "152",
+     "rivington"
+    ],
+    "note": "rot0_whole"
+   },
+   "3": {
+    "text": "6% & GST @ 6%",
+    "edits": 26,
+    "glen": 30,
+    "cer": 0.8666666666666667,
+    "crit_ok": false,
+    "missing": [
+     "gus",
+     "156",
+     "rivington"
+    ],
+    "note": "rot0_whole"
+   },
+   "5": {
+    "text": "CASHIER",
+    "edits": 33,
+    "glen": 39,
+    "cer": 0.8461538461538461,
+    "crit_ok": false,
+    "missing": [
+     "ferrara",
+     "2110",
+     "vaccaro"
+    ],
+    "note": "rot270_whole"
+   },
+   "6": {
+    "text": "WWW.MY.COM.MY.",
+    "edits": 57,
+    "glen": 61,
+    "cer": 0.9344262295081968,
+    "crit_ok": false,
+    "missing": [
+     "village",
+     "7551",
+     "metropolitan",
+     "47799"
+    ],
+    "note": "rot0_whole"
+   },
+   "7": {
+    "text": "ITARY",
+    "edits": 3,
+    "glen": 7,
+    "cer": 0.42857142857142855,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_whole"
+   },
+   "8": {
+    "text": "THANKY.",
+    "edits": 5,
+    "glen": 7,
+    "cer": 0.7142857142857143,
+    "crit_ok": false,
+    "missing": [
+     "tarr"
+    ],
+    "note": "rot0_whole"
+   },
+   "9": {
+    "text": "AMOUNT",
+    "edits": 65,
+    "glen": 70,
+    "cer": 0.9285714285714286,
+    "crit_ok": false,
+    "missing": [
+     "1924",
+     "sidicaro"
+    ],
+    "note": "rot0_whole"
+   },
+   "12": {
+    "text": "REOL: 24-12-38",
+    "edits": 3,
+    "glen": 10,
+    "cer": 0.3,
+    "crit_ok": false,
+    "missing": [
+     "rodi"
+    ],
+    "note": "rot0_whole"
+   },
+   "13": {
+    "text": "1947 M#",
+    "edits": 3,
+    "glen": 6,
+    "cer": 0.5,
+    "crit_ok": false,
+    "missing": [
+     "1942"
+    ],
+    "note": "rot0_whole"
+   },
+   "19": {
+    "text": "SEP. 68",
+    "edits": 0,
+    "glen": 5,
+    "cer": 0.0,
+    "crit_ok": true,
+    "missing": [],
+    "note": "rot270_whole"
+   },
+   "20": {
+    "text": "TAX",
+    "edits": 4,
+    "glen": 4,
+    "cer": 1.0,
+    "crit_ok": false,
+    "missing": [
+     "82",
+     "3",
+     "1"
+    ],
+    "note": "rot0_whole"
+   }
+  }
+ },
+ "pooled": {
+  "Gemini (whole-photo text, best substring)": {
+   "pooled_cer": 0.266,
+   "edits": 77,
+   "gold_chars": 289,
+   "items_all_critical_ok": 8,
+   "items_exact": 8,
+   "median_item_cer": 0.0,
+   "pooled_cer_capped_per_item": 0.266
+  },
+  "Apple Vision lang-corr off": {
+   "pooled_cer": 0.491,
+   "edits": 142,
+   "gold_chars": 289,
+   "items_all_critical_ok": 2,
+   "items_exact": 2,
+   "median_item_cer": 0.571,
+   "pooled_cer_capped_per_item": 0.491
+  },
+  "Apple Vision lang-corr on": {
+   "pooled_cer": 0.502,
+   "edits": 145,
+   "gold_chars": 289,
+   "items_all_critical_ok": 2,
+   "items_exact": 2,
+   "median_item_cer": 0.571,
+   "pooled_cer_capped_per_item": 0.502
+  },
+  "TrOCR-handwritten (strips)": {
+   "pooled_cer": 2.585,
+   "edits": 747,
+   "gold_chars": 289,
+   "items_all_critical_ok": 1,
+   "items_exact": 0,
+   "median_item_cer": 0.984,
+   "pooled_cer_capped_per_item": 0.934
+  },
+  "TrOCR-handwritten (whole)": {
+   "pooled_cer": 0.869,
+   "edits": 251,
+   "gold_chars": 289,
+   "items_all_critical_ok": 1,
+   "items_exact": 0,
+   "median_item_cer": 0.875,
+   "pooled_cer_capped_per_item": 0.869
+  },
+  "TrOCR-printed (strips)": {
+   "pooled_cer": 1.481,
+   "edits": 428,
+   "gold_chars": 289,
+   "items_all_critical_ok": 0,
+   "items_exact": 0,
+   "median_item_cer": 0.889,
+   "pooled_cer_capped_per_item": 0.855
+  },
+  "TrOCR-printed (whole)": {
+   "pooled_cer": 0.837,
+   "edits": 242,
+   "gold_chars": 289,
+   "items_all_critical_ok": 1,
+   "items_exact": 1,
+   "median_item_cer": 0.846,
+   "pooled_cer_capped_per_item": 0.837
+  }
+ }
+}

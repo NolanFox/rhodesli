@@ -873,13 +873,16 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
             ]
         )
 
-    # Apply case-insensitive display-name search before tab filtering/sorting.
+    # Apply case-insensitive display-name search before tab filtering/sorting. Surname
+    # spelling variants count (Capelluto finds Capeluto/Capelouto), every word must match.
     if q:
-        q_lc = q.lower()
+        from core.registry import name_matches_term_sets, query_term_sets
+
+        term_sets = query_term_sets(q)
         all_confirmed = [
             i
             for i in all_confirmed
-            if q_lc in ensure_utf8_display(i.get("display_name") or i.get("name") or "").lower()
+            if name_matches_term_sets(ensure_utf8_display(i.get("display_name") or i.get("name") or ""), term_sets)
         ]
 
     # Compute named/unidentified counts (before name_filter, for tab badges)

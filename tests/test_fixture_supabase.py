@@ -56,7 +56,7 @@ def test_builder_assigns_both_communities(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     (data / "photo_index.json").write_text(json.dumps({"schema_version": 1, "photos": {
-        "p1": {"path": "a.jpg", "face_ids": ["f1"], "collection": "Charles Fox Dayton Ohio Collection"},
+        "p1": {"path": "a.jpg", "face_ids": ["f1"], "collection": "Fox Test Collection"},
         "p2": {"path": "b.jpg", "face_ids": ["f2"], "collection": "Vida Capeluto NYC Collection"},
     }, "face_to_photo": {}}))
     (data / "identities.json").write_text(json.dumps({"identities": {
@@ -65,7 +65,7 @@ def test_builder_assigns_both_communities(tmp_path):
     }}))
     out = tmp_path / "fixture"
     script = Path(__file__).resolve().parent.parent / "scripts" / "build_local_fixture.py"
-    res = subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(out)], capture_output=True, text=True)
+    res = subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(out), "--fox-collections", "Fox Test Collection"], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     client = FixtureClient(out)
     fox = client.table("communities").select("id").eq("slug", "fox-family").execute().data[0]["id"]
@@ -74,5 +74,5 @@ def test_builder_assigns_both_communities(tmp_path):
     ids = client.table("identity_communities").select("identity_id").eq("community_id", fox).execute().data
     assert [r["identity_id"] for r in ids] == ["i1"]
     # refuses to write inside the snapshot
-    bad = subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(data / "x")], capture_output=True, text=True)
+    bad = subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(data / "x"), "--fox-collections", "X"], capture_output=True, text=True)
     assert bad.returncode == 2

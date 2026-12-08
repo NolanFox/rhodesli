@@ -1,0 +1,353 @@
+[
+ {
+  "group": 4,
+  "members": [
+   29,
+   30,
+   31,
+   32,
+   33
+  ],
+  "verdict": "SAME_EXPOSURE",
+  "verdict_reasons": "One negative, several physical prints. Identical pose, hand position, tie stripe placement, pocket-square fold and lighting in all five; the same white script studio signature sits at lower right in each (fully visible on 31, clipped on the others). 31 is a larger full-frame matte studio print; 29, 30, 32 and 33 are tighter crops on a strongly textured (linen/pebble pattern) paper. 30 carries a long crack down the left side that 29 and 32 lack, so at least two of the small copies are different physical prints, not rescans of one print.",
+  "cues": [
+   {
+    "cue": "Narrow tie with sparse thin diagonal stripes, button-down collar points visible on 31, single-breasted jacket with moderate-to-narrow lapels, pocket square folded in points",
+    "range": "1952-1964 (Ivy/narrow-tie era); 1940s wide lapels and wide loud ties absent",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Studio portrait on a dark seamless background with an artist's white script signature on the print surface (31; reads 'Malcolm ...', surname not resolved at crop resolution; crop at crops/g4_31_signature.jpg)",
+    "range": "1935-1965 (signed studio portrait convention); studio name could be checked against Dayton directories for its active years",
+    "strength": "weak (lead only)"
+   },
+   {
+    "cue": "Small copies on heavily textured linen/pebble-surface paper",
+    "range": "1945-1975 (textured portrait papers common mid-century)",
+    "strength": "weak"
+   },
+   {
+    "cue": "Black-and-white silver gelatin, no border date or processing stamp visible on any member",
+    "range": "uninformative beyond pre-1970s studio practice",
+    "strength": "weak"
+   }
+  ],
+  "window": [
+   1952,
+   1964
+  ],
+  "window_note": "Clothing carries the window; print formats are only consistent with it.",
+  "competing": "Late 1940s to about 1951 (1948-1951), if the tie is read as a transitional medium width and the button-down collar as an early Ivy example. Earlier than 1947 is hard to reconcile with the narrow tie and moderate lapels.",
+  "coral_inconsistent_members": [
+   29,
+   30,
+   31,
+   32,
+   33
+  ],
+  "coral_note": "All five CORAL years (1939 to 1947) fall before the clothing window; 29 and 33 at 1947 are the least distant but still predate the narrow-tie/button-down styling. An 8-year spread across copies of one negative is model noise driven by crop, paper texture and tone, not by capture date.",
+  "filename_flags": "All _p_ (print). 30 carries _r. No member differs in a way the flags explain.",
+  "key_cue": "narrow striped tie, button-down collar, moderate lapels; signed studio print"
+ },
+ {
+  "group": 5,
+  "members": [
+   34,
+   35,
+   36,
+   37
+  ],
+  "verdict": "SAME_SITTING",
+  "verdict_reasons": "Same studio session, at least three distinct exposures. Identical clothing in all four (dark navy suit, light blue button-down oxford shirt, burgundy tie with a small blue foulard pattern), the same mottled painted backdrop and the same lighting setup. 34 and 36 are head-and-shoulders portrait-format prints with matching expression, tie knot and lighting, probably one exposure printed at two crops; 35 (one hand on a draped table) and 37 (both hands on the table) are different poses in a square format.",
+  "cues": [
+   {
+    "cue": "Full-color chromogenic prints with neutral skin and background tones, no magenta/cyan dye-fade shift",
+    "range": "1980-2005 most consistent (earlier 1965-1979 color papers usually show visible fading by 2013); storage could mask age",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Square-format frames (35, 37) beside portrait-format crops (34, 36): professional medium-format 6x6 studio film",
+    "range": "1960-2000 (medium-format studio color era, pre-digital)",
+    "strength": "weak"
+   },
+   {
+    "cue": "Mottled painted 'old masters' canvas backdrop with soft directional light",
+    "range": "1975-2000 peak for professional executive/studio portraits",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Tie of moderate width (neither the 1960s skinny tie nor the 1970s wide tie), small-repeat foulard, with a light blue button-down oxford and moderate notch lapels",
+    "range": "1980-1998",
+    "strength": "moderate"
+   },
+   {
+    "cue": "No border, stamp or printed date visible on any member",
+    "range": "uninformative",
+    "strength": "n/a"
+   }
+  ],
+  "window": [
+   1980,
+   1998
+  ],
+  "window_note": "The clothing proportions and the backdrop/lighting style agree; color quality is consistent. Upper bound is also capped by the 2013 scan.",
+  "competing": "1974-1980 (a late-1970s studio portrait with a narrowing tie and the same backdrop style). A 1960s date is hard to reconcile with the tie width and the color stability, and the 1940s-1950s is excluded by the professional color process itself for a family portrait of this kind.",
+  "coral_inconsistent_members": [
+   34,
+   35,
+   36,
+   37
+  ],
+  "coral_note": "CORAL 1965, 1955, 1970 and 1943 all fall before the window; 37 at 1943 is implausible for a professional color print of this type. 36 at 1970 is the closest. The 27-year spread inside one sitting is model noise.",
+  "filename_flags": "All _p_ (print). 34 carries _r. 35 and 37 are the square scans; their scan codes (5221/5220) are adjacent, consistent with two frames from one sitting being scanned back to back.",
+  "key_cue": "moderate-width foulard tie with button-down oxford, mottled painted backdrop, stable professional color"
+ },
+ {
+  "group": 6,
+  "members": [
+   38,
+   39
+  ],
+  "verdict": "SAME_EXPOSURE",
+  "verdict_reasons": "38 (a transparency scan) and 39 (a color print) show one frame: a side-by-side crop (crops/g6_car_and_figures_38_vs_39.jpg) matches both figures' stance, hand placement, the coat or leash loop over the right figure's arm, the pocket square, the dog at the bottom edge, jacket fold shadows and the light direction. 39 is tighter-cropped, warmer and lower in contrast, as expected for a print made from the slide. Its curved blue-green fiber is a scan-surface artifact.",
+  "cues": [
+   {
+    "cue": "Both men in three-button jackets with high button stance and narrow notch lapels, very narrow ties, narrow-point white collars",
+    "range": "1959-1967 (peak skinny-tie, three-button era)",
+    "strength": "moderate-to-strong"
+   },
+   {
+    "cue": "38 is a color transparency (filename _s_; slide-film color rendering with saturated blue sky); 39 is a print from it",
+    "range": "1950-1975 (family color slide era)",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Newly built subdivision: low ranch houses with awnings, young sparse landscaping, freshly paved curved street, palms (warm-climate, likely Florida-type development)",
+    "range": "1952-1970 (postwar subdivision build-out)",
+    "strength": "weak"
+   },
+   {
+    "cue": "Light-colored boxy sedan on the street, too blurred at full resolution to identify the model (crop)",
+    "range": "uninformative beyond post-1955 boxy styling",
+    "strength": "very weak"
+   },
+   {
+    "cue": "No slide-mount imprint captured in the scan (scan is cropped to the image area); Kodak processing mounts often carry a printed month/year",
+    "range": "lead: check the physical slide mount if it survives",
+    "strength": "n/a"
+   }
+  ],
+  "window": [
+   1959,
+   1967
+  ],
+  "window_note": "Clothing carries the window, the slide format and the new-subdivision setting are consistent with it. The dry winter-looking grass and suits suggest a cool-season visit, which does not affect the year.",
+  "competing": "1956-1958 (three-button natural-shoulder suits were already common in the late 1950s, and very narrow ties appear by about 1957). A date after 1968 is less likely because lapels and ties had begun to widen.",
+  "coral_inconsistent_members": [
+   39
+  ],
+  "coral_note": "38 at 1958 sits at the edge of the window and inside the competing reading, so it is treated as consistent. 39 at 1941 is inconsistent: a color print from a color slide showing 1960s tailoring. The 17-year spread is the print's warmer, lower-contrast rendering of the same frame.",
+  "filename_flags": "38 _s_ (slide/transparency scan, no scan date in metadata); 39 _p_ with _r. The _s_ code fits the transparency appearance here.",
+  "key_cue": "three-button narrow-lapel suits and skinny ties on a color slide"
+ },
+ {
+  "group": 7,
+  "members": [
+   40,
+   41,
+   42
+  ],
+  "verdict": "SAME_SITTING",
+  "verdict_reasons": "Three different exposures from one studio session. 40 and 41 use the same arrangement but differ in expressions, hand positions and how the pendant chain hangs; 42 is a different arrangement (two children on a turned-leg bench, adult standing behind). Clothing is identical across all three: a double-breasted dark suit with a polka-dot tie, a dark dress with an embroidered petal-pattern neckline and long pendant, a white puff-sleeved girl's dress with a hair band, two white button-on toddler suits with striped-top socks and white high-top shoes. The painted backdrop and carpeted floor are the same, and within the group the children look the same age in every frame.",
+  "cues": [
+   {
+    "cue": "Adult woman's short hair set in close finger waves/marcel waves",
+    "range": "1928-1937, peak 1930-1935",
+    "strength": "moderate-to-strong"
+   },
+   {
+    "cue": "Girl's white dress with puff/flutter sleeves, a low waist seam and a mid-calf hem; long sautoir pendant on the dark dress with an embroidered neckline",
+    "range": "1930-1936 (puff sleeves and longer hems after 1929; the low waist is a 1920s carry-over common in girls' dress)",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Wide-shouldered double-breasted suit with broad lapels, polka-dot tie, men's and women's wristwatches",
+    "range": "1930-1940",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Toddler button-on (shirt-to-shorts) suits and white high-top shoes",
+    "range": "1920-1940",
+    "strength": "weak"
+   },
+   {
+    "cue": "Black-and-white silver gelatin studio prints with painted backdrop; no border, studio emboss or date stamp visible (lower-edge crop of 42 at crops/g7_42_lower_edge.jpg shows only carpet and the platform edge)",
+    "range": "uninformative beyond 1900-1950 studio practice",
+    "strength": "weak"
+   }
+  ],
+  "window": [
+   1930,
+   1936
+  ],
+  "window_note": "The finger-wave hairstyle and the girl's puff-sleeved, mid-calf dress overlap most tightly in the early 1930s.",
+  "competing": "1928-1929: finger waves and dropped-waist girls' dresses were already current, and an early-adopter long hem is possible. A date after 1937 is less likely because the close finger wave gave way to fuller, longer curls.",
+  "coral_inconsistent_members": [
+   42
+  ],
+  "coral_note": "40 (1932) and 41 (1935) fall inside the window. 42 at 1924 is inconsistent: the girl's mid-calf hem and puff sleeves and the woman's finger waves postdate the mid-1920s. The 11-year spread inside one sitting comes from the different pose and composition of 42.",
+  "filename_flags": "All _p_ (print). Scan codes 5262, 5278, 5286 are close together, consistent with the three prints being scanned as a batch.",
+  "key_cue": "close finger-wave hair and girl's puff-sleeved mid-calf dress"
+ },
+ {
+  "group": 8,
+  "members": [
+   43,
+   44
+  ],
+  "verdict": "SAME_EXPOSURE",
+  "verdict_reasons": "Two color prints of one frame. The matched crop (crops/g8_43_vs_44_background.jpg) shows the same finger position and paper angle in the foreground hand, the same cup and saucer, and the background woman's head angle, open mouth and bracelet position relative to her head in the same place in both. The differences are printing differences: 44 is darker, tighter-cropped and has a strong yellow-green cast that brings out trees in the window; 43 is lighter and cooler with the window blown out. The strongest alternative is two frames shot within seconds; either way it is one occasion.",
+  "cues": [
+   {
+    "cue": "Borderless color machine prints (43 about 3.5x5 proportion) with a warm/yellow-green dye cast on 44",
+    "range": "1972-1990 (consumer borderless color prints; casts typical of 1970s-80s papers and minilab printing)",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Light suit with moderately wide notch lapels and a solid dark tie; the second man's wide tie with a bold geometric diamond pattern over a light blue shirt",
+    "range": "1974-1984",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Large rectangular eyeglass frames",
+    "range": "1972-1988",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Background woman's short layered hair with a high-necked ruffled blouse under a textured knit or brocade vest",
+    "range": "1976-1986",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Restaurant setting with indoor palms and a garden view; no datable signage, no print date on any edge",
+    "range": "uninformative",
+    "strength": "n/a"
+   }
+  ],
+  "window": [
+   1975,
+   1985
+  ],
+  "window_note": "Clothing, eyewear and print type agree on the late 1970s to early 1980s.",
+  "competing": "1986-1990: moderate lapels and a dark tie persisted, and a minilab print could be later. Before 1972 is unlikely given the borderless color print type and the eyewear.",
+  "coral_inconsistent_members": [
+   43,
+   44
+  ],
+  "coral_note": "CORAL 1951 (43) and 1960 (44) both fall well before the window. The 9-year spread between two prints of one frame tracks their different color balance, not capture date.",
+  "filename_flags": "Both _p_ (print). 43 carries _g, 44 carries _z; the two prints were scanned about two and a half hours apart on 2013-11-15. The suffixes do not separate the prints by date.",
+  "key_cue": "moderately wide lapels, wide geometric tie, large frames; borderless color prints"
+ },
+ {
+  "group": 9,
+  "members": [
+   45,
+   46
+  ],
+  "verdict": "SAME_EXPOSURE",
+  "verdict_reasons": "Confirmed: identical pose, coat folds, tassel trim, hat angles, hand positions and the carved chair. One detail to note: 45 has an emulsion loss/tear at the top-left corner of the backdrop that 46 lacks, and 46 has a faint diagonal hairline across the standing figure's coat. So 46 is either a second print of the same negative or a retouched copy of 45, not an untouched rescan of the identical physical print. This does not change the date.",
+  "cues": [
+   {
+    "cue": "Long wrap coats reaching the lower shin or ankle, tie belts, large shawl/notched collars, ball-and-tassel trim on the belt ends",
+    "range": "1916-1923 (long belted wrap coats before mid-1920s hems rose)",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Hats: a small close dark toque with a feather ornament, and a light wide-brimmed round-crown hat; soft V-neck blouses with ruffled jabot or lace fronts",
+    "range": "1917-1923",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Bracelet or wristwatch on the raised wrist; hair worn close and curled at the sides under the hats (possibly short)",
+    "range": "1915-1925",
+    "strength": "weak"
+   },
+   {
+    "cue": "Inexpensive studio setup: mottled painted foliage backdrop and an ornately carved chair; narrow vertical print proportion (about 0.59) close to a real-photo postcard",
+    "range": "1905-1930 (postcard-studio era)",
+    "strength": "weak; the postcard back, if it survives, would carry a stamp-box design that can be dated much more tightly"
+   },
+   {
+    "cue": "No border, imprint or stamp in the image area (bottom-edge crop of 45 at crops/g9_45_bottom_edge.jpg)",
+    "range": "uninformative",
+    "strength": "n/a"
+   }
+  ],
+  "window": [
+   1917,
+   1923
+  ],
+  "window_note": "Coat length and cut together with the hat shapes carry the window.",
+  "competing": "1914-1916 (long belted coats and wide-brimmed hats were already worn during WWI) or 1924-1925 (a conservative long coat worn after the hem rise). A 1930s date is hard to reconcile with ankle-length wrap coats and these hat shapes.",
+  "coral_inconsistent_members": [
+   45,
+   46
+  ],
+  "coral_note": "CORAL 1940 (45) and 1932 (46) both postdate the window by a decade or more. The 8-year spread between two copies of one exposure is model noise, possibly driven by the damage on 45.",
+  "filename_flags": "Both _p_ (print), no suffix flags.",
+  "key_cue": "ankle-length belted wrap coats with WWI-era hat shapes"
+ },
+ {
+  "group": 10,
+  "members": [
+   47,
+   48,
+   49,
+   50
+  ],
+  "verdict": "SAME_SITTING",
+  "verdict_reasons": "One moment on one ship deck: identical clothing (red polo with wide navy and royal-blue horizontal stripes, white pleated shorts, dark sunglasses, wristwatch), the same pose with both hands on the rail, the same harbor hills, deck lamps and crowd. The matched crop of the lower-right background (crops/g10_47_48_49_50_rightside.jpg) shows a walking passenger in white in the same stance in 48, 49 and 50 but a different stance in 47. So 48 and 49 (identical clouds and background, scan codes 2917/2920) are almost certainly two prints of one frame, 50 is the same frame or one taken seconds later, and 47 is a separate frame shot a few seconds apart. The tightest label for the group as a whole is therefore SAME_SITTING; the 48/49 pair alone is SAME_EXPOSURE.",
+  "cues": [
+   {
+    "cue": "Polo shirt with wide horizontal color-block stripes and high-waisted white pleated shorts; large dark sunglasses",
+    "range": "1985-1995",
+    "strength": "moderate"
+   },
+   {
+    "cue": "Borderless glossy color machine prints at about 4x6 proportion (48-50 about 1.49:1; 47 slightly wider)",
+    "range": "1984-2005 (4x6 minilab prints became standard from the mid-1980s)",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Large cruise ship with a glass-roofed pool solarium, white globe deck lamps and a large white satellite radome on the mast",
+    "range": "1985-2005 (shipboard satellite domes and this generation of solarium pool decks)",
+    "strength": "weak-to-moderate"
+   },
+   {
+    "cue": "Background passengers in white and bright colors, consistent with late-1980s/early-1990s leisurewear",
+    "range": "1985-1995",
+    "strength": "weak"
+   },
+   {
+    "cue": "Steep green Caribbean-type harbor hills with scattered white houses (location hint only, not confirmed); no date imprint on any print",
+    "range": "uninformative for year",
+    "strength": "n/a"
+   }
+  ],
+  "window": [
+   1986,
+   1995
+  ],
+  "window_note": "Clothing, print format and ship design converge on the late 1980s to mid-1990s. The 2013 scan caps the upper bound.",
+  "competing": "1996-2000: pleated shorts and color-block polos persisted, and the ship type stayed in service. A date before 1984 is less likely given the 4x6 print format and the ship design.",
+  "coral_inconsistent_members": [
+   47,
+   48,
+   49,
+   50
+  ],
+  "coral_note": "CORAL 1954 (47), 1948 (48), 1949 (49) and 1954 (50) all fall three to four decades before the window. Here the members agree with each other (6-year spread) but are all wrong together, so internal consistency is not evidence of accuracy.",
+  "filename_flags": "All _p_ (print), no suffix flags.",
+  "key_cue": "color-block striped polo with pleated shorts; 4x6 borderless prints; radome-era cruise ship"
+ }
+]

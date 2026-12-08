@@ -64,3 +64,42 @@ local data is incomplete.
 
 Fixes deliberately not made in this campaign: none of the above is an isolated one-line defect, and
 repo rules require production browser verification for UX changes, which hibernation forbids today.
+
+## D. Phase 2 additions (2026-12-08 evening; PHASE2_RESULTS.md, FABLE52_SYNTHESIS.md)
+
+Pre-registered experiments (non-biometric or detection-only), in order:
+1. **Blind documented-date gold set:** at least 60 photos with on-object dates (inscriptions, stamps,
+   documents), two readers who never see model output. Success: year agreement at least 90%. CORAL bias
+   confirmed only if signed error is positive before 1935 and negative after 1960 with bootstrap 95% CIs
+   excluding zero.
+2. **Shortcut probe on CORAL:** original vs grayscale vs sepia copies of 130 color and 130 monochrome
+   prints. Confirmed if grayscale moves color prints at least 5 years earlier (paired, p < 0.01).
+3. **Split-conformal intervals** on the gold set, stratified by color: 85-95% coverage at nominal 90%
+   with median width 25 years or less; otherwise show CORAL as "unknown".
+4. **Box-geometry and zero-face audit:** find why 13% of large stored faces are not re-found at the same
+   box (possible coordinate bug in stored crops); adopt tiled re-detection only if an owner audit of 30
+   zero-face photos finds at least 1 usable face per 20 photos with at most 20% non-faces.
+5. **Studio active-year bounds** for verified imprints only (Newman 152 Rivington, Gus 156 Rivington
+   1925-1946, H. Tarr, Ferrara 2110 Third Ave, Village Photographers), from Trow/Polk directories.
+6. **OCR:** offline TrOCR rejected (CER 0.84-0.87); Apple Vision 0.49; route embossed and handwritten
+   date-bearing text to people. Re-test only with a double-keyed 30-item set in three strata.
+
+Visitor features this evidence enables (ranked):
+1. **"How we know" date badge and evidence drawer** on each photo: documented / estimated / unknown,
+   with the inscription crop, transcription and citation. Acceptance: exactly one state per photo, no
+   estimate without a range and the word "estimate", 4 of 5 test visitors read the state correctly.
+2. **Dedications trail:** transcribed inscriptions on a map and timeline (Buenos Aires 1924, Rhodes
+   1938, Lago Albano 1946); signers labelled as signers, never as sitters; illegible parts shown as open
+   questions visitors can help answer; owner approval for deportation-related captions.
+3. **Same-sitting stacks and studio pages:** duplicate prints collapse into one occasion with one date
+   window; studio pages only for verified imprints.
+
+Implementation backlog from this phase (not done):
+- Thumbnails for photo grids (grids load full scans of 1,800-3,800 px).
+- Fox timeline is empty after scoping (no Fox photo has a date); needs the documented-date layer first.
+- Rhodes historical context events also show on the Fox timeline (design decision).
+- Photo metadata (date, caption, back transcription) is not read back from Postgres by the photo
+  loader; verify the live schema, then fix the round trip.
+- Mobile menu "Compare" and "Estimate" links drop the archive prefix (lead to the root archive).
+- Owner-confirmed links: the three most-photographed Fox identities and the 36 archive documents that
+  state birth dates.

@@ -31,11 +31,19 @@ The active program. Full plan + kill list: `docs/strategy/2026-07-reengagement/R
   as-specified (labels reuse in Retrieval 2.0), pgvector, frontend framework migration.
 
 ## Photo-intel campaign follow-ups (2026-12-08; docs/experiments/photo-intel-2026-12-08/)
-- [ ] **PHOTO-DATE-SCAN-001 (P1 bug):** `photo_index.date_taken` holds 2010s scan/EXIF dates (all 610 snapshot values) yet person timelines/galleries use it as the photo year when no Gemini estimate exists (`app/person_routes.py:427`, `app/page_routes.py:3646`, `app/main.py:2621`; 598/945 snapshot photos). Store EXIF as `scan_datetime`; keep `date_taken` for human capture dates; backfill by provenance; browser-verify.
-- [ ] **UX-ENV-001 (P0 for the UX overhaul):** seeded non-production environment; JSON mode renders community pages empty, so UX acceptance can only be checked on production (ROADMAP_NEXT U1-U5, `scripts/ux_diagnostic.py`).
+- [x] **PHOTO-DATE-SCAN-001** (phase 2, review branch): scan/EXIF timestamps no longer become photo years at the five call sites; documented dates beat estimates; ingest stores `exif_datetime`; photo page labels file timestamps (AD-256). Finding: production's Postgres photo loader never reads `date_taken`, so the live site was not showing scan years. Remaining: **PHOTO-META-ROUNDTRIP-001** below.
+- [x] **UX-ENV-001** (phase 2): credential-free local environment (`app/fixture_supabase.py`, `scripts/build_local_fixture.py`) running the production Postgres code path for both archives; `scripts/ux_interaction_check.py` drives real clicks on iPhone 13 emulation and desktop.
+- [ ] **PHOTO-META-ROUNDTRIP-001 (P1, verify first):** `PhotoRegistry.load_from_postgres` selects no metadata columns, so person-entered date, caption and back transcription are not read back after a restart in Postgres mode. Check the live `photos` schema (read-only) before fixing.
+- [ ] **PHOTO-THUMBS-001 (P1, visitor performance):** grids display full scans (1,800-3,800 px, several MB) as thumbnails; serve resized thumbnails.
+- [ ] **FOX-TIMELINE-EMPTY-001 (P2):** after community scoping the Fox timeline has no photos (no Fox photo has a date estimate); depends on the documented-date claims layer (AD-256), not on CORAL (probable early bias).
+- [ ] **TIMELINE-CONTEXT-SCOPE-001 (P3, owner design call):** Rhodes historical context events show on the Fox timeline.
+- [ ] **MOBILE-NAV-PREFIX-001 (P3):** mobile menu "Compare"/"Estimate" link to root tools without the archive prefix.
+- [ ] **DATE-CLAIMS-001 (P1, next phase):** append-only claims table with provenance classes D1/D2/D3/E1/E2/U and the "How we know" badge (AD-256; ROADMAP_NEXT section D).
+- [ ] **DOC-BIRTH-LINKS-001 (owner):** 36 photographed documents (26 Belgian Congo directory entries, 9 US Declarations of Intention, 1 gravestone) state birth dates; only 2 are tied to a confirmed person. Propose name-based links for owner confirmation.
+- [ ] **DET-BOX-AUDIT-001 (P2):** 13% of large stored faces are not re-found at the same box by the same detector; check for a coordinate mismatch in stored boxes/crops.
 - [ ] **ML-LINK-BIRTHS-001:** link GEDCOM birth years to confirmed identities (31 of 92 anchored identities have one locally); prerequisite for the generation-aware prior (AD-255).
 - [ ] **ML-BANDS-001 (owner decision):** banded shadow suggestions + runner-up on close calls (AD-255).
-- [ ] **CHRONO-REVIEW-001:** surface `rhodesli_ml/chronology.py` flags in an admin review list; resolve 9 self-contradictory `admin_review_49B` birth years.
+- [ ] **CHRONO-REVIEW-001:** surface `rhodesli_ml/chronology.py` flags in an admin review list. The 9 "self-contradictory" birth years are competing BIRT events copied from the tree; evidence-weighted preferences and discriminating records are in PHASE2_HISTORICAL_FINDINGS section 4 (owner resolves; nothing changed).
 
 ## Session 164 Follow-ups (PRD-064 GEDCOM redesign)
 - **SESSION-164-VERIFY** (P1, user-gated): after the Pro upgrade lifts the 402 restriction, confirm REST 200 + `/health supabase: ok`, then browser-verify landing, People, a person page, the **relationships/family page** (GEDCOM-backed), GEDCOM admin version list, 404. Re-run a real GEDCOM upload via the admin route to exercise the v10 atomic import + "what's new" diff_summary end-to-end. Screenshots → docs/screenshots/session-164/.

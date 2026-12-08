@@ -18,8 +18,18 @@ Run at session end as part of Act 7 verification.
 `python scripts/ux_diagnostic.py --base <url> --out ux.json --shots <dir>` crawls read-only
 pages at 1440x900 and iPhone 13 emulation: status, console errors, horizontal overflow,
 sidebar coverage, tap targets <32 px, broken images and same-origin links (mutating routes
-skipped). Rerun after changes and diff the JSON. Local JSON mode renders community pages
-empty, so data-dependent flows need a seeded environment (ROADMAP_NEXT U1).
+skipped). Rerun after changes and diff the JSON.
+
+Seeded local environment (photo-intel phase 2): `scripts/build_local_fixture.py --data <snapshot>
+--out <dir> --fox-collections "<names>"`, then run the app with `RHODESLI_FIXTURE_DIR=<dir>
+DATA_SOURCE=postgres DATA_DIR=<COPY of the snapshot> PHOTOS_DIR=<raw_photos>` (no SUPABASE_URL; the
+stand-in refuses to start next to a real database and never persists writes). Pass `--allow-cdn` to the
+diagnostic: blocking the site's own Tailwind/htmx CDN files produces false overflow and broken layouts.
+Then `scripts/ux_interaction_check.py` performs real clicks (menu, collections, Show more, a photo,
+People search with spelling variants) on both viewports and writes a receipt.
+Lessons: screenshot right after an htmx swap can show black images that are still loading; check
+`naturalWidth` before calling it a defect. Kill the dev server by port, not by name, before a restart
+(an old server on the port silently serves the old code).
 
 ### 1. Collect Screenshots
 Gather ALL screenshots from current session:

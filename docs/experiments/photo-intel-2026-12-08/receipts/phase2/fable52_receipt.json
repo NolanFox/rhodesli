@@ -1,0 +1,24 @@
+{
+ "state": "EXECUTED",
+ "verdict": "PASS",
+ "required_model": "claude-fable-5-2",
+ "assistant_models": [
+  "claude-fable-5-2"
+ ],
+ "effort": "high",
+ "mode": "standard",
+ "cli_version": "2.1.336 (Claude Code)",
+ "started": "2026-12-08T17:55:15-0500",
+ "wall_seconds": 180.0,
+ "reasons": [],
+ "meters_before": {
+  "five_hour": 2.0,
+  "seven_day": 56.0,
+  "weekly_Fable": 23
+ },
+ "prompt_sha256": "92a0b31f55bf1ece9bf2f42dc2c75c180afc517232e31fd5906f620c82205571",
+ "result_usage": {
+  "output_tokens": 17840,
+  "service_tier": "standard"
+ }
+}

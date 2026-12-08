@@ -55,6 +55,28 @@ def _levenshtein(s: str, t: str) -> int:
 _surname_variants_cache: dict | None = None
 
 
+def query_term_sets(query: str) -> list[set[str]]:
+    """Split a name query into words, each expanded with its surname variants.
+
+    "Leon Capelluto" -> [{"leon"}, {"capelluto", "capeluto", "capelouto", ...}]. A name matches
+    when every set has at least one member as a substring (AND of ORs), the rule
+    ``IdentityRegistry.search_identities`` uses.
+    """
+    variant_lookup = _load_surname_variants()
+    sets = []
+    for word in (query or "").lower().split():
+        terms = {word}
+        terms.update(variant_lookup.get(word, ()))
+        sets.append(terms)
+    return sets
+
+
+def name_matches_term_sets(name: str, term_sets: list[set[str]]) -> bool:
+    """True when every query word (or one of its variants) occurs in ``name``."""
+    name_lower = (name or "").lower()
+    return all(any(term in name_lower for term in terms) for terms in term_sets)
+
+
 def _load_surname_variants() -> dict[str, list[str]]:
     """Load surname variant groups and build a lookup: lowercase name -> all variants (lowercase).
 
