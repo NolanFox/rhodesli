@@ -51,13 +51,8 @@ def build_lifespans(identities: dict, gedcom_matches: list[dict]) -> tuple[dict[
             if len(years) > 1:
                 disagreements.append({"identity_id": iid, "field": kind,
                                       "claims": [{"year": c.year, "precision": c.precision, "source": c.source} for c in claims[kind]]})
-        birth = claims["birth"][0] if claims["birth"] else None
-        death = claims["death"][0] if claims["death"] else None
-        # Disagreeing sources make the claim uncertain for strong flags.
-        if birth and len({c.year for c in claims["birth"]}) > 1:
-            birth = ch.DateClaim(birth.year, "approximate", birth.source + " [sources disagree]")
-        if death and len({c.year for c in claims["death"]}) > 1:
-            death = ch.DateClaim(death.year, "approximate", death.source + " [sources disagree]")
+        birth = ch.combine_claims(claims["birth"])
+        death = ch.combine_claims(claims["death"])
         if birth or death:
             lifespans[iid] = ch.Lifespan(iid, birth=birth, death=death)
     return lifespans, disagreements
@@ -112,20 +107,18 @@ def build_captures(date_labels: list[dict]) -> dict[str, ch.CaptureEstimate]:
 
 
 def exposure_map_from_cache(cache_path: Path | None, data_dir: Path, face_to_photo: dict) -> dict[str, str]:
+    """Photo -> representative photo of its exposure/sitting group, from the SAME shared
+    exposure map the benchmark uses (validated cache rows, exact-file duplicates)."""
     if not cache_path or not cache_path.exists():
         return {}
-    from core.embeddings_io import load_face_data
-    from rhodesli_ml.evaluation import identity_benchmark as ib
+    sys.path.insert(0, str(REPO / "scripts"))
+    import run_identity_benchmark as rb
 
-    fd = load_face_data(data_dir / "embeddings.npy")
-    fids = list(fd)
-    photo_keys = [face_to_photo.get(f) or f"file:{fd[f]['filename']}" for f in fids]
-    emb = np.stack([fd[f]["mu"] for f in fids]).astype(np.float32)
-    emb /= np.linalg.norm(emb, axis=1, keepdims=True)
-    z = np.load(cache_path, allow_pickle=True)
-    groups, _ = ib.build_exposure_groups(photo_keys, emb, crops_gray=z["crops"].mean(axis=3).astype(np.uint8))
+    face_ids, rows, _labels, _cand, photo_keys, _years, _births = rb.load_snapshot(data_dir)
+    stored = rb.l2n(np.stack([r["mu"] for r in rows]).astype(np.float32))
+    groups, _ = rb.snapshot_groups(data_dir, face_ids, photo_keys, stored, np.load(cache_path, allow_pickle=True))
     rep = {}
-    for key, g in zip(photo_keys, groups):
+    for key, g in sorted(zip(photo_keys, groups)):
         rep.setdefault(int(g), key)
     return {key: rep[int(g)] for key, g in zip(photo_keys, groups)}
 
@@ -148,16 +141,20 @@ def injection_recall(anns, lifespans, exposure_of, n: int, seed: int = 5) -> dic
             pairs.append((pid, ids[0], ids[1]))
     rng = random.Random(seed)
     picked = rng.sample(pairs, min(n, len(pairs)))
-    hits = 0
+    from collections import Counter
+
+    outcome = Counter()
     for pid, a, b in picked:
         planted = dict(lifespans)
         planted[a] = ch.Lifespan(a, birth=ch.DateClaim(1850, "year", "synthetic"), death=ch.DateClaim(1900, "year", "synthetic"))
         planted[b] = ch.Lifespan(b, birth=ch.DateClaim(1910, "year", "synthetic"), death=None)
         scope = {p for p in by_photo if exposure_of.get(p, p) == exposure_of.get(pid, pid)}
         flags = ch.audit(anns, planted, {}, exposure_of=exposure_of, scope_photo_ids=scope)
-        if any(f.kind == "CO_PRESENCE" and set(f.identity_ids) == {a, b} and f.severity in ("strong", "strong_role_unverified", "explained") for f in flags):
-            hits += 1
-    return {"planted": len(picked), "recovered": hits, "recall": hits / len(picked) if picked else None,
+        hit = [f.severity for f in flags if f.kind == "CO_PRESENCE" and set(f.identity_ids) == {a, b}]
+        outcome[hit[0] if hit else "missed"] += 1
+    recovered = outcome["strong"] + outcome["review"]
+    return {"planted": len(picked), "recovered_as_strong_or_review": recovered,
+            "recall": recovered / len(picked) if picked else None, "by_severity": dict(outcome),
             "eligible_exposures_with_2plus_human_identities": len(pairs)}
 
 
@@ -169,6 +166,9 @@ def main() -> None:
     ap.add_argument("--photo-years", type=Path, help="CORAL photo-year JSON to date photos without a Gemini label")
     ap.add_argument("--inject", type=int, default=0, help="plant N synthetic non-overlapping lifespans on real co-present pairs and report recall")
     args = ap.parse_args()
+    from rhodesli_ml.evaluation.safe_paths import assert_safe_output
+
+    assert_safe_output(args.out, inputs=[args.cache, args.photo_years], protected_dirs=[args.data_dir])
 
     d = args.data_dir
     identities = json.load(open(d / "identities.json"))["identities"]

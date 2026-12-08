@@ -27,6 +27,7 @@ sys.path.insert(0, str(REPO))
 
 from core.embeddings_io import load_face_data  # noqa: E402
 from rhodesli_ml.evaluation import identity_benchmark as ib  # noqa: E402
+from rhodesli_ml.evaluation.safe_paths import assert_safe_output  # noqa: E402
 
 CHILD_AGE = 16
 AGE_GAP_YEARS = 20
@@ -73,6 +74,37 @@ def load_snapshot(data_dir: Path):
             except ValueError:
                 pass
     return face_ids, rows, labels, candidate_of, photo_keys, years, births
+
+
+def validate_cache_rows(cache, face_ids: list[str]) -> None:
+    """The crop cache is row-aligned with embeddings.npy; refuse a reordered or stale cache."""
+    if "face_ids" not in cache.files:
+        raise ValueError("crop cache has no face_ids; rebuild it with face_crop_cache")
+    cached = [str(x) for x in cache["face_ids"]]
+    if cached != list(face_ids):
+        raise ValueError("crop cache rows do not match the embeddings snapshot order")
+
+
+def exact_duplicate_sets(data_dir: Path, face_ids: list[str], photo_keys: list[str]) -> list[list[str]]:
+    """Photos whose files share a SHA-256 (file_hashes.json), as photo-key sets."""
+    path = data_dir / "file_hashes.json"
+    if not path.exists():
+        return []
+    key_of = dict(zip(face_ids, photo_keys))
+    sets = []
+    for rec in json.load(open(path)).get("hashes", {}).values():
+        keys = sorted({key_of[f] for f in rec.get("face_ids", []) if f in key_of})
+        if len(keys) > 1:
+            sets.append(keys)
+    return sets
+
+
+def snapshot_groups(data_dir: Path, face_ids, photo_keys, stored, cache):
+    """The single exposure map shared by every runner (validated cache rows)."""
+    validate_cache_rows(cache, face_ids)
+    crops_gray = cache["crops"].mean(axis=3).astype(np.uint8)
+    return ib.build_exposure_groups(photo_keys, stored, crops_gray=crops_gray,
+                                    duplicate_photo_sets=exact_duplicate_sets(data_dir, face_ids, photo_keys))
 
 
 def query_attributes(q, labels, groups, gallery, photo_keys, years, births, rows, raw_norm):
@@ -155,6 +187,9 @@ def main() -> None:
     ap.add_argument("--photo-years", type=Path, help="JSON photo_key -> {expected_year} from the CORAL date model; fills photos without a Gemini label")
     args = ap.parse_args()
 
+    for o in (args.out, args.per_query_out):
+        if o:
+            assert_safe_output(o, inputs=[args.cache, args.photo_years], protected_dirs=[args.data_dir])
     face_ids, rows, labels, candidate_of, photo_keys, years, births = load_snapshot(args.data_dir)
     year_source = {k: "gemini_label" for k in years}
     if args.photo_years:
@@ -163,6 +198,7 @@ def main() -> None:
                 years[key] = int(round(rec["expected_year"]))
                 year_source[key] = "coral_model"
     cache = np.load(args.cache, allow_pickle=True)
+    validate_cache_rows(cache, face_ids)
     status = cache["status"]
     stored = l2n(np.stack([r["mu"] for r in rows]).astype(np.float32))
     raw_norm = np.array([float(r.get("quality") or 0) for r in rows])
@@ -174,9 +210,9 @@ def main() -> None:
     n_anchor_total = int((labels != "").sum())
     labels = np.where(redetected, labels, "")
     anchors = np.where(labels != "")[0]
-    groups, links = ib.build_exposure_groups(
-        photo_keys, stored, crops_gray=crops_gray, candidate_mask=(labels != "")
-    )
+    # One reviewed exposure map for every condition: exact-file duplicates plus
+    # near-duplicate faces searched over ALL faces (anchors, candidates, inbox).
+    groups, links = snapshot_groups(args.data_dir, face_ids, photo_keys, stored, cache)
     closed_q = ib.eligible_closed_set_queries(labels, groups, anchors)
     open_q = ib.open_set_probes(labels, groups, anchors)
     attrs = {q: query_attributes(q, labels, groups, anchors, photo_keys, years, births, rows, raw_norm)
@@ -260,6 +296,9 @@ def main() -> None:
     legacy = [bench.query(q) for q in legacy_closed_q]
     in_top5 = [r for r in legacy if r.true_rank is not None and r.true_rank <= 5]
     receipt["controls"] = {
+        "_note": "Controls deliberately relax the protocol: no_exposure_dedup and legacy_shortlist_filter "
+                 "allow same-exposure matches (legacy behaviour); gallery_with_model_candidates scores "
+                 "model-labelled faces (production behaviour). They are not results.",
         "no_exposure_dedup_rank1": ib.rank1(legacy),
         "no_exposure_dedup_n": len(legacy),
         "legacy_shortlist_filter_rank1": ib.rank1(in_top5),
@@ -313,7 +352,14 @@ def main() -> None:
             bench = ib.Benchmark(emb=emb, labels=labels, groups=groups, gallery_rows=anchors,
                                  **{k: v for k, v in kw.items() if k != "units"})
             res = [bench.query(q, exclude_rows=ex) for q, ex in plan.items()]
-            m = {"rank1": ib.rank1(res), "rank5": float(np.mean([(r.true_rank or 99) <= 5 for r in res])) if res else None}
+            errs = {}
+            for r in res:
+                if r.true_rank != 1:
+                    key = tuple(sorted((r.identity, str(r.best_identity))))
+                    errs[key] = errs.get(key, 0) + 1
+            n_err = sum(errs.values())
+            m_conf = {"n_errors": n_err, "top_confused_pair_share": (max(errs.values()) / n_err) if n_err else None}
+            m = {"rank1": ib.rank1(res), "confusions": m_conf, "rank5": float(np.mean([(r.true_rank or 99) <= 5 for r in res])) if res else None}
             if res:
                 m["rank1_ci95"] = ib.cluster_bootstrap(res, ib.rank1, n_boot=500)
                 if base is None:

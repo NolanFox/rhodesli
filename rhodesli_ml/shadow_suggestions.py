@@ -50,11 +50,12 @@ def suggest(
     gallery_rows: np.ndarray,
     *,
     exclude_rows: np.ndarray | None = None,
-    top_k: int = 3,
+    top_k: int = 2,
     ambiguity_margin: float = 0.05,
     bands: Bands = Bands(),
 ) -> dict:
-    """Top-k identity proposals for one face with bands and an ambiguity flag."""
+    """Best identity, plus the runner-up only when it is within ``ambiguity_margin``.
+    Never more than two cards: a distant third is noise, not a close call."""
     rows = gallery_rows if exclude_rows is None else np.setdiff1d(gallery_rows, exclude_rows)
     ranked = identity_distances(query, emb, labels, rows)
     top = [{"identity_id": i, "distance": round(d, 4), "band": bands.label(d)} for i, d in ranked[:top_k]]
@@ -64,7 +65,7 @@ def suggest(
         "best_band": top[0]["band"] if top else "none",
         "ambiguous": bool(ambiguous),
         # Show the runner-up only when the call is close; otherwise just the best.
-        "proposals": shown[:top_k] if ambiguous else shown[:1],
+        "proposals": shown[:2] if ambiguous else shown[:1],
         "all_ranked": top,
     }
 

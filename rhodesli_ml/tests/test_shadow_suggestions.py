@@ -40,3 +40,10 @@ def test_summarize_counts():
                    {"best_band": "none", "ambiguous": False}])
     assert s == {"n": 3, "any_suggestion_under_tier2": 2, "strong": 1, "plausible": 0, "weak_only": 1,
                  "ambiguous_with_runner_up": 1}
+
+
+def test_never_more_than_two_cards():
+    emb = np.stack([unit([1, 0, 0]), unit([1, 0.02, 0]), unit([1, 0.04, 0])])
+    labels = np.array(["A", "B", "C"], dtype=object)
+    r = suggest(unit([1, 0.01, 0]), emb, labels, np.arange(3))
+    assert len(r["proposals"]) <= 2

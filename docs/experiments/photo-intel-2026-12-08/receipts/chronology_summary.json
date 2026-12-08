@@ -1,0 +1,28 @@
+{
+  "inputs": {
+    "identities_with_lifespan": 54,
+    "annotations": 769,
+    "annotations_human": 621,
+    "annotations_embedded_role": 4,
+    "annotations_with_apparent_age": 207,
+    "photos_with_capture_estimate": 271,
+    "photos_collapsed_as_duplicate_exposures": 113,
+    "multi_photo_exposure_groups": 97
+  },
+  "flag_counts": {
+    "FACE_AGE/review": 6,
+    "OUTSIDE_LIFESPAN/review": 2,
+    "DUPLICATE_DATE_SPREAD/review": 10
+  },
+  "source_disagreements": 9,
+  "injection_test": {
+    "planted": 50,
+    "recovered_as_strong_or_review": 50,
+    "recall": 1.0,
+    "by_severity": {
+      "review": 50
+    },
+    "eligible_exposures_with_2plus_human_identities": 74
+  },
+  "note": "Anonymized summary. The detailed report with identity ids stays local (not committed); the repo is public."
+}

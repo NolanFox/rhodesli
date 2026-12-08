@@ -1,0 +1,30 @@
+{
+  "closed_set": {
+    "n": 561,
+    "production_correct_shown": 0.9732620320855615,
+    "shadow_correct_among_shown": 0.9786096256684492,
+    "shadow_mean_proposals_shown": 1.0409982174688057,
+    "shadow_ambiguous_fraction": 0.040998217468805706,
+    "shadow_correct_shown_if_weak_collapsed": 0.9732620320855615,
+    "band_of_correct_best": {
+      "strong": 409,
+      "plausible": 134,
+      "weak": 3,
+      "none": 0
+    }
+  },
+  "open_set_unknown_probes": {
+    "n": 63,
+    "production_given_suggestion": 1.0,
+    "shadow_strong_or_plausible": 0.047619047619047616,
+    "shadow_weak_only": 0.9523809523809523
+  },
+  "inbox_faces": {
+    "n": 1688,
+    "any_suggestion_under_tier2": 1615,
+    "strong": 118,
+    "plausible": 305,
+    "weak_only": 1192,
+    "ambiguous_with_runner_up": 971
+  }
+}

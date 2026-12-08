@@ -5,18 +5,19 @@ AD-253 benchmark (age-gap holdout slices + open-set DIR at fixed FPIR), not by a
 
 ## A. Recognition (backend)
 
-1. **Generation-aware context prior (highest value; blocked on data linkage).** At >=30-year gaps,
-   about 143 of 157 errors are one father/son pair. Photo year (CORAL/Gemini) plus documented birth
+1. **Generation-aware context prior (highest value; blocked on data linkage).** At >=20/30-year gaps,
+   86-89% of errors are one father/son pair confused at matched ages. Photo year (CORAL/Gemini) plus documented birth
    years plus a per-face age estimate can rule out the wrong generation. Prerequisites: link GEDCOM
    birth years to the confirmed identities (only 31 identities, 110 anchors have one in the
    snapshot; the two dominant identities have none) and an apparent-age signal that works on
    historical photos (InsightFace genderage fails; Gemini per-face ages cover 92 anchors). Test:
    >=20y and >=30y holdout, gate +5 pt with CI excluding 0 and no open-set FPIR increase.
-2. **k-reciprocal re-ranking for verification and merge review.** TAR at FAR 1e-3 rises 5.2% to
-   26.1% on pairwise verification; identification gains at large gaps depend on whether intermediate
-   photos exist in the archive (see RESULTS no-bridge section). Ship first as an offline shadow
-   signal for the compare tool and merge review, not as the auto-cluster scorer.
-3. **Flip-TTA at embedding time.** Small, consistent gain (+1.3 pt at >=30y, CI [0, +1.8]). Costs a
+2. **k-reciprocal re-ranking for verification and merge review only.** TAR at FAR 1e-3 rises
+   5.2% to 26.0% on pairwise verification. Its identification gain at large gaps is
+   inconclusive once queries are identity-stratified and withheld sittings are removed from the graph
+   (+2.4 to +3.3 pt, CIs touch 0; RESULTS section 4), so it must not become the auto-cluster scorer yet. Next: a stratified verification check, then an offline shadow signal for
+   the compare tool and merge review.
+3. **Flip-TTA at embedding time.** Inconclusive (+1.7 pt at >=30y, CI [0, +2.9]). Costs a
    second forward pass per face and requires re-embedding into a shadow table (AD-002). Bundle with
    any future re-embedding, not as its own migration.
 4. **Open-set operating point.** The Tier-2 threshold (1.30) gives every unknown face a suggestion
@@ -25,8 +26,8 @@ AD-253 benchmark (age-gap holdout slices + open-set DIR at fixed FPIR), not by a
    Re-measure on a larger probe set first (63 probes is thin).
 5. **Show the runner-up when the margin is small.** 8 of 15 natural-label misses have the true
    identity at rank 2-5; production surfaces only the best match.
-6. **Do not**: swap the recognizer for AdaFace IR-101 (no gain on any slice), average anchors into
-   prototypes (-5.5 pt, -16.7 pt on child queries), restore images before matching, or fine-tune
+6. **Do not**: swap the recognizer for AdaFace IR-101 (no gain on natural or holdout slices),
+   use S-norm (-1.7 pt at >=30y), average anchors into prototypes (-5.5 pt, -16.7 pt on child queries), restore images before matching, or fine-tune
    the backbone (no GPU, 92 labeled identities, heavy skew).
 
 ## B. Contextual evidence (issue #16 and provenance)
@@ -54,7 +55,7 @@ Chromium at 1440x900 and iPhone 13 emulation (`scripts/ux_diagnostic.py`). 36 pa
 | U1 | **No faithful non-production environment.** JSON mode renders community pages empty ("0 people in the archive" on `/c/rhodes/people`), `/c/fox-family` 404s, and crops/some photos exist only in R2. UX changes can therefore only be verified on production. | local run | A seeded local/test database plus fixture assets where `ux_diagnostic.py` sees >0 people, photos and search results for both communities. Prerequisite for U2-U5. |
 | U2 | **Context scoping in navigation.** Platform-level routes (`/people`, `/photos`, ...) render without a community and show empty states; global nav links can lead there. | `/people` 0 people | Every nav link resolves inside the current community or to an explicit archive chooser; no empty "0 people" page reachable from nav. |
 | U3 | **Unpaginated large lists on mobile.** One collection page renders 636 images and 666 tap targets (5.4 s locally). | `/collection/...` | First paint under a fixed budget on iPhone emulation; pagination or virtualization; image lazy-loading verified. |
-| U4 | **Search is client-only and unverifiable server-side.** `?q=` GET requests return no results; results come from JS endpoints. | `/tools/search?q=` | A deterministic search API contract with fixture queries (name variants such as Capeluto/Capelluto) and expected top results. |
+| U4 | **Search quality is unverified.** The probe only issued GET requests with `?q=`, which return no results because search runs through JS/API calls; interactive search was not exercised. | `/tools/search?q=` (GET only) | A deterministic search API contract with fixture queries (name variants such as Capeluto/Capelluto) and expected top results, exercised interactively. |
 | U5 | **Small tap targets on dense pages.** Compare page: 17 of 25 visible targets under 32 px on iPhone emulation. | `/compare` | No interactive target under 32x32 px on core review flows. |
 
 Not observed locally: horizontal overflow (0 pages), broken same-origin links (0 of 200 checked

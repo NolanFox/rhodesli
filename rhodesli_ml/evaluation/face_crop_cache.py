@@ -168,8 +168,16 @@ def build_cache(embeddings_path: Path, repo_root: Path, out_path: Path, *, limit
             emb[gi] = feats[k] / max(np.linalg.norm(feats[k]), 1e-8)
             emb_flip[gi] = feats_f[k] / max(np.linalg.norm(feats_f[k]), 1e-8)
 
+    from core.embeddings_io import generate_face_id
+
+    counts: dict[str, int] = {}
+    face_ids = []
+    for e in entries:
+        k = counts.get(e["filename"], 0)
+        counts[e["filename"]] = k + 1
+        face_ids.append(e.get("face_id") or generate_face_id(e["filename"], k))
     np.savez_compressed(
-        out_path, crops=crops, kps=kps_all, status=status.astype(str), iou=iou_all,
+        out_path, face_ids=np.array(face_ids, dtype=str), crops=crops, kps=kps_all, status=status.astype(str), iou=iou_all,
         det_score_new=det_new, emb_r50=emb, emb_r50_flip=emb_flip, raw_norm_r50=raw_norm,
     )
     counts = {s: int((status == s).sum()) for s in ("full_image", "local_window", "no_detection")}
@@ -188,6 +196,9 @@ if __name__ == "__main__":  # pragma: no cover - CLI entry
     ap.add_argument("--out", required=True)
     ap.add_argument("--limit", type=int)
     args = ap.parse_args()
+    from rhodesli_ml.evaluation.safe_paths import assert_safe_output
+
+    assert_safe_output(args.out, inputs=[args.embeddings], protected_dirs=[Path(args.embeddings).parent])
     print(json.dumps(build_cache(Path(args.embeddings), Path(args.repo_root), Path(args.out), limit=args.limit)))
 
 

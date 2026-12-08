@@ -72,8 +72,13 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--shots")
     ap.add_argument("--max-links", type=int, default=200)
+    ap.add_argument("--allow-remote", action="store_true", help="permit a non-loopback base (e.g. a staging host)")
     args = ap.parse_args()
     base = args.base.rstrip("/") + "/"
+    host = urlparse(base).hostname or ""
+    if host not in ("127.0.0.1", "localhost", "::1") and not args.allow_remote:
+        raise SystemExit(f"refusing non-loopback base {base}; pass --allow-remote deliberately")
+    origin = f"{urlparse(base).scheme}://{urlparse(base).netloc}"
 
     report = {"base": base, "pages": [], "links": {}, "search": []}
     with sync_playwright() as p:
@@ -82,6 +87,17 @@ def main() -> None:
         mobile_engine = desktop
         dctx = desktop.new_context(viewport={"width": 1440, "height": 900})
         mctx = desktop.new_context(**{k: v for k, v in p.devices["iPhone 13"].items() if k != "default_browser_type"})
+        blocked = []
+
+        def same_origin_only(route):
+            if route.request.url.startswith(origin) or route.request.url.startswith("data:"):
+                route.continue_()
+            else:
+                blocked.append(route.request.url[:100])
+                route.abort()
+
+        for ctx in (dctx, mctx):
+            ctx.route("**/*", same_origin_only)
         probe = dctx.new_page()
         ids = discover_ids(probe, base)
         report["discovered"] = ids
@@ -122,7 +138,7 @@ def main() -> None:
         req = dctx.request
         for url in sorted(all_links)[: args.max_links]:
             try:
-                r = req.get(url, timeout=20000, max_redirects=5)
+                r = req.get(url, timeout=20000, max_redirects=0)
                 report["links"][url] = r.status
             except Exception as exc:  # noqa: BLE001
                 report["links"][url] = f"error: {str(exc)[:80]}"
@@ -130,12 +146,13 @@ def main() -> None:
         for q in ("Capeluto", "Fox", "Rhodes", "capelluto", "Leon"):
             for path in (f"/tools/search?q={q}", f"/people?q={q}", f"/search?q={q}"):
                 try:
-                    r = req.get(urljoin(base, path.lstrip("/")), timeout=20000)
+                    r = req.get(urljoin(base, path.lstrip("/")), timeout=20000, max_redirects=0)
                     body = r.text()
                     report["search"].append({"path": path, "status": r.status, "person_links": len(set(re.findall(r'/person/[A-Za-z0-9-]+', body)))})
                 except Exception as exc:  # noqa: BLE001
                     report["search"].append({"path": path, "error": str(exc)[:80]})
         desktop.close()
+    report["blocked_third_party_requests"] = sorted(set(blocked))[:50]
     bad = {u: s for u, s in report["links"].items() if not (isinstance(s, int) and s < 400)}
     report["summary"] = {
         "pages": len(report["pages"]),

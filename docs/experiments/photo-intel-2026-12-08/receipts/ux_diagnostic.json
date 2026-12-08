@@ -1,0 +1,568 @@
+{
+ "summary": {
+  "pages": 36,
+  "non_200_pages": [
+   [
+    "desktop",
+    "/c/fox-family",
+    404,
+    ""
+   ],
+   [
+    "iphone13",
+    "/c/fox-family",
+    404,
+    ""
+   ]
+  ],
+  "mobile_overflow_pages": [],
+  "pages_with_console_errors": [
+   [
+    "desktop",
+    "/collections",
+    3
+   ],
+   [
+    "desktop",
+    "/help",
+    5
+   ],
+   [
+    "desktop",
+    "/c/fox-family",
+    1
+   ],
+   [
+    "iphone13",
+    "/collections",
+    3
+   ],
+   [
+    "iphone13",
+    "/help",
+    5
+   ],
+   [
+    "iphone13",
+    "/c/fox-family",
+    1
+   ]
+  ],
+  "broken_links": {},
+  "links_checked": 200,
+  "mobile_small_tap_targets_median": 4
+ },
+ "links_total_unique": 953,
+ "search": [
+  {
+   "path": "/tools/search?q=Capeluto",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/people?q=Capeluto",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/search?q=Capeluto",
+   "status": 404,
+   "person_links": 0
+  },
+  {
+   "path": "/tools/search?q=Fox",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/people?q=Fox",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/search?q=Fox",
+   "status": 404,
+   "person_links": 0
+  },
+  {
+   "path": "/tools/search?q=Rhodes",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/people?q=Rhodes",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/search?q=Rhodes",
+   "status": 404,
+   "person_links": 0
+  },
+  {
+   "path": "/tools/search?q=capelluto",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/people?q=capelluto",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/search?q=capelluto",
+   "status": 404,
+   "person_links": 0
+  },
+  {
+   "path": "/tools/search?q=Leon",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/people?q=Leon",
+   "status": 200,
+   "person_links": 0
+  },
+  {
+   "path": "/search?q=Leon",
+   "status": 404,
+   "person_links": 0
+  }
+ ],
+ "pages": [
+  {
+   "viewport": "desktop",
+   "path": "/",
+   "status": 200,
+   "load_s": 0.76,
+   "overflowX": false,
+   "smallTapTargets": 5,
+   "tapTargets": 10,
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/people",
+   "status": 200,
+   "load_s": 1.29,
+   "overflowX": false,
+   "smallTapTargets": 12,
+   "tapTargets": 20,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "desktop",
+   "path": "/photos",
+   "status": 200,
+   "load_s": 5.44,
+   "overflowX": false,
+   "smallTapTargets": 32,
+   "tapTargets": 60,
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "desktop",
+   "path": "/collections",
+   "status": 200,
+   "load_s": 4.29,
+   "overflowX": false,
+   "smallTapTargets": 13,
+   "tapTargets": 29,
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/timeline",
+   "status": 200,
+   "load_s": 1.64,
+   "overflowX": false,
+   "smallTapTargets": 12,
+   "tapTargets": 68,
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/map",
+   "status": 200,
+   "load_s": 1.15,
+   "overflowX": false,
+   "smallTapTargets": 22,
+   "tapTargets": 36,
+   "images": 29,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/tree",
+   "status": 200,
+   "load_s": 1.02,
+   "overflowX": false,
+   "smallTapTargets": 13,
+   "tapTargets": 18,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "desktop",
+   "path": "/events",
+   "status": 200,
+   "load_s": 0.71,
+   "overflowX": false,
+   "smallTapTargets": 12,
+   "tapTargets": 23,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/tools",
+   "status": 200,
+   "load_s": 0.72,
+   "overflowX": false,
+   "smallTapTargets": 12,
+   "tapTargets": 19,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/tools/search",
+   "status": 200,
+   "load_s": 0.77,
+   "overflowX": false,
+   "smallTapTargets": 17,
+   "tapTargets": 23,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "desktop",
+   "path": "/compare",
+   "status": 200,
+   "load_s": 0.67,
+   "overflowX": false,
+   "smallTapTargets": 18,
+   "tapTargets": 25,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 4
+  },
+  {
+   "viewport": "desktop",
+   "path": "/discoveries",
+   "status": 200,
+   "load_s": 1.02,
+   "overflowX": false,
+   "smallTapTargets": 4,
+   "tapTargets": 20,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "desktop",
+   "path": "/about",
+   "status": 200,
+   "load_s": 0.74,
+   "overflowX": false,
+   "smallTapTargets": 6,
+   "tapTargets": 6,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/help",
+   "status": 200,
+   "load_s": 1.41,
+   "overflowX": false,
+   "smallTapTargets": 112,
+   "tapTargets": 162,
+   "images": 50,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/fox-family",
+   "status": 404,
+   "load_s": 0.53,
+   "overflowX": false,
+   "smallTapTargets": 0,
+   "tapTargets": 0,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/c/rhodes",
+   "status": 200,
+   "load_s": 3.61,
+   "overflowX": false,
+   "smallTapTargets": 5,
+   "tapTargets": 10,
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/photo/895f3924485f42da",
+   "status": 200,
+   "load_s": 1.9,
+   "overflowX": false,
+   "smallTapTargets": 44,
+   "tapTargets": 60,
+   "images": 12,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "desktop",
+   "path": "/collection/<redacted-collection-slug>",
+   "status": 200,
+   "load_s": 23.31,
+   "overflowX": false,
+   "smallTapTargets": 38,
+   "tapTargets": 675,
+   "images": 636,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/",
+   "status": 200,
+   "load_s": 3.98,
+   "overflowX": false,
+   "smallTapTargets": 5,
+   "tapTargets": 10,
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/people",
+   "status": 200,
+   "load_s": 0.78,
+   "overflowX": false,
+   "smallTapTargets": 2,
+   "tapTargets": 11,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/photos",
+   "status": 200,
+   "load_s": 1.68,
+   "overflowX": false,
+   "smallTapTargets": 14,
+   "tapTargets": 51,
+   "images": 24,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/collections",
+   "status": 200,
+   "load_s": 5.2,
+   "overflowX": false,
+   "smallTapTargets": 3,
+   "tapTargets": 20,
+   "images": 48,
+   "brokenImages": 3,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/timeline",
+   "status": 200,
+   "load_s": 5.04,
+   "overflowX": false,
+   "smallTapTargets": 11,
+   "tapTargets": 68,
+   "images": 53,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/map",
+   "status": 200,
+   "load_s": 1.21,
+   "overflowX": false,
+   "smallTapTargets": 8,
+   "tapTargets": 18,
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/tree",
+   "status": 200,
+   "load_s": 0.87,
+   "overflowX": false,
+   "smallTapTargets": 3,
+   "tapTargets": 9,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/events",
+   "status": 200,
+   "load_s": 0.65,
+   "overflowX": false,
+   "smallTapTargets": 2,
+   "tapTargets": 14,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/tools",
+   "status": 200,
+   "load_s": 0.68,
+   "overflowX": false,
+   "smallTapTargets": 2,
+   "tapTargets": 10,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/tools/search",
+   "status": 200,
+   "load_s": 0.69,
+   "overflowX": false,
+   "smallTapTargets": 7,
+   "tapTargets": 14,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/compare",
+   "status": 200,
+   "load_s": 0.64,
+   "overflowX": false,
+   "smallTapTargets": 17,
+   "tapTargets": 25,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 4
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/discoveries",
+   "status": 200,
+   "load_s": 0.93,
+   "overflowX": false,
+   "smallTapTargets": 3,
+   "tapTargets": 21,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 1
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/about",
+   "status": 200,
+   "load_s": 0.68,
+   "overflowX": false,
+   "smallTapTargets": 2,
+   "tapTargets": 3,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/help",
+   "status": 200,
+   "load_s": 1.17,
+   "overflowX": false,
+   "smallTapTargets": 2,
+   "tapTargets": 153,
+   "images": 50,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/fox-family",
+   "status": 404,
+   "load_s": 0.52,
+   "overflowX": false,
+   "smallTapTargets": 0,
+   "tapTargets": 0,
+   "images": 0,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/c/rhodes",
+   "status": 200,
+   "load_s": 3.22,
+   "overflowX": false,
+   "smallTapTargets": 5,
+   "tapTargets": 10,
+   "images": 4,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/photo/895f3924485f42da",
+   "status": 200,
+   "load_s": 1.21,
+   "overflowX": false,
+   "smallTapTargets": 13,
+   "tapTargets": 51,
+   "images": 8,
+   "brokenImages": 0,
+   "searchInputs": 0
+  },
+  {
+   "viewport": "iphone13",
+   "path": "/collection/<redacted-collection-slug>",
+   "status": 200,
+   "load_s": 5.36,
+   "overflowX": false,
+   "smallTapTargets": 4,
+   "tapTargets": 666,
+   "images": 636,
+   "brokenImages": 0,
+   "searchInputs": 0
+  }
+ ],
+ "environment": "local credential-free instance, DATA_SOURCE=json, snapshot 2026-03-31, headless Chromium (desktop 1440x900, iPhone 13 emulation)"
+}

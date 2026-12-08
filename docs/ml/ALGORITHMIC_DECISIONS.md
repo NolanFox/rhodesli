@@ -2976,32 +2976,34 @@ query.
 
 ## AD-253: Exposure-separated identity benchmark with an age-gap holdout is the gate for matcher changes (photo-intel 2026-12-08)
 
-**Date:** 2026-12-08 · **Campaign:** photo-intel-2026-12-08 (offline) · **Affects:** `rhodesli_ml/evaluation/identity_benchmark.py`, `rhodesli_ml/evaluation/face_crop_cache.py`, `scripts/run_identity_benchmark.py`
+**Date:** 2026-12-08 · **Campaign:** photo-intel-2026-12-08 (offline) · **Affects:** `rhodesli_ml/evaluation/identity_benchmark.py`, `face_crop_cache.py`, `safe_paths.py`, `scripts/run_identity_benchmark.py` and sibling runners
 
 **Context:** AD-224's 0-of-470 result was measured on a benchmark that dropped every query whose
 true identity was outside the baseline top-5, counted model candidates as ground truth, and never
 separated rescans or same-sitting frames. With those fixed, natural labels still hide the hard
-cases, because almost every query has a near-age photo of the same person.
+cases, because almost every query has a near-age sitting of the same person.
 
-**Decision:** Any matcher, recognizer, score-normalization or threshold change must be compared on
-this protocol before it can be proposed for production:
+**Decision:** Any matcher, recognizer, score-normalization or threshold change is compared on this
+protocol before it can be proposed for production:
 1. Ground truth = human anchors of CONFIRMED identities only.
-2. Exposure/sitting groups: same photo, or embedding cosine >= 0.85 with aligned-crop correlation
-   >= 0.90, or cosine >= 0.97. Calibrated on the two duplicate pairs verified non-biometrically on
-   2026-12-07; a query never sees its own group.
-3. Full-gallery closed-set identification (misses counted) plus open-set probes (single-exposure
-   identities withheld) reported as DIR at fixed FPIR.
-4. **Age-gap holdout**: withhold same-person gallery photos within 10/20/30 estimated years of the
-   query (Gemini year, else CORAL decade model). Report the >=20y and >=30y slices.
-5. Identity-level cluster bootstrap CIs and paired deltas; pre-registered identity-hash dev/test split.
+2. One shared exposure/sitting map over ALL faces: same photo, identical file SHA-256, or embedding
+   cosine >= 0.85 with aligned-crop correlation >= 0.90 (or cosine >= 0.97). Calibrated on two
+   duplicate pairs verified non-biometrically on 2026-12-07; the crop cache is validated row by row.
+3. Full-gallery closed-set identification (misses counted) and open-set DIR at fixed FPIR.
+4. **Age-gap holdout, decided per exposure group**: withhold every same-person group with any
+   member within 10/20/30 estimated years of the query (Gemini year, else CORAL). Report >=20y and
+   >=30y and the share of errors on the most-confused identity pair.
+5. Identity-level cluster bootstrap with paired deltas; a CI touching 0 is "inconclusive".
 
-**Evidence:** production rank-1 97.3% on natural labels, 89.4% (>=20y), 58.7% (>=30y; CI 44-93).
-Shortlist-filtered (legacy) protocol: 98.8%. Label-shuffle control: 19.0%.
+**Evidence:** production rank-1 97.3% natural; 84.6% [76, 99] at >=20y; 61.9% [47, 92] at >=30y;
+one father/son pair holds 86-89% of large-gap errors. Legacy shortlist protocol: 98.8%. A per-face
+holdout (first version) overstated >=20y as 89.4% because mis-dated copies of near-age sittings
+leaked; caught by the independent acceptance pass.
 
 **Rejected:** reusing `build_shadow_dataset` (filters misses); pooled face-level CIs (one identity
 holds 241 of 635 anchors); InsightFace genderage for age slices (no anchor predicted under 21).
 
-**Limits:** 9-11 identities carry the >=20y slices; years are model estimates; the snapshot is
+**Limits:** 9-11 identities carry the large-gap slices; years are model estimates; the snapshot is
 2026-03-31 and may be stale relative to Postgres.
 
 ## AD-254: Chronology and sitting-level provenance checks run offline as review flags (issue #16)
@@ -3009,22 +3011,49 @@ holds 241 of 635 anchors); InsightFace genderage for age slices (no anchor predi
 **Date:** 2026-12-08 · **Affects:** `rhodesli_ml/chronology.py`, `scripts/audit_chronology.py`
 
 **Decision:** Deterministic, read-only checks emit nonblocking flags with literal provenance for
-every claim: CO_PRESENCE (non-overlapping lifespans of co-present subjects, no photo date needed),
-OUTSIDE_LIFESPAN and per-face FACE_AGE (model estimates, always "review"), and
-DUPLICATE_DATE_SPREAD (one exposure or sitting must have one capture date). Severity is "strong"
-only for human annotations of in-scene subjects with sourced year-or-better dates;
-model-inferred embedded portraits (stored Gemini face alignments) downgrade to "explained";
-duplicate exposures collapse to one flag. `photo_index.date_taken` is a scan/EXIF date and is never
-used as a capture date. Lifespans merge GEDCOM-derived full dates, `gedcom_matches.json` and
-metadata year fields, and a record whose own claims disagree is reported, not silently reconciled.
+every claim: CO_PRESENCE (latest possible death before earliest possible birth for co-present
+subjects; no photo date needed), OUTSIDE_LIFESPAN and per-face FACE_AGE (model estimates), and
+DUPLICATE_DATE_SPREAD (one exposure or sitting, one capture date). Dates keep GEDCOM qualifier
+bounds (ABT/BEF/AFT/BET); disagreeing sources become a disputed range, never the first claim.
+"strong" requires human labels, a person-verified in-scene role and sourced dates; otherwise
+"review" with the reasons listed; a model-inferred embedded portrait marks a flag "explained"
+without suppressing it. Duplicate exposures collapse deterministically. `photo_index.date_taken`
+is a scan/EXIF date and is never used as a capture date.
 
-**Evidence (snapshot 2026-03-31):** 54 identities with lifespans, 0 co-presence conflicts,
-2 OUTSIDE_LIFESPAN, 6 FACE_AGE, 10 DUPLICATE_DATE_SPREAD (one studio sitting estimated
-1943-1970), 9 self-contradictory birth records (all `admin_review_49B` years 1-4 years off the GEDCOM
-full date). Synthetic injection on real co-present pairs: 50/50 recovered.
+**Evidence (snapshot 2026-03-31):** 54 identities with lifespans; 0 co-presence, 2 OUTSIDE_LIFESPAN,
+6 FACE_AGE, 10 DUPLICATE_DATE_SPREAD flags (all "review"); 9 self-contradictory birth records
+(`admin_review_49B` years 1-4 years off the GEDCOM full date). Synthetic injection on 50 real
+co-present pairs: 50/50 recovered as "review".
 
-**Rejected:** the legacy auditor's nearest-age-of-any-face rule; treating model candidates as
-annotations; a new inference service.
+**Rejected:** the legacy auditor's nearest-age-of-any-face rule and point estimates; treating model
+candidates as annotations; a new inference service.
 
 **Not yet done:** incremental triggers in the app and an admin review surface (needs the app awake
 and browser verification).
+
+## AD-255: Keep w600k_r50 best-linkage; reject AdaFace swap, prototypes and S-norm; k-reciprocal and flip-TTA inconclusive; propose banded shadow suggestions (photo-intel 2026-12-08)
+
+**Date:** 2026-12-08 · **Affects:** `rhodesli_ml/shadow_suggestions.py` (new, offline), no production code
+**Evidence:** `docs/experiments/photo-intel-2026-12-08/RESULTS.md`, `AUDIT.md`, `receipts/` (AD-253).
+Comparator for every delta below: stored production embeddings (C0), same queries, paired.
+
+1. **Recognizer stays w600k_r50.** AdaFace IR-101 WebFace4M (CVLFace; research-only weight terms,
+   the same class as buffalo_l): natural -0.4 pt [-0.6, 0]; >=20y +0.6 [0, +2.2]; >=30y 0.0.
+   Degradation run (comparator there: re-embedded r50 with flip-TTA): see RESULTS section 5.
+2. **Best-linkage stays.** Quality-weighted prototypes: -5.5 pt (child queries -16.7).
+3. **S-norm rejected:** -1.7 pt [-4.0, -0.5] at >=30y.
+4. **k-reciprocal inconclusive for identification:** pooled >=30y +7.6 [-7.0, +14.3]; the
+   identity-stratified, withheld-exposure-free check is in RESULTS section 4. Candidate pairwise
+   verification signal (TAR at FAR 1e-3 5.2% to 26.0%), not yet checked identity-stratified.
+5. **Flip-TTA inconclusive:** +1.7 [0, +2.9] at >=30y. Bundle with any future shadow re-embedding.
+6. **Proposed (owner decision, not applied):** banded suggestions with a runner-up card only on
+   close calls. Correct identity shown 97.3% to 97.9% at 1.04 cards per face; with the weak band
+   collapsed, still 97.3% while unknown people given a confident suggestion fall from 100% to 4.8%
+   and INBOX suggestions from 1,615 to 423. The 1.14 band edge rests on 63 probes.
+
+**Dominant remaining error:** a father/son pair confused at matched ages (86-89% of large-gap
+errors). Next lever: a generation-aware context prior (photo year + documented birth + per-face
+age), blocked on linking GEDCOM birth years to confirmed identities.
+
+**Rejected today:** restoration before matching (AD-037 upheld by 2025-2026 literature), backbone
+LoRA/fine-tuning (no GPU, 92 labeled identities, skewed), InsightFace genderage for age slices.

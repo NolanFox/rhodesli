@@ -38,7 +38,7 @@ Four compounding causes, three of them in the measurement rather than the model:
    (`distance_only`) was a monotonic transform of baseline distance, so the order could not change.
 2. **Filtered benchmark.** `build_shadow_dataset` drops every query whose true identity is not
    already in the baseline top-5 (`longitudinal_reranker.py:517`). Misses were excluded by construction.
-   Reproduced today: the shortlist filter alone raises rank-1 from 97.3% to 98.8%.
+   Reproduced today: the legacy protocol (shortlist filter, no exposure dedup) gives 98.8% vs 97.3%.
 3. **Labels included model output.** The identity index used `anchor_ids + candidate_ids`, so faces
    the same embedding had already proposed counted as ground truth.
 4. **No hard cases to measure.** With honest exposure separation the human labels contain 5 child

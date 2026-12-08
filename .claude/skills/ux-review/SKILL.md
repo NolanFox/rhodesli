@@ -14,6 +14,13 @@ Run at session end as part of Act 7 verification.
 
 ## Steps
 
+### 0. Headless baseline (no shared browser)
+`python scripts/ux_diagnostic.py --base <url> --out ux.json --shots <dir>` crawls read-only
+pages at 1440x900 and iPhone 13 emulation: status, console errors, horizontal overflow,
+sidebar coverage, tap targets <32 px, broken images and same-origin links (mutating routes
+skipped). Rerun after changes and diff the JSON. Local JSON mode renders community pages
+empty, so data-dependent flows need a seeded environment (ROADMAP_NEXT U1).
+
 ### 1. Collect Screenshots
 Gather ALL screenshots from current session:
 - `docs/screenshots/session-*/*.png`

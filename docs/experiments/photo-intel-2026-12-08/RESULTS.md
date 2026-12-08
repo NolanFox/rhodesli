@@ -2,66 +2,147 @@
 
 Coordinator: Opus 5.5 (`claude-opus-5-5`), standard mode. Research specialist: Fable 5.1 High
 (response-side receipt `claude-fable-5-1`, effort `high`; 5.2 was requested but the runtime's
-`fable` alias resolved to 5.1). Everything ran offline on an Intel i9-9880H CPU; no service was
-woken, no paid call made, canonical embeddings untouched (challengers live in shadow files).
-Receipts: `receipts/` (anonymized; identity ids are salted hashes). Inventory: `INVENTORY.md`.
-Literature and ranking: `FABLE_RESEARCH.md`.
+`fable` alias resolved to 5.1). Independent acceptance: Codex `gpt-6.2-sol` (AUDIT.md). All work ran
+offline on an Intel i9-9880H CPU; no service was woken, no paid call made, canonical embeddings
+untouched (challengers live in shadow files). Numbers below are from the **repaired** protocol
+(after the acceptance pass). Receipts: `receipts/` (identity ids salted per run). Inventory:
+`INVENTORY.md`. Literature: `FABLE_RESEARCH.md`.
 
-## 1. Benchmark protocol (what changed vs PRD-038)
+## 1. Benchmark protocol (AD-253)
 
 - Ground truth = human anchors of CONFIRMED identities only (635 faces, 92 identities). Model
   candidates are never labels.
-- **Exposure separation.** Faces are grouped into one exposure when they share a photo, or when two
-  faces in different photos have embedding cosine >= 0.85 AND aligned-crop pixel correlation
+- **Exposure/sitting groups**, one map shared by every runner: same photo, identical file SHA-256,
+  or two faces anywhere in the archive with embedding cosine >= 0.85 and aligned-crop correlation
   >= 0.90 (or cosine >= 0.97). Calibrated on the two duplicate pairs Dot verified non-biometrically
-  on Dec 7 (02044/02155, 02151/02179): both are merged. 88 duplicate links among anchors; the
-  635 anchors form 422 exposures. A query never sees its own exposure.
-- Full gallery (all confirmed identities), misses counted. 561 closed-set queries; 63 open-set
-  probes (single-exposure identities removed from the gallery, so any suggestion is false).
-- **Age-gap holdout (new instrument).** For each query, same-person gallery photos within N years
-  of the query are withheld (impostor galleries untouched). Photo years: Gemini labels (271 photos)
-  else the production CORAL decade model (430 photos; 4.1-year mean disagreement with Gemini on 47
-  overlaps). Years are estimates, so slices are labelled "estimated".
-- Uncertainty: identity-level cluster bootstrap (resample people, not faces), paired for deltas.
-  Pre-registered identity-hash dev/test split; nothing was tuned on test (all hyperparameters are
-  literature defaults or fixed in advance).
-- Negative controls: label shuffle (rank-1 19.0%, the chance rate under this identity skew), no
-  exposure dedup, legacy top-5 shortlist filter.
+  on Dec 7 (02044/02155, 02151/02179): both merge. A visual check of the widest merged group showed
+  one studio sitting (two crops of one frame plus two other poses), so groups mean "one exposure or
+  one sitting". 369 near-duplicate links; the 635 anchors form 420 groups. A query never sees its group.
+- Full-gallery closed-set identification, misses counted: 561 queries. Open-set: 63 probes
+  (single-group identities removed from the gallery). DIR at FPIR = fraction of ALL known queries
+  identified at rank 1 under the threshold that admits that fraction of unknown probes.
+- **Age-gap holdout (new instrument):** for each query, every same-person exposure group with any
+  member within N years of the query (or undated) is withheld; impostor galleries untouched. Years:
+  Gemini labels (271 photos) else the production CORAL decade model (430 photos; 4.1-year mean
+  disagreement with Gemini on 47 overlaps). Years are estimates.
+- Identity-level cluster bootstrap, paired for deltas; "inconclusive" whenever a 95% CI touches 0.
+  Pre-registered identity-hash dev/test split; no hyperparameter was tuned on this data.
+- Controls (deliberately relaxed, not results): label shuffle 19.2% (chance under the identity skew);
+  no exposure dedup 97.4%; legacy top-5 shortlist filter (also no dedup) 98.8%; gallery including
+  model candidates 97.5% (+0.2, CI [0, +0.9]).
 
-## 2. Baseline (production: w600k_r50, best-linkage Euclidean)
+## 2. Baseline (production: stored w600k_r50 embeddings, best-linkage Euclidean)
 
 | Measure | Value |
 |---|---|
-| Rank-1, all 561 queries | 97.3% [94, 99] (identity-macro 86%) |
+| Rank-1, 561 natural queries | 97.3% [94, 99] (identity-macro 86%) |
 | Rank-5 / MRR | 98.8% / 0.980 |
-| Low-quality tercile (feature norm) | 94.1% [84, 98], identity-macro 75% |
-| Legacy shortlist filter (PRD-038 style) | 98.8% on 575 kept queries |
-| Correct suggestion under Tier 1 (<0.85) | 73.3% of queries |
-| Unknown people given a Tier-2 suggestion (<1.30) | **100%** of 63 probes (median best distance 1.23) |
-| Open-set DIR at FPIR 5% | 96.8%, threshold 1.14 |
+| Low-quality tercile (feature norm) | 94.1% [84, 98] |
+| Correct and under Tier 1 (<0.85) | 73.3% |
+| Unknown probes given a Tier-2 suggestion (<1.30) | **100%** (63/63; median best distance 1.23) |
+| Open-set DIR at FPIR 5% | 96.8% at distance 1.14 (achieved FPIR 3/63) |
 | Verification TAR at FAR 1e-3 / 1e-2 | 5.2% / 34.6% (genuine median cosine 0.365) |
-| **Age-gap holdout rank-1** | **96.9% (>=10y, 518 q / 21 people), 89.4% (>=20y, 479 / 11), 58.7% (>=30y, 380 / 9; CI 44-93)** |
+| **Age-gap holdout rank-1** | **96.7% (>=10y; 516 q, 21 people), 84.6% [76, 99] (>=20y; 479 q, 11 people), 61.9% [47, 92] (>=30y; 302 q, 9 people)** |
 
-Natural labels look solved because almost every query has a near-age photo of the same person.
-When those are withheld, performance falls steeply. At >=30 years about 143 of 157 errors are one
-father/son pair predicted as each other; the rest are mother/daughter and in-law confusions. The
-failure is kin resemblance at matched ages, not random noise.
+Natural labels look solved because almost every query has a near-age sitting of the same person.
+Withheld, performance falls steeply. One identity pair (a father and son) accounts for 86% of the
+74 errors at >=20y and 89% of the 115 errors at >=30y (computed by the runner, `confusions`):
+kin resemblance at matched ages, not random noise.
 
-## 3. Experiments (identical protocol, same queries, paired deltas)
+## 3. Experiments (same queries, paired deltas vs C0; percentage points)
 
-| Condition | All (561) | Low quality | >=20y holdout | >=30y holdout | Verdict |
+| Condition | All 561 | Low quality | >=20y holdout | >=30y holdout | Verdict |
 |---|---|---|---|---|---|
-| C0 production | 97.3 | 94.1 | 89.4 | 58.7 | baseline |
-| C1 flip-TTA (r50) | +0.2 [0, +0.3] | +0.5 | +0.4 [0, +1.1] | **+1.3 [0, +1.8], P(<=0)=0.03** | small, consistent, cheap |
-| C2 S-norm (inbox cohort) | +0.4 [0, +0.6] | +1.1 | +0.0 | -0.8 | no rank change worth adopting |
-| C3 quality-weighted prototype | **-5.5** [-11.5, 0] | -1.6 | n/a | n/a | rejected: averaging destroys age-specific anchors (child queries -16.7) |
-| C4 k-reciprocal (k1=20, k2=6, lambda=0.3) | +0.2 [-1.3, +0.9] | +0.5 | +4.8 [-1.3, +7.7] | +5.8 [-9.8, +12.0] | promising, see no-bridge check |
-| C5 AdaFace IR-101 WebFace4M (flip) | -0.4 [-0.6, 0] | -0.5 | 0.0 | +0.5 | **no gain; do not swap the recognizer** |
-| C5 + S-norm (pre-registered) | -0.2 | 0.0 | +0.4 | +0.5 | no gain |
+| C1 flip-TTA (re-embedded r50 + mirror) | +0.2 [0, +0.3] | +0.5 | +0.4 [0, +1.1] | +1.7 [0, +2.9] | inconclusive, small |
+| C2 S-norm (inbox cohort) | +0.4 [0, +0.6] | +1.1 | +0.4 [0, +1.1] | **-1.7 [-4.0, -0.5]** | rejected: hurts at large gaps |
+| C3 quality-weighted prototype | **-5.5** [-11.5, 0] | -1.6 | n/a | n/a | rejected: child queries -16.7 |
+| C4 k-reciprocal (k1=20, k2=6, lambda=0.3; shared graph) | +0.4 [-0.8, +1.0] | +1.1 | +4.8 [-3.3, +8.8] | +7.6 [-7.0, +14.3] | inconclusive; see section 4 |
+| C5 AdaFace IR-101 WebFace4M (flip) | -0.4 [-0.6, 0] | -0.5 | +0.6 [0, +2.2] | 0.0 [-1.5, +0.5] | no gain; do not swap |
+| C5 + S-norm (pre-registered) | -0.2 | 0.0 | +0.8 [-0.6, +3.3] | -0.3 | no gain |
 
-Pairwise verification: k-reciprocal raises TAR at FAR 1e-3 from 5.2% to 26.1% (1e-2: 34.6% to
-43.6%), which matters for the compare tool and merge review, not for top-1 identification.
+Pairwise verification: k-reciprocal TAR at FAR 1e-3 5.2% to 26.0% (1e-2: 34.6% to 43.4%) on all
+cross-exposure anchor pairs; not yet checked identity-stratified. No condition improves open-set
+DIR at FPIR 5% (95.5-97.0% vs 96.8%; prototypes 89.7%).
 
-Open-set: S-norm and k-reciprocal do not improve DIR at FPIR 5% (97.3% / 95.0% vs 96.8%).
+## 4. k-reciprocal: identity-stratified, withheld-exposure-free check
 
-<!-- DEGRADATION and NO-BRIDGE sections are appended below by the coordinator. -->
+The shared k-reciprocal graph contains every face, including copies of withheld sittings, so a
+pooled gain can come from bridges that would not exist for a truly unseen sitting. Here, per query,
+every row of every withheld exposure group and the query's own exposure mates are removed from the
+graph AND from all three conditions' galleries; queries are sampled identity-stratified (at most 6
+per person, seed 17).
+
+| Holdout | n (people) | Baseline | k-recip, shared graph | k-recip, withheld-exposure-free graph |
+|---|---|---|---|---|
+| >=20y | 61 (11) | 85.2% | 85.2% (+0.0) | 88.5% (+3.3 [0, +10.0], P(<=0) 0.33) |
+| >=30y | 42 (9) | 69.0% | 71.4% (+2.4 [0, +7.1]) | 71.4% (+2.4 [-5.4, +9.8], P(<=0) 0.38) |
+
+Verdict: inconclusive. Point estimates are positive but every CI touches 0 and only 9-11 people
+carry the slices. Do not use it as the auto-cluster scorer; re-test when more people have
+long-span anchors, and test it as a pairwise verification signal identity-stratified first.
+
+## 5. Degradation robustness (query crop degraded, gallery clean, 561 queries)
+
+Comparator here: production recognizer re-embedded with flip-TTA (not the stored vectors), against
+AdaFace IR-101 with flip-TTA; identical aligned crops and degradations.
+
+| Degradation | w600k_r50 (flip) | AdaFace IR-101 (flip) | Paired delta [CI], P(<=0) |
+|---|---|---|---|
+| none | 97.5% | 97.0% | -0.5 [-1.0, 0] |
+| 16 px | 93.9% | 95.9% | +2.0 [0, +6.2], 0.03 (inconclusive) |
+| 24 px | 95.5% | 96.4% | +0.9 [-0.8, +5.7] |
+| Gaussian blur sigma 2 | 97.0% | 96.8% | -0.2 |
+| JPEG q10 | 95.5% | 97.3% | +1.8 [-0.4, +5.5], 0.09 |
+| fade + grain | 96.4% | 96.6% | +0.2 |
+
+Once a face is detected and aligned, production degrades modestly (-3.6 pt at 16 px). AdaFace's
+advantage at extreme low resolution and heavy JPEG is suggestive but not established, and it costs
+0.5 pt on clean crops. Label selection bias matters: unlabeled faces are far smaller than labeled
+anchors (under 48 px: 12.4% vs 1.1%; under 32 px: 4.9% vs 0.5%), so discovery targets are harder than
+this benchmark. A quality-routed challenger for faces under ~32 px needs a labeled small-face set
+first. Detection is the other half: 171 stored faces (5.2%) are only re-found in a local window around
+their box and 5 not at all.
+
+## 6. Implemented improvement: shadow suggestions with calibrated bands
+
+`rhodesli_ml/shadow_suggestions.py` (offline; not imported by `app/`): human-anchor galleries
+only; best identity plus the runner-up only when within 0.05 (never more than two cards); bands
+strong < 0.85, plausible < 1.14 (the FPIR-5% point on only 63 probes; re-measure), weak < 1.30.
+
+| Measure (same 561 known queries / 63 unknown probes) | Production (best only, < 1.30) | Shadow |
+|---|---|---|
+| Correct identity among shown cards | 97.3% | 97.9% (1.04 cards per face) |
+| Correct identity shown if the weak band is collapsed | n/a | 97.3% |
+| Unknown probes given a strong or plausible suggestion | 100% given a suggestion | 4.8% (the rest only "weak") |
+| Correct best matches that fall in "weak" | n/a | 3 of 546 |
+| INBOX-state faces (1,688) with a suggestion | 1,615 | 423 strong/plausible, 1,192 weak-only |
+
+Collapsing the weak band keeps production's correct-suggestion rate exactly while removing about
+three quarters of the suggestions an INBOX reviewer would see. A product decision for the owner;
+nothing changes in production.
+
+## 7. Contextual evidence (issue #16, AD-254)
+
+On the snapshot: 54 identities with lifespans, 769 annotations (621 human). Flags (all "review",
+because no in-scene role has been verified by a person): 0 co-presence, 2 OUTSIDE_LIFESPAN, 6
+FACE_AGE (for example, a face estimated as an infant annotated as a 36-year-old), 10
+DUPLICATE_DATE_SPREAD (one studio sitting carries estimates of 1943, 1955, 1965 and 1970), plus 9
+self-contradictory birth records reported as disputed ranges. Synthetic injection on 50 real
+co-present pairs: 50/50 recovered (all "review"). Legacy auditor on the same data: 154 checks, 2
+point-estimate "impossible" flags, 0 age flags. Named flags stay in a local file, not in git.
+
+## 8. What failed, what is untested
+
+- Rejected: quality-weighted prototypes, S-norm, AdaFace swap, InsightFace genderage for age
+  slices, CORAL-only child slice (24 documented child queries, all trivially correct).
+- Inconclusive: flip-TTA; k-reciprocal for identification (pooled and stratified); AdaFace on
+  synthetic low resolution and heavy JPEG.
+- Untested: KP-RPE ViT challenger, quality-routed ensemble, detector multi-scale recall,
+  generation-aware context prior (data linkage missing), interactive search, any production surface.
+- Limits: 9-11 people carry the large-gap slices; photo years are estimates; the snapshot is
+  2026-03-31; open-set rests on 63 probes.
+
+## 9. Runtime (Intel i9-9880H, CPU only)
+
+Crop cache 11.5 min; AdaFace embedding 16.5 min (3,280 faces, flip-TTA); CORAL dating 2.2 min
+(477 photos); main benchmark 68 s; degradation 19 min; stratified k-reciprocal check 15 min.

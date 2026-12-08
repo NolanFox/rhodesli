@@ -40,12 +40,56 @@ UNKNOWN_ROLE = "unknown"
 @dataclass(frozen=True)
 class DateClaim:
     year: int
-    precision: str = "year"  # "exact" | "year" | "approximate" | "estimated"
+    precision: str = "year"  # "exact" | "year" | "approximate" | "estimated" | "disputed"
     source: str = ""  # literal provenance, e.g. "gedcom_match:@I1@"
+    qualifier: str = ""  # "" | "about" | "before" | "after" | "between"
+    high: int | None = None  # upper year for "between" / disputed ranges
+
+    @property
+    def earliest(self) -> int | None:
+        if self.qualifier == "before":
+            return None
+        if self.qualifier == "about":
+            return self.year - 2
+        return self.year
+
+    @property
+    def latest(self) -> int | None:
+        if self.qualifier == "after":
+            return None
+        if self.qualifier == "about":
+            return self.year + 2
+        if self.qualifier == "between" and self.high is not None:
+            return self.high
+        return self.year
 
     @property
     def sourced(self) -> bool:
-        return self.precision in ("exact", "year")
+        return (self.precision in ("exact", "year") and not self.qualifier
+                and "unsourced" not in self.source and "[sources disagree]" not in self.source)
+
+
+def combine_claims(claims: list[DateClaim]) -> DateClaim | None:
+    """One claim per field. Agreeing claims keep the most precise; disagreeing claims
+    become a disputed range spanning all of them (never the first one silently)."""
+    claims = [c for c in claims if c]
+    if not claims:
+        return None
+    lows = [c.earliest for c in claims]
+    highs = [c.latest for c in claims]
+    if len({(c.year, c.qualifier, c.high) for c in claims}) == 1:
+        order = {"exact": 0, "year": 1, "approximate": 2, "estimated": 3}
+        return sorted(claims, key=lambda c: order.get(c.precision, 9))[0]
+    lo = None if any(x is None for x in lows) else min(lows)
+    hi = None if any(x is None for x in highs) else max(highs)
+    src = " | ".join(sorted({c.source for c in claims})) + " [sources disagree]"
+    if lo is None and hi is None:
+        return DateClaim(claims[0].year, "disputed", src, "after", None)
+    if lo is None:
+        return DateClaim(hi, "disputed", src, "before", None)
+    if hi is None:
+        return DateClaim(lo, "disputed", src, "after", None)
+    return DateClaim(lo, "disputed", src, "between", hi)
 
 
 @dataclass(frozen=True)
@@ -93,7 +137,8 @@ class Flag:
 def _claim_dict(label: str, claim: DateClaim | None) -> dict:
     if claim is None:
         return {"claim": label, "value": None}
-    return {"claim": label, "year": claim.year, "precision": claim.precision, "source": claim.source}
+    return {"claim": label, "year": claim.year, "precision": claim.precision, "qualifier": claim.qualifier or None,
+            "earliest": claim.earliest, "latest": claim.latest, "source": claim.source}
 
 
 def _ann_dict(a: FaceAnnotation) -> dict:
@@ -107,14 +152,16 @@ def _ann_dict(a: FaceAnnotation) -> dict:
 
 
 def lifespans_conflict(a: Lifespan, b: Lifespan) -> tuple[Lifespan, Lifespan] | None:
-    """Return (earlier, later) when one died strictly before the other's birth year.
+    """Return (earlier, later) when one's LATEST possible death precedes the other's
+    EARLIEST possible birth. Same-year death/birth is not a conflict; "AFT 1900" death or
+    "BEF 1941" birth leave that side unbounded, so they never prove a conflict."""
+    def gap(x: Lifespan, y: Lifespan) -> bool:
+        return bool(x.death and y.birth and x.death.latest is not None and y.birth.earliest is not None
+                    and x.death.latest < y.birth.earliest)
 
-    Same-year death/birth is NOT a conflict at year precision (both could be
-    alive in that year), and a posthumous child is never co-present anyway.
-    """
-    if a.death and b.birth and a.death.year < b.birth.year:
+    if gap(a, b):
         return a, b
-    if b.death and a.birth and b.death.year < a.birth.year:
+    if gap(b, a):
         return b, a
     return None
 
@@ -127,15 +174,19 @@ def collapse_exposures(photo_ids: Iterable[str], exposure_of: dict[str, str] | N
     return groups
 
 
-def _severity(anns: list[FaceAnnotation], claims: list[DateClaim | None]) -> str:
+def _severity(anns: list[FaceAnnotation], claims: list[DateClaim | None]) -> tuple[str, list[str]]:
+    """'strong' needs human labels, human-verified in-scene roles and sourced dates;
+    otherwise 'review' with the reasons listed. Embedded portraits are 'explained'."""
     if any(a.role == EMBEDDED for a in anns):
-        return "explained"
-    if all(a.provenance == HUMAN and a.role == IN_SCENE for a in anns) and all(c and c.sourced for c in claims):
-        return "strong"
-    if all(a.provenance == HUMAN for a in anns) and all(c and c.sourced for c in claims):
-        # sourced dates, human labels, but in-scene role not verified
-        return "strong_role_unverified"
-    return "review"
+        return "explained", ["a face is marked as an embedded portrait/reprint/reflection (model-inferred)"]
+    reasons = []
+    if any(a.provenance != HUMAN for a in anns):
+        reasons.append("a label is a model proposal")
+    if any(not (a.role == IN_SCENE and a.role_source.startswith("human")) for a in anns):
+        reasons.append("in-scene role not verified by a person")
+    if not all(c and c.sourced for c in claims):
+        reasons.append("a date is approximate, disputed or unsourced")
+    return ("strong", []) if not reasons else ("review", reasons)
 
 
 def check_copresence(
@@ -145,11 +196,11 @@ def check_copresence(
     exposure_of: dict[str, str] | None = None,
 ) -> list[Flag]:
     by_photo: dict[str, list[FaceAnnotation]] = {}
-    for a in annotations:
+    for a in sorted(annotations, key=lambda x: (x.photo_id, x.face_id)):
         by_photo.setdefault(a.photo_id, []).append(a)
 
     seen: dict[tuple, Flag] = {}
-    for photo_id, anns in by_photo.items():
+    for photo_id, anns in sorted(by_photo.items()):
         exposure = (exposure_of or {}).get(photo_id, photo_id)
         for i in range(len(anns)):
             for j in range(i + 1, len(anns)):
@@ -170,14 +221,14 @@ def check_copresence(
                     continue
                 ann_e = a if a.identity_id == earlier.identity_id else b
                 ann_l = b if ann_e is a else a
-                sev = _severity([ann_e, ann_l], [earlier.death, later.birth])
-                gap = later.birth.year - earlier.death.year
+                sev, reasons = _severity([ann_e, ann_l], [earlier.death, later.birth])
+                gap = later.birth.earliest - earlier.death.latest
                 expl = (
-                    f"{earlier.identity_id} died in {earlier.death.year} and {later.identity_id} was born in "
-                    f"{later.birth.year} ({gap} year gap), yet both are annotated in one capture."
+                    f"{earlier.identity_id} died by {earlier.death.latest} and {later.identity_id} was born no earlier "
+                    f"than {later.birth.earliest} ({gap} year gap), yet both are annotated in one capture."
                 )
-                if sev == "explained":
-                    expl += " One face is marked as an embedded portrait/reprint, which can legitimately show a deceased person."
+                if reasons:
+                    expl += " Severity " + sev + " because: " + "; ".join(reasons) + "."
                 nxt = (
                     "Verify both identity annotations against the photo; check whether either face is an embedded "
                     "portrait, composite or later reprint; then re-check the death record of the earlier subject and "
@@ -211,13 +262,13 @@ def check_capture_window(
     for a in annotations:
         cap = captures.get(a.photo_id)
         life = lifespans.get(a.identity_id)
-        if not cap or not life or a.role == EMBEDDED:
+        if not cap or not life:
             continue
         problem = None
-        if life.birth and cap.high < life.birth.year:
-            problem = f"estimated capture {cap.low}-{cap.high} ends before birth year {life.birth.year}"
-        elif life.death and cap.low > life.death.year:
-            problem = f"estimated capture {cap.low}-{cap.high} starts after death year {life.death.year}"
+        if life.birth and life.birth.earliest is not None and cap.high < life.birth.earliest:
+            problem = f"estimated capture {cap.low}-{cap.high} ends before earliest birth {life.birth.earliest}"
+        elif life.death and life.death.latest is not None and cap.low > life.death.latest:
+            problem = f"estimated capture {cap.low}-{cap.high} starts after latest death {life.death.latest}"
         if not problem:
             continue
         key = ((exposure_of or {}).get(a.photo_id, a.photo_id), a.identity_id)
@@ -226,7 +277,8 @@ def check_capture_window(
             continue
         seen[key] = Flag(
             kind="OUTSIDE_LIFESPAN",
-            severity="review",  # the capture date is a model estimate
+            # the capture date is a model estimate; an embedded portrait legitimately predates the capture
+            severity="explained" if a.role == EMBEDDED else "review",
             photo_ids=[a.photo_id],
             identity_ids=[a.identity_id],
             explanation=f"{a.identity_id}: {problem}. The capture date is an estimate ({cap.source}), not a source fact.",
@@ -251,24 +303,31 @@ def check_face_age(
     annotations: list[FaceAnnotation],
     lifespans: dict[str, Lifespan],
     captures: dict[str, CaptureEstimate],
+    *,
+    exposure_of: dict[str, str] | None = None,
 ) -> list[Flag]:
-    flags = []
-    for a in annotations:
-        if a.apparent_age is None or a.role == EMBEDDED:
+    seen: dict[tuple, Flag] = {}
+    for a in sorted(annotations, key=lambda x: (x.photo_id, x.face_id)):
+        if a.apparent_age is None:
             continue
         cap, life = captures.get(a.photo_id), lifespans.get(a.identity_id)
-        if not cap or not life or not life.birth:
+        if not cap or not life or not life.birth or life.birth.earliest is None:
             continue
-        lo_age, hi_age = cap.low - life.birth.year, cap.high - life.birth.year
+        born_lo, born_hi = life.birth.earliest, life.birth.latest if life.birth.latest is not None else life.birth.earliest
+        lo_age, hi_age = cap.low - born_hi, cap.high - born_lo
         if hi_age < 0:
             continue  # handled by OUTSIDE_LIFESPAN
         mid = max(0.0, (lo_age + hi_age) / 2)
         tol = age_tolerance(mid)
         if lo_age - tol <= a.apparent_age <= hi_age + tol:
             continue
-        flags.append(Flag(
+        key = ((exposure_of or {}).get(a.photo_id, a.photo_id), a.identity_id)
+        if key in seen:
+            seen[key].photo_ids.append(a.photo_id)
+            continue
+        seen[key] = Flag(
             kind="FACE_AGE",
-            severity="review",
+            severity="explained" if a.role == EMBEDDED else "review",
             photo_ids=[a.photo_id],
             identity_ids=[a.identity_id],
             explanation=(
@@ -279,8 +338,8 @@ def check_face_age(
                       {"claim": "apparent_age", "value": a.apparent_age, "source": a.apparent_age_source},
                       {"claim": "capture_estimate", "range": [cap.low, cap.high], "source": cap.source}],
             suggested_next_check="Confirm the face-to-identity annotation and the photo date; apparent age is a model estimate.",
-        ))
-    return flags
+        )
+    return list(seen.values())
 
 
 def audit(
@@ -298,8 +357,8 @@ def audit(
     captures = captures or {}
     flags = check_copresence(annotations, lifespans, exposure_of=exposure_of)
     flags += check_capture_window(annotations, lifespans, captures, exposure_of=exposure_of)
-    flags += check_face_age(annotations, lifespans, captures)
-    order = {"strong": 0, "strong_role_unverified": 1, "review": 2, "explained": 3}
+    flags += check_face_age(annotations, lifespans, captures, exposure_of=exposure_of)
+    order = {"strong": 0, "review": 1, "explained": 2}
     flags.sort(key=lambda f: (order.get(f.severity, 9), f.kind))
     return flags
 
@@ -339,7 +398,8 @@ def check_duplicate_capture_dates(
 
 
 def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> DateClaim | None:
-    """Parse GEDCOM-ish year strings: '1937', 'ABT 1937', 'BEF 1940', '12 MAR 1937'."""
+    """Parse GEDCOM-ish dates: '1937', '12 MAR 1937', 'ABT 1937', 'BEF 1940', 'AFT 1900',
+    'BET 1900 AND 1905'. Qualifiers keep their bounds instead of collapsing to one year."""
     if raw is None:
         return None
     text = str(raw).strip().upper()
@@ -347,12 +407,17 @@ def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> Da
         return None
     import re
 
-    m = re.search(r"(1[5-9]\d\d|20\d\d)", text)
-    if not m:
+    years = [int(y) for y in re.findall(r"(1[5-9]\d\d|20\d\d)", text)]
+    if not years:
         return None
-    precision = default_precision
-    if any(text.startswith(p) for p in ("ABT", "EST", "CAL", "BEF", "AFT", "BET", "ABOUT", "C.", "CA")):
-        precision = "approximate"
-    elif re.search(r"\b\d{1,2}\s+[A-Z]{3}\s+\d{4}\b", text):
-        precision = "exact"
-    return DateClaim(year=int(m.group(1)), precision=precision, source=source)
+    if text.startswith("BET") and len(years) >= 2:
+        return DateClaim(min(years[:2]), "approximate", source, "between", max(years[:2]))
+    if text.startswith(("BEF", "TO ")):
+        return DateClaim(years[0], "approximate", source, "before")
+    if text.startswith(("AFT", "FROM ")):
+        return DateClaim(years[0], "approximate", source, "after")
+    if text.startswith(("ABT", "EST", "CAL", "ABOUT", "C.", "CA ", "CIRCA")):
+        return DateClaim(years[0], "approximate", source, "about")
+    if re.search(r"\b\d{1,2}\s+[A-Z]{3,9}\s+\d{4}\b", text):
+        return DateClaim(years[0], "exact", source)
+    return DateClaim(years[0], default_precision, source)

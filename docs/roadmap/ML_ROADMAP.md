@@ -9,7 +9,7 @@ ML-specific development plan for Rhodesli. For overall priorities, see [ROADMAP.
 | Component | Technology | Status |
 |-----------|------------|--------|
 | Face detection | InsightFace (buffalo_l) | Production |
-| Face embeddings | AdaFace (PFE, 512-dim) | Production |
+| Face embeddings | InsightFace w600k_r50 (ArcFace R50, WebFace600K), 512-dim; "PFE" sigma is a uniform det_score scalar (verified 2026-12-08) | Production |
 | Face matching | Cosine distance + calibrated thresholds | Production |
 | Date estimation | CORAL + EfficientNet-B0 | Production (decade-level) |
 | Date labeling | Gemini 3 Flash (evidence-first prompt) | 250 photos labeled |
@@ -62,8 +62,17 @@ ML-specific development plan for Rhodesli. For overall priorities, see [ROADMAP.
 - [ ] ML-001: User actions feed back to ML predictions
 - [ ] FE-040-043: Skipped faces workflow for non-admin users
 
+### Photo-intel campaign follow-ups (2026-12-08, AD-253..255; see docs/experiments/photo-intel-2026-12-08/ROADMAP_NEXT.md)
+- [x] 2026-12-08: Exposure-separated benchmark with age-gap holdout (AD-253)
+- [x] 2026-12-08: ML-030 equivalent: AdaFace IR-101 challenger evaluated, not adopted (AD-255)
+- [x] 2026-12-08: Offline chronology + sitting-date audit for issue #16 (AD-254)
+- [ ] Link GEDCOM birth years to confirmed identities, then test a generation-aware context prior
+- [ ] Owner decision: banded suggestions (strong/plausible/weak) + runner-up on close calls
+- [ ] Re-measure the open-set band edge (1.14) on more than 63 probes
+- [ ] Quality-routed challenger for faces under 32 px with a labeled small-face set
+
 ### Model Improvements (Priority: LOW, Phase F)
-- [ ] ML-030: ArcFace evaluation against current AdaFace
+- [x] 2026-12-08: ML-030 superseded: production already is ArcFace (w600k_r50); AdaFace challenger tested, not adopted (AD-255)
 - [ ] ML-031: Ensemble approach (multi-model voting)
 - [ ] ML-032: Fine-tuning on domain-specific heritage photos
 

@@ -64,6 +64,9 @@ def main() -> None:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--threads", type=int, default=10)
     args = ap.parse_args()
+    from rhodesli_ml.evaluation.safe_paths import assert_safe_output
+
+    assert_safe_output(args.out, inputs=[args.cache, args.challenger_emb], protected_dirs=[args.data_dir])
 
     import torch
 
@@ -75,8 +78,7 @@ def main() -> None:
     stored = rb.l2n(np.stack([r["mu"] for r in rows]).astype(np.float32))
     crops = z["crops"]
     anchors = np.where(labels != "")[0]
-    groups, _ = ib.build_exposure_groups(photo_keys, stored, crops_gray=crops.mean(axis=3).astype(np.uint8),
-                                         candidate_mask=(labels != ""))
+    groups, _ = rb.snapshot_groups(args.data_dir, face_ids, photo_keys, stored, z)
     closed_q = ib.eligible_closed_set_queries(labels, groups, anchors)
     raw_norm = np.array([float(r.get("quality") or 0) for r in rows])
     low_cut = float(np.quantile(raw_norm[closed_q], 1 / 3))

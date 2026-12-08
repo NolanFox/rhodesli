@@ -30,6 +30,13 @@ The active program. Full plan + kill list: `docs/strategy/2026-07-reengagement/R
   Growth Phases B/C/D beyond riders, FB DOM extraction sophistication, PRD-038 Phase 5
   as-specified (labels reuse in Retrieval 2.0), pgvector, frontend framework migration.
 
+## Photo-intel campaign follow-ups (2026-12-08; docs/experiments/photo-intel-2026-12-08/)
+- [ ] **PHOTO-DATE-SCAN-001 (P1 bug):** `photo_index.date_taken` holds 2010s scan/EXIF dates (all 610 snapshot values) yet person timelines/galleries use it as the photo year when no Gemini estimate exists (`app/person_routes.py:427`, `app/page_routes.py:3646`, `app/main.py:2621`; 598/945 snapshot photos). Store EXIF as `scan_datetime`; keep `date_taken` for human capture dates; backfill by provenance; browser-verify.
+- [ ] **UX-ENV-001 (P0 for the UX overhaul):** seeded non-production environment; JSON mode renders community pages empty, so UX acceptance can only be checked on production (ROADMAP_NEXT U1-U5, `scripts/ux_diagnostic.py`).
+- [ ] **ML-LINK-BIRTHS-001:** link GEDCOM birth years to confirmed identities (31 of 92 anchored identities have one locally); prerequisite for the generation-aware prior (AD-255).
+- [ ] **ML-BANDS-001 (owner decision):** banded shadow suggestions + runner-up on close calls (AD-255).
+- [ ] **CHRONO-REVIEW-001:** surface `rhodesli_ml/chronology.py` flags in an admin review list; resolve 9 self-contradictory `admin_review_49B` birth years.
+
 ## Session 164 Follow-ups (PRD-064 GEDCOM redesign)
 - **SESSION-164-VERIFY** (P1, user-gated): after the Pro upgrade lifts the 402 restriction, confirm REST 200 + `/health supabase: ok`, then browser-verify landing, People, a person page, the **relationships/family page** (GEDCOM-backed), GEDCOM admin version list, 404. Re-run a real GEDCOM upload via the admin route to exercise the v10 atomic import + "what's new" diff_summary end-to-end. Screenshots → docs/screenshots/session-164/.
 - **TEST-DEBT-130** (P3): `tests/test_supabase_data.py::TestMigrationIdempotency::test_upsert_is_idempotent` + `TestSaveRegistryDualWrite::test_save_registry_calls_supabase_sync` assert behavior of `identity_overrides`, removed in Session 130. Pre-existing stale tests (last edited Session 114). Update or remove.

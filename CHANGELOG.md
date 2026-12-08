@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-08 (photo-intel campaign, review branch research/photo-intel-2026-12-08; offline only, nothing deployed)
+### Added
+- Exposure-separated identity benchmark with age-gap holdout, degradation suite and identity-bootstrap CIs (AD-253)
+- Offline chronology / sitting-date audit for issue #16 (AD-254)
+- Offline banded shadow suggestions (not wired into the app) and a headless UX diagnostic harness
+### Measured
+- Production rank-1 97.3% natural, 84.6% at >=20y, 61.9% at >=30y gaps; AdaFace IR-101, S-norm and prototypes rejected, k-reciprocal and flip-TTA inconclusive (AD-255)
+
 ## [v0.99.92] — 2026-07-14 (Session 171: Research Desk W1-S1+S2 — first Morning Mystery, case/run contract, R1 tree-leak fix; Opus orchestrate · Sol code+audit · Gemini+Sol sealed verdicts · Fable architect)
 
 First execution session of the Research Desk plan. **Phase 0 / R1 (P0 security):** fixed the live

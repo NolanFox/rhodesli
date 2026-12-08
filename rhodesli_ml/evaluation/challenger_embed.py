@@ -71,6 +71,9 @@ if __name__ == "__main__":  # pragma: no cover - CLI entry
     ap.add_argument("--threads", type=int, default=8)
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
+    from rhodesli_ml.evaluation.safe_paths import assert_safe_output
+
+    assert_safe_output(args.out, inputs=[args.cache])  # shadow file only, never embeddings.npy (AD-002)
     z = np.load(args.cache, allow_pickle=True)
     rows = np.where(z["status"] != "no_detection")[0]
     t0 = time.time()

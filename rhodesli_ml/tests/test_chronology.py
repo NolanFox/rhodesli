@@ -24,9 +24,9 @@ C = Lifespan("C", birth=DateClaim(1905, "year", "gedcom:C"), death=DateClaim(199
 LIVES = {"A": A, "B": B, "C": C}
 
 
-def ann(face, photo, ident, provenance=HUMAN, role=IN_SCENE, age=None):
+def ann(face, photo, ident, provenance=HUMAN, role=IN_SCENE, age=None, role_source="human_review_fixture"):
     return FaceAnnotation(face, photo, ident, provenance=provenance, role=role,
-                          role_source="fixture", apparent_age=age, apparent_age_source="fixture_model")
+                          role_source=role_source, apparent_age=age, apparent_age_source="fixture_model")
 
 
 def test_nonoverlapping_lifespans_flag_strong_without_any_photo_date():
@@ -56,7 +56,36 @@ def test_embedded_portrait_is_explained_not_strong():
 
 def test_unknown_role_needs_role_review():
     flags = audit([ann("f1", "p1", "A", role=UNKNOWN_ROLE), ann("f2", "p1", "B")], LIVES)
-    assert [f.severity for f in flags] == ["strong_role_unverified"]
+    assert [f.severity for f in flags] == ["review"] and "role not verified" in flags[0].explanation
+
+
+def test_model_inferred_in_scene_is_not_strong():
+    flags = audit([ann("f1", "p1", "A", role_source="gemini (model-inferred)"), ann("f2", "p1", "B")], LIVES)
+    assert [f.severity for f in flags] == ["review"]
+
+
+def test_after_and_before_qualifiers_never_prove_conflict():
+    a = Lifespan("A", death=parse_year_claim("AFT 1900", source="s"))
+    b = Lifespan("B", birth=parse_year_claim("1941", source="s"))
+    assert lifespans_conflict(a, b) is None
+    c = Lifespan("C", death=parse_year_claim("1937", source="s"))
+    d = Lifespan("D", birth=parse_year_claim("BEF 1941", source="s"))
+    assert lifespans_conflict(c, d) is None
+    e = Lifespan("E", birth=parse_year_claim("BET 1938 AND 1945", source="s"))
+    assert lifespans_conflict(c, e) is not None  # earliest birth 1938 > death 1937
+
+
+def test_disputed_claims_become_a_range_not_the_first_claim():
+    from rhodesli_ml.chronology import combine_claims
+
+    c = combine_claims([DateClaim(1905, "exact", "gedcom"), DateClaim(1904, "year", "admin (unsourced)")])
+    assert (c.earliest, c.latest, c.precision) == (1904, 1905, "disputed") and not c.sourced
+    same = combine_claims([DateClaim(1905, "year", "x"), DateClaim(1905, "exact", "y")])
+    assert same.precision == "exact"
+
+
+def test_unsourced_year_is_not_sourced():
+    assert not DateClaim(1937, "year", "identity_metadata.birth_year (unsourced)").sourced
 
 
 def test_model_proposal_downgrades_to_review():
@@ -88,6 +117,21 @@ def test_capture_window_uses_estimate_and_is_review_only():
     assert [(f.kind, f.severity) for f in flags] == [("OUTSIDE_LIFESPAN", "review")]
 
 
+def test_embedded_portrait_does_not_suppress_capture_flag():
+    caps = {"p1": CaptureEstimate("p1", 1955, 1950, 1960)}
+    flags = audit([ann("f1", "p1", "A", role=EMBEDDED)], LIVES, caps)
+    assert [(f.kind, f.severity) for f in flags] == [("OUTSIDE_LIFESPAN", "explained")]
+
+
+def test_face_age_flags_collapse_per_exposure():
+    caps = {"p1": CaptureEstimate("p1", 1915, 1913, 1917), "p2": CaptureEstimate("p2", 1915, 1913, 1917)}
+    anns = [ann("f1", "p1", "C", age=60), ann("g1", "p2", "C", age=60)]
+    from rhodesli_ml.chronology import check_face_age
+
+    flags = check_face_age(anns, LIVES, caps, exposure_of={"p1": "E", "p2": "E"})
+    assert len(flags) == 1 and flags[0].photo_ids == ["p1", "p2"]
+
+
 def test_per_face_age_not_nearest_of_all_faces():
     # C born 1905, photo ~1915 -> documented age ~10. The child's OWN face is aged 60:
     # an old nearest-age-of-any-subject check would pass because another face is 10.
@@ -108,7 +152,8 @@ def test_scope_limits_incremental_run():
 
 def test_parse_year_claim_precision():
     assert parse_year_claim("12 MAR 1937", source="s").precision == "exact"
-    assert parse_year_claim("ABT 1937", source="s").precision == "approximate"
+    assert parse_year_claim("ABT 1937", source="s").qualifier == "about"
+    assert parse_year_claim("AFT 1900", source="s").latest is None
     assert parse_year_claim("1937", source="s").year == 1937
     assert parse_year_claim("", source="s") is None
     assert parse_year_claim(None, source="s") is None

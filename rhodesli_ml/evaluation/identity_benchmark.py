@@ -277,10 +277,11 @@ def tar_at_far(genuine: np.ndarray, impostor: np.ndarray, far: float) -> tuple[f
 
 
 def roc_auc(genuine: np.ndarray, impostor: np.ndarray) -> float:
+    """Mann-Whitney AUC with tie-averaged ranks (all-tied input -> 0.5)."""
+    from scipy.stats import rankdata
+
     scores = np.concatenate([genuine, impostor])
-    order = scores.argsort()
-    ranks = np.empty(len(scores))
-    ranks[order] = np.arange(1, len(scores) + 1)
+    ranks = rankdata(scores, method="average")
     n_pos, n_neg = len(genuine), len(impostor)
     return float((ranks[:n_pos].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
 
@@ -338,10 +339,22 @@ def stable_split(identity_id: str, salt: str = "photo-intel-2026-12-08") -> str:
     return "dev" if int(h[:8], 16) % 2 == 0 else "test"
 
 
-def anonymize(identity_id: str) -> str:
-    import hashlib
+_RUN_SALT: str | None = None
 
-    return "P" + hashlib.sha256(identity_id.encode()).hexdigest()[:8]
+
+def anonymize(identity_id: str, salt: str | None = None) -> str:
+    """Salted, truncated hash. The salt comes from RHODESLI_ANON_SALT or a random
+    per-process value that is never written, so public receipts cannot be joined
+    back to identity UUIDs that appear in live URLs."""
+    import hashlib
+    import os
+
+    global _RUN_SALT
+    if salt is None:
+        if _RUN_SALT is None:
+            _RUN_SALT = os.environ.get("RHODESLI_ANON_SALT") or os.urandom(16).hex()
+        salt = _RUN_SALT
+    return "P" + hashlib.sha256(f"{salt}:{identity_id}".encode()).hexdigest()[:8]
 
 
 # ---------------------------------------------------------------- score transforms
@@ -423,17 +436,32 @@ def dir_at_fpir(closed: list[QueryResult], opened: list[QueryResult], fpir: floa
 def age_gap_holdout_exclusions(
     q: int, labels: np.ndarray, groups: np.ndarray, gallery_rows: np.ndarray, years: np.ndarray, min_gap: float
 ) -> np.ndarray | None:
-    """Rows of q's OWN identity that are undated or closer than ``min_gap`` years to q.
+    """Rows of q's OWN identity to withhold so the match must bridge >= ``min_gap`` years.
 
-    Removing them forces the match to bridge a real age gap (the discovery case:
-    a childhood photo of someone known only from adult photos). Other identities'
-    galleries are untouched, so impostors keep their near-age photos. Returns None
-    when q is undated or no same-identity row survives (query not eligible).
+    Decided per exposure/sitting group, not per face: a same-person group stays in the
+    gallery only if every dated member is >= min_gap years from q and at least one member
+    is dated. Copies of one sitting can carry inconsistent year estimates, so a per-face rule
+    would leak a near-age sitting through its mis-dated copy. Other identities' galleries are
+    untouched. Returns None when q is undated or no same-person group survives.
     """
     if not np.isfinite(years[q]):
         return None
     same = gallery_rows[(labels[gallery_rows] == labels[q]) & (groups[gallery_rows] != groups[q])]
-    far = same[np.isfinite(years[same]) & (np.abs(years[same] - years[q]) >= min_gap)]
+    keep_groups = []
+    for g in np.unique(groups[same]):
+        member_years = years[same[groups[same] == g]]
+        dated = member_years[np.isfinite(member_years)]
+        if len(dated) and np.all(np.abs(dated - years[q]) >= min_gap):
+            keep_groups.append(g)
+    far = same[np.isin(groups[same], keep_groups)]
     if len(far) == 0:
         return None
     return np.setdiff1d(same, far)
+
+
+def withheld_exposure_rows(groups: np.ndarray, q: int, withheld: np.ndarray) -> np.ndarray:
+    """Every row (any identity) in q's own exposure group except q, plus every row in an
+    exposure group that has a withheld member. Used to build bridge-free graphs."""
+    bad_groups = np.union1d(groups[withheld], [groups[q]]) if len(withheld) else np.array([groups[q]])
+    rows = np.where(np.isin(groups, bad_groups))[0]
+    return rows[rows != q]

@@ -1,0 +1,53 @@
+{
+  "per_identity_cap": 6,
+  "gaps": {
+    "gap>=20y": {
+      "n_sampled_queries": 61,
+      "n_identities": 11,
+      "seconds": 560.8,
+      "rank1_baseline": 0.8524590163934426,
+      "rank1_krecip_shared_graph": 0.8524590163934426,
+      "rank1_krecip_withheld_exposure_free_graph": 0.8852459016393442,
+      "delta_shared": {
+        "delta": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "p_delta_le_0": 1.0
+      },
+      "delta_withheld_exposure_free_graph": {
+        "delta": 0.032786885245901676,
+        "ci95": [
+          0.0,
+          0.09999999999999998
+        ],
+        "p_delta_le_0": 0.328
+      }
+    },
+    "gap>=30y": {
+      "n_sampled_queries": 42,
+      "n_identities": 9,
+      "seconds": 345.1,
+      "rank1_baseline": 0.6904761904761905,
+      "rank1_krecip_shared_graph": 0.7142857142857143,
+      "rank1_krecip_withheld_exposure_free_graph": 0.7142857142857143,
+      "delta_shared": {
+        "delta": 0.023809523809523836,
+        "ci95": [
+          0.0,
+          0.07142857142857151
+        ],
+        "p_delta_le_0": 0.364
+      },
+      "delta_withheld_exposure_free_graph": {
+        "delta": 0.023809523809523836,
+        "ci95": [
+          -0.05405405405405406,
+          0.09756097560975607
+        ],
+        "p_delta_le_0": 0.381
+      }
+    }
+  }
+}

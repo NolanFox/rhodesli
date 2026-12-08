@@ -163,3 +163,42 @@ def test_age_gap_holdout_removes_near_age_same_identity_rows():
     assert ib.age_gap_holdout_exclusions(0, labels, groups, np.arange(4), years, 50) is None
     years[0] = np.nan
     assert ib.age_gap_holdout_exclusions(0, labels, groups, np.arange(4), years, 20) is None
+
+
+def test_auc_handles_ties():
+    assert ib.roc_auc(np.array([0.5, 0.5]), np.array([0.5, 0.5])) == 0.5
+
+
+def test_age_gap_holdout_is_exposure_level():
+    # rows 1 and 2 are one sitting (group 1); row 2 is mis-dated far from the query
+    labels = np.array(["P", "P", "P", "P"], dtype=object)
+    groups = np.array([0, 1, 1, 2])
+    years = np.array([1920.0, 1922.0, 1960.0, 1965.0])
+    ex = ib.age_gap_holdout_exclusions(0, labels, groups, np.arange(4), years, 20)
+    assert set(ex) == {1, 2}  # the whole near-age sitting is withheld, its mis-dated copy too
+
+
+def test_withheld_exposure_rows_cover_mates_of_query_and_withheld():
+    groups = np.array([0, 0, 1, 1, 2])
+    rows = ib.withheld_exposure_rows(groups, 0, np.array([2]))
+    assert set(rows) == {1, 2, 3}
+
+
+def test_safe_output_guard(tmp_path):
+    import pytest
+
+    from rhodesli_ml.evaluation.safe_paths import assert_safe_output
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(ValueError):
+        assert_safe_output(data / "x.json", protected_dirs=[data])
+    with pytest.raises(ValueError):
+        assert_safe_output(tmp_path / "embeddings.npy")
+    with pytest.raises(ValueError):
+        assert_safe_output(tmp_path / "in.npz", inputs=[tmp_path / "in.npz"])
+    assert assert_safe_output(tmp_path / "ok.json", protected_dirs=[data]).name == "ok.json"
+
+
+def test_anonymize_is_salted():
+    assert ib.anonymize("abc", salt="s1") != ib.anonymize("abc", salt="s2")

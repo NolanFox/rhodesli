@@ -23,3 +23,16 @@ description: "Protocol for modifying ML code. Use whenever editing rhodesli_ml/ 
 - Gatekeeper pattern: ML outputs are PROPOSALS until admin accepts
 - Confirmed data feeds back as ground truth anchors
 - Never overwrite user-entered data with ML predictions
+
+## Evaluation gate for matcher / recognizer / threshold changes (AD-253, 2026-12-08)
+Never judge a matcher change on aggregate rank-1 or a top-k shortlist. Run, offline:
+1. `python -m rhodesli_ml.evaluation.face_crop_cache --embeddings data/embeddings.npy --repo-root . --out <scratch>/face_cache.npz` (~12 min CPU; reproduces stored vectors exactly)
+2. `python scripts/run_identity_benchmark.py --data-dir data --cache <cache> --photo-years <coral.json> [--extra-emb NAME=shadow.npy] --out <receipt>`
+3. Read the **age-gap holdout** (>=20y, >=30y) and **open-set DIR at FPIR 5%**, not "all".
+   Report paired deltas with identity-bootstrap CIs; a CI that includes 0 is not a gain.
+4. Robustness: `scripts/run_degradation_benchmark.py`; stratify by identity (one person holds
+   241 of 635 anchors) before believing a pooled gain, and withhold whole exposure groups, never
+   single faces (a per-face holdout leaked mis-dated copies and overstated >=20y by 4.8 pt).
+Lessons: labels exclude model candidates; one sitting = one exposure group; labeled anchors are
+far larger faces than unlabeled ones (1.1% vs 12.4% under 48 px), so the benchmark understates
+low-resolution difficulty; challenger embeddings go to shadow files, never `embeddings.npy` (AD-002).
