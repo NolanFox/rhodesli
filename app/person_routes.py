@@ -407,11 +407,6 @@ def public_person_page(
         ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
         return not (ident_state == "CONFIRMED" and not ident_name.startswith("Unidentified"))
 
-    def _parse_year(value):
-        try:
-            return int(str(value)[:4])
-        except (TypeError, ValueError):
-            return None
 
     def _parse_uploaded_timestamp(value):
         if not value:
@@ -2006,11 +2001,6 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
         ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
         return not (ident_state == "CONFIRMED" and not ident_name.startswith("Unidentified"))
 
-    def _parse_year(value):
-        try:
-            return int(str(value)[:4])
-        except (TypeError, ValueError):
-            return None
 
     def _parse_uploaded_timestamp(value):
         if not value:

@@ -1,142 +1,132 @@
 {
- "base": "http://127.0.0.1:5099/",
- "runs": [
-  {
-   "viewport": "desktop",
-   "steps": [
+  "base": "http://127.0.0.1:5099/",
+  "runs": [
     {
-     "step": "nav_collections_link_visible",
-     "ok": true
+      "viewport": "desktop",
+      "steps": [
+        {
+          "step": "nav_collections_link_visible",
+          "ok": true
+        },
+        {
+          "step": "fox_collections_scoped",
+          "ok": true,
+          "collections": [
+            "Fox collection A",
+            "Fox collection B"
+          ],
+          "load_s": 1.33
+        },
+        {
+          "step": "collection_first_batch",
+          "ok": true,
+          "photos": 48,
+          "images": 48,
+          "tap_targets": 100,
+          "load_s": 6.42
+        },
+        {
+          "step": "show_more_appends_in_place",
+          "ok": true,
+          "photos": 96,
+          "button_px": [
+            1104,
+            54
+          ]
+        },
+        {
+          "step": "photo_page_from_second_batch",
+          "ok": true,
+          "url": "http://127.0.0.1:5099/c/fox-family/photo/5e37c7515501817e"
+        },
+        {
+          "step": "people_search_variants_agree",
+          "ok": true,
+          "counts": {
+            "Capeluto": 35,
+            "Capelluto": 35,
+            "Capelouto": 35
+          },
+          "identical_person_sets": true
+        },
+        {
+          "step": "other_archive_collection_not_found",
+          "ok": true,
+          "status": 200
+        },
+        {
+          "step": "rhodes_excludes_fox_collections",
+          "ok": true,
+          "collections": 14
+        }
+      ],
+      "ok": true
     },
     {
-     "step": "fox_collections_scoped",
-     "ok": true,
-     "collections": [
-      "Fox collection A",
-      "Fox collection B"
-     ],
-     "load_s": 1.74
-    },
-    {
-     "step": "collection_first_batch",
-     "ok": true,
-     "photos": 48,
-     "images": 48,
-     "tap_targets": 100,
-     "load_s": 9.51
-    },
-    {
-     "step": "show_more_appends_in_place",
-     "ok": true,
-     "photos": 96,
-     "button_px": [
-      1104,
-      54
-     ]
-    },
-    {
-     "step": "photo_page_from_second_batch",
-     "ok": true,
-     "url": "http://127.0.0.1:5099/c/fox-family/photo/5e37c7515501817e"
-    },
-    {
-     "step": "scan_timestamp_not_shown_as_date",
-     "ok": true,
-     "has_file_timestamp": false,
-     "has_date_label": false
-    },
-    {
-     "step": "people_search_variants_agree",
-     "ok": true,
-     "counts": {
-      "Capeluto": 35,
-      "Capelluto": 35,
-      "Capelouto": 35
-     }
-    },
-    {
-     "step": "other_archive_collection_not_found",
-     "ok": true,
-     "status": 200
-    },
-    {
-     "step": "rhodes_excludes_fox_collections",
-     "ok": true,
-     "collections": 14
+      "viewport": "iphone13",
+      "steps": [
+        {
+          "step": "mobile_menu_toggle_found",
+          "ok": true
+        },
+        {
+          "step": "nav_collections_link_visible",
+          "ok": true
+        },
+        {
+          "step": "fox_collections_scoped",
+          "ok": true,
+          "collections": [
+            "Fox collection A",
+            "Fox collection B"
+          ],
+          "load_s": 1.27
+        },
+        {
+          "step": "collection_first_batch",
+          "ok": true,
+          "photos": 48,
+          "images": 48,
+          "tap_targets": 100,
+          "load_s": 2.85
+        },
+        {
+          "step": "show_more_appends_in_place",
+          "ok": true,
+          "photos": 96,
+          "button_px": [
+            342,
+            54
+          ]
+        },
+        {
+          "step": "photo_page_from_second_batch",
+          "ok": true,
+          "url": "http://127.0.0.1:5099/c/fox-family/photo/5e37c7515501817e"
+        },
+        {
+          "step": "people_search_variants_agree",
+          "ok": true,
+          "counts": {
+            "Capeluto": 35,
+            "Capelluto": 35,
+            "Capelouto": 35
+          },
+          "identical_person_sets": true
+        },
+        {
+          "step": "other_archive_collection_not_found",
+          "ok": true,
+          "status": 200
+        },
+        {
+          "step": "rhodes_excludes_fox_collections",
+          "ok": true,
+          "collections": 14
+        }
+      ],
+      "ok": true
     }
-   ],
-   "ok": true
-  },
-  {
-   "viewport": "iphone13",
-   "steps": [
-    {
-     "step": "mobile_menu_toggle_found",
-     "ok": true
-    },
-    {
-     "step": "nav_collections_link_visible",
-     "ok": true
-    },
-    {
-     "step": "fox_collections_scoped",
-     "ok": true,
-     "collections": [
-      "Fox collection A",
-      "Fox collection B"
-     ],
-     "load_s": 1.56
-    },
-    {
-     "step": "collection_first_batch",
-     "ok": true,
-     "photos": 48,
-     "images": 48,
-     "tap_targets": 100,
-     "load_s": 3.72
-    },
-    {
-     "step": "show_more_appends_in_place",
-     "ok": true,
-     "photos": 96,
-     "button_px": [
-      342,
-      54
-     ]
-    },
-    {
-     "step": "photo_page_from_second_batch",
-     "ok": true,
-     "url": "http://127.0.0.1:5099/c/fox-family/photo/5e37c7515501817e"
-    },
-    {
-     "step": "scan_timestamp_not_shown_as_date",
-     "ok": true,
-     "has_file_timestamp": false,
-     "has_date_label": false
-    },
-    {
-     "step": "people_search_variants_agree",
-     "ok": true,
-     "counts": {
-      "Capeluto": 35,
-      "Capelluto": 35,
-      "Capelouto": 35
-     }
-    },
-    {
-     "step": "other_archive_collection_not_found",
-     "ok": true,
-     "status": 200
-    },
-    {
-     "step": "rhodes_excludes_fox_collections",
-     "ok": true,
-     "collections": 14
-    }
-   ],
-   "ok": true
-  }
- ],
- "ok": true
+  ],
+  "ok": true
 }

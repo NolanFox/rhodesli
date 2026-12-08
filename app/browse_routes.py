@@ -8,6 +8,7 @@ Shared helpers (caches, registries, UI components) remain in app.main.
 import hashlib
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -180,49 +181,59 @@ def _collection_from_slug(slug: str, collections: dict) -> str:
     return ""
 
 
-def _expand_community_scope(community_photo_ids: set | None) -> set | None:
-    """Community membership rows carry registry/photo_index IDs, while collection data
-    may use SHA256 filename IDs; add each member's alias so either form matches."""
-    if community_photo_ids is None:
-        return None
-    aliases = _main_mod._photo_id_aliases or {}
-    return set(community_photo_ids) | {aliases[pid] for pid in community_photo_ids if pid in aliases}
+def _scope_is_configured() -> bool:
+    """True when a real or fixture database is configured, so community scoping must work."""
+    return bool(os.environ.get("SUPABASE_URL") or os.environ.get("RHODESLI_FIXTURE_DIR"))
 
 
-def _photo_in_community_scope(photo: dict, scope: set | None) -> bool:
-    """True when a photo belongs to the (expanded) community scope; None = no scoping."""
-    if scope is None:
-        return True
-    pid = photo.get("photo_id", "")
-    if pid in scope:
-        return True
-    alias = (_main_mod._photo_id_aliases or {}).get(pid)
-    return bool(alias and alias in scope)
+def _resolve_community_photo_scope(request) -> tuple[set | None, bool]:
+    """Community photo scope for a request: (registry photo IDs or None = unscoped, failed).
 
-
-def _get_collections_data(community: dict | None = None):
-    """Build collection metadata from photo_index, scoped to ``community`` when given.
-
-    A community archive lists only collections that hold its own photos (and counts
-    only those photos). When the scope cannot be computed while Supabase is reachable
-    (transient error) it fails closed with no collections, never the unscoped corpus.
+    Root pages and bare /api/ requests (which the community middleware skips) resolve the
+    default community from the slug, so a lazy-load fragment can never be wider than its page.
+    Scope is expressed in durable registry/photo_index IDs only; callers authorize a photo by its
+    registry ID, never through a filename-hash alias. Fails closed (failed=True) whenever a
+    configured database cannot produce the scope: missing community row, client init failure or
+    a query failure. Local dev and tests without any database stay unscoped.
     """
+    from app.supabase_data import get_community_by_slug, get_supabase_client
+
+    community = getattr(request.state, "community", None) if request is not None else None
+    slug = getattr(request.state, "community_slug", "rhodes") if request is not None else "rhodes"
+    if community is None and request is not None:
+        community = get_community_by_slug(slug or "rhodes")
+    database_expected = _scope_is_configured() or get_supabase_client() is not None
+    if community is None:
+        return None, database_expected
+    ids = _main_mod._get_community_photo_ids(community)
+    if ids is None:
+        return None, database_expected
+    return set(ids), False
+
+
+def _get_collections_data(scope_ids: set | None = None, scope_failed: bool = False):
+    """Build collection metadata from photo_index, limited to ``scope_ids`` (registry IDs).
+
+    A community archive lists only collections that hold its own photos and counts only those.
+    ``scope_failed`` returns no collections at all (fail closed), never the unscoped corpus.
+    """
+    if scope_failed:
+        return {}
     photo_reg = _main_mod.load_photo_registry()
     registry = _main_mod.load_registry()
     photos = photo_reg.list_photos() if hasattr(photo_reg, "list_photos") else []
-    community_photo_ids = _main_mod._get_community_photo_ids(community) if community is not None else None
-    if _community_scope_failed(community, community_photo_ids):
-        return {}
-    if community_photo_ids is not None:
-        _main_mod._build_caches()  # photo-id aliases for the membership check
-    scope = _expand_community_scope(community_photo_ids)
+    for p in photos:
+        p.setdefault("registry_id", p.get("photo_id", ""))
 
     # Fall back to raw photo_index if list_photos not available
     if not photos:
         pi_path = _main_mod.data_path / "photo_index.json"
         if pi_path.exists():
             pi = json.loads(pi_path.read_text(encoding="utf-8"))
-            photos = list(pi.get("photos", {}).values())
+            photos = []
+            for registry_id, p in pi.get("photos", {}).items():
+                p["registry_id"] = registry_id  # the durable key community membership uses
+                photos.append(p)
             for p in photos:
                 if "photo_id" not in p:
                     # Try to generate from path
@@ -232,7 +243,7 @@ def _get_collections_data(community: dict | None = None):
 
     collections = {}
     for photo in photos:
-        if not _photo_in_community_scope(photo, scope):
+        if scope_ids is not None and photo.get("registry_id") not in scope_ids:
             continue
         col_name = photo.get("collection", "") or photo.get("source", "")
         if not col_name:
@@ -1712,9 +1723,8 @@ def get(sess=None, request=None):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    community = getattr(request.state, "community", None) if request else None
 
-    collections = _get_collections_data(community)
+    collections = _get_collections_data(*_resolve_community_photo_scope(request))
 
     # Build collection cards
     cards = []
@@ -1840,10 +1850,9 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    community = getattr(request.state, "community", None) if request else None
 
     # Scoped: another archive's collection is "not found" here rather than shown.
-    collections = _get_collections_data(community)
+    collections = _get_collections_data(*_resolve_community_photo_scope(request))
     col_name = _collection_from_slug(slug, collections)
 
     if not col_name or col_name not in collections:
@@ -1870,11 +1879,17 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
     photos = col["photos"]
     registry = _main_mod.load_registry()
 
-    page = max(1, int(page or 1))
-    total_photos = len(photos)
+    # Only renderable rows count toward batches, in a stable order; a fragment is served only to
+    # htmx requests (a direct ?partial= link gets the full page); pages past the end clamp.
+    renderable = [p for p in photos if p.get("path")]
+    is_htmx = bool(request is not None and request.headers.get("HX-Request"))
+    partial = bool(partial) and is_htmx
+    total_photos = len(renderable)
+    last_page = max(1, -(-total_photos // COLLECTION_PAGE_SIZE))
+    page = min(max(1, int(page or 1)), last_page)
     batch_start = (page - 1) * COLLECTION_PAGE_SIZE if partial else 0
     shown = min(page * COLLECTION_PAGE_SIZE, total_photos)
-    page_photos = photos[batch_start:shown]
+    page_photos = renderable[batch_start:shown]
 
     # Build photo grid (only the photos being shown)
     photo_cards = []

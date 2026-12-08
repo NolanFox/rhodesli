@@ -56,7 +56,9 @@ def source_kind(source: str) -> str:
     if "[sources disagree]" in text:
         return "disputed"
     if text.lower().startswith(("record:", "document:")):
-        return "record"  # an explicit human-written citation wins over keyword heuristics
+        citation = text.split(":", 1)[1].strip()
+        # an explicit human-written citation wins over keyword heuristics, but it must cite something
+        return "record" if len(citation) >= 4 else "missing"
     if _DEVICE_WORDS.search(text):
         return "device"
     if _MODEL_WORDS.search(text):
@@ -460,7 +462,7 @@ def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> Da
     years = [int(y) for y in re.findall(r"(1[5-9]\d\d|20\d\d)", text)]
     if not years:
         return None
-    if text.startswith("BET") and len(years) >= 2:
+    if (text.startswith("BET") or (text.startswith("FROM ") and " TO " in text)) and len(years) >= 2:
         return DateClaim(min(years[:2]), "approximate", source, "between", max(years[:2]))
     if text.startswith(("BEF", "TO ")):
         return DateClaim(years[0], "approximate", source, "before")
@@ -470,6 +472,12 @@ def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> Da
         return DateClaim(years[0], "approximate", source, "about")
     if len(years) >= 2 and re.fullmatch(r"\s*\d{4}\s*[-\u2013/]\s*\d{4}\s*", text):
         return DateClaim(min(years[:2]), "approximate", source, "between", max(years[:2]))
+    dual = re.search(r"\b(\d{4})/(\d{2})\b", text)  # dual dating such as 1905/06
+    if dual:
+        lo = int(dual.group(1))
+        hi = lo // 100 * 100 + int(dual.group(2))
+        if hi == lo + 1:
+            return DateClaim(lo, "approximate", source, "between", hi)
     if re.search(r"\b\d{1,2}\s+[A-Z]{3,9}\s+\d{4}\b", text):
         return DateClaim(years[0], "exact", source)
     return DateClaim(years[0], default_precision, source)

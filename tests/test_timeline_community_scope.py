@@ -91,13 +91,47 @@ def test_community_timeline_shows_only_member_photos(client, timeline_data, slug
     get_scope.assert_called_with(COMMUNITIES[slug])
 
 
+def test_root_timeline_fails_closed_when_default_community_is_missing(client, timeline_data):
+    """Audit P1-2: a configured database whose default community row is missing (or whose
+    client failed) must not render every archive's photos at the root."""
+    with (
+        patch("app.supabase_data.get_community_by_slug", return_value=None),
+        patch("app.main._get_community_photo_ids", return_value=None),
+        patch("app.supabase_data.get_supabase_client", return_value=object()),
+    ):
+        response = client.get("/timeline", params={"context": "off"})
+        bare = client.get("/api/timeline/more?offset=0", headers={"HX-Request": "true"})
+    assert response.status_code == 200
+    assert "timeline-photo-card" not in response.text
+    assert "Archive photo" not in bare.text
+
+
+def test_bare_lazy_endpoint_is_scoped_to_the_default_archive(client, timeline_data):
+    """Audit P1-1: the middleware skips bare /api/ paths; the fragment must still resolve the
+    default (Rhodes) community and never return the Fox photo."""
+    def by_slug(slug):
+        return COMMUNITIES.get(slug)
+
+    def scope(community):
+        return {RHODES_PHOTO} if community and community["id"] == "rhodes-id" else {FOX_REGISTRY_PHOTO}
+
+    with (
+        patch("app.supabase_data.get_community_by_slug", side_effect=by_slug),
+        patch("app.main._get_community_photo_ids", side_effect=scope),
+    ):
+        page = client.get("/timeline", params={"context": "off"})
+        bare = client.get("/api/timeline/more?offset=0&context=off", headers={"HX-Request": "true"})
+    assert "fox-timeline.jpg" not in bare.text
+    assert "fox-timeline.jpg" not in page.text
+    assert 'hx-get="/api/timeline/more' not in page.text  # sentinel always carries /c/{slug}
+
+
 @pytest.mark.parametrize(
     ("path", "community", "supabase_client"),
     [
-        ("/timeline", None, object()),
         ("/c/fox-family/timeline", COMMUNITIES["fox-family"], None),
     ],
-    ids=["root-unscoped", "local-without-supabase"],
+    ids=["local-without-supabase"],
 )
 def test_timeline_without_scope_keeps_all_photos(client, timeline_data, path, community, supabase_client):
     with (

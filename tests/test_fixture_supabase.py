@@ -76,3 +76,37 @@ def test_builder_assigns_both_communities(tmp_path):
     # refuses to write inside the snapshot
     bad = subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(data / "x"), "--fox-collections", "X"], capture_output=True, text=True)
     assert bad.returncode == 2
+
+
+def test_refuses_on_railway(monkeypatch, tmp_path):
+    monkeypatch.setenv("RHODESLI_FIXTURE_DIR", str(tmp_path))
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    with pytest.raises(FixtureConfigError):
+        fixture_client_from_env()
+
+
+def test_neq_excludes_null_and_like_is_case_sensitive(tmp_path):
+    (tmp_path / "t.json").write_text(json.dumps([{"id": 1, "s": "Abc"}, {"id": 2, "s": None}, {"id": 3, "s": "abc"}]))
+    c = FixtureClient(tmp_path)
+    assert [r["id"] for r in c.table("t").select("*").neq("s", "Abc").execute().data] == [3]
+    assert [r["id"] for r in c.table("t").select("*").like("s", "%Ab%").execute().data] == [1]
+    assert [r["id"] for r in c.table("t").select("*").ilike("s", "%ab%").execute().data] == [1, 3]
+
+
+def test_builder_refuses_canonical_and_non_empty_outputs(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "photo_index.json").write_text(json.dumps({"schema_version": 1, "photos": {}, "face_to_photo": {}}))
+    (data / "identities.json").write_text(json.dumps({"identities": {}}))
+    script = Path(__file__).resolve().parent.parent / "scripts" / "build_local_fixture.py"
+    canon = tmp_path / "other_snapshot"
+    canon.mkdir()
+    (canon / "identities.json").write_text("{}")
+    r = subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(canon), "--fox-collections", "X"], capture_output=True, text=True)
+    assert r.returncode == 2 and (canon / "identities.json").read_text() == "{}"
+    used = tmp_path / "used"
+    used.mkdir()
+    (used / "photos.json").write_text("[]")
+    assert subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(used), "--fox-collections", "X"], capture_output=True).returncode == 2
+    assert subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(used), "--fox-collections", "X", "--overwrite"], capture_output=True).returncode == 0

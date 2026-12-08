@@ -17,7 +17,7 @@ turns a JSON snapshot into the tables the loaders read and assigns two communiti
 `fox-family`; Fox = the Fox collection A and Fox collection B collections). The app then
 runs the production `DATA_SOURCE=postgres` code path locally.
 
-| Surface | Before (JSON mode) | After (fixture) |
+| Surface | Before (JSON mode; phase-1 receipt `receipts/ux_diagnostic.json`) | After (fixture) |
 |---|---|---|
 | `/c/rhodes/people` | 0 people | 87 people |
 | `/c/fox-family/people` | 404 | 25 people |
@@ -26,6 +26,8 @@ runs the production `DATA_SOURCE=postgres` code path locally.
 The diagnostic now also visits community-scoped routes and may load the site's own CDN files
 (`--allow-cdn`, GET only, listed hosts): blocking Tailwind and htmx had produced false overflow
 results. With faithful rendering: 0 non-200 pages, 0 mobile overflow, 0 broken links of 300 checked.
+(`receipts/phase2/ux_before.json` is the fixture environment before the website changes, not the
+JSON-mode baseline.)
 
 ## 2. Website changes (all with tests; browser-verified locally on iPhone 13 emulation and 1440x900)
 
@@ -38,19 +40,27 @@ results. With faithful rendering: 0 non-200 pages, 0 mobile overflow, 0 broken l
    Rhodes photos. Code: Codex for the page, Opus for the lazy endpoint after review (Codex's first
    version disabled lazy loading to avoid the leak).
 3. **Collection photo grid in batches of 48** with an htmx "Show more" button (48 px tall); without
-   JavaScript the same link reloads with one more batch, so nothing becomes unreachable. Fox's 636-photo
-   collection on iPhone: images 636 to 48, tap targets 666 to 79.
+   JavaScript the same link reloads with one more batch, so nothing becomes unreachable; only rows with
+   an image count toward batches, a direct `?partial=` link gets the full page, and pages past the end
+   clamp. Fox's 636-photo collection on iPhone (diagnostic, visible targets): images 636 to 48, tap
+   targets 666 to 79 (the click receipt's 100 counts all interactive DOM elements).
 4. **People search understands surname spelling variants** (reusing `data/surname_variants.json`
    and the sidebar search rule: every word must match, any variant counts). Before: Capeluto 17,
-   Capelluto 5, Capelouto 5, Capuano 6 people. After: 35 for each.
+   Capelluto 5, Capelouto 5, Capuano 6 people. After: 35 for each (all four by direct request; the
+   browser check typed three spellings and confirmed identical person sets). Multi-word queries now
+   match every word in any order instead of one contiguous phrase.
 5. **Capture-date provenance** (`core/photo_dates.py`). Scan/EXIF timestamps never become a photo's
-   year in sorting or age arithmetic (five call sites); a human-entered date beats a model estimate; new
+   year in sorting or age arithmetic (six call sites, including the training-age writer); a
+   human-entered date or a person-corrected date label beats a model estimate; new
    uploads store the file clock as `exif_datetime` and admin forms mark `date_taken_source=human`; the
    photo page labels a scan timestamp "File timestamp ... (scanner or camera clock)". Correction to the
    earlier campaign: in production's Postgres mode the photo loader never reads `date_taken`, so the
    scan-date bug affected JSON mode and snapshots, not the live site; the same gap means human-entered
    photo metadata (date, caption, back transcription) is not read back from Postgres (backlog, needs the
-   live schema checked).
+   live schema checked). Limits: the Postgres writer, loader and fixture do not carry `exif_datetime`
+   or `date_taken_source`, so the new label is verified in JSON mode and unit tests only; the timeline
+   still takes years from search documents (estimates), not from this resolver; a date-only legacy scan
+   value would be treated as documented.
 6. **Chronology prototype repairs** (`rhodesli_ml/chronology.py`): only documentary sources (a GEDCOM
    xref or `gedcom...` citation, or an explicit `record:`/`document:` citation) make a date "sourced";
    empty, unrecognized, admin-entered-without-citation, model and scan sources never do (an empty source
@@ -77,12 +87,16 @@ detector, not true recall, which needs hand-annotated photos including ones with
 re-find nothing more but add 17-21 new detections at score 0.6 or higher. Of the 17 tiled ones, an eye
 check found about 6 clear faces (two in newspaper halftones), about 7 blurred or partial faces, 3
 non-faces, 1 uncertain: roughly one missed face per 23 photos, mostly small background faces. Large faces
-re-find at only 87% because of box geometry, not misses. Wall time 0.16 s/image at 640, 0.59 s tiled.
+first appeared to re-find at only 87%; a follow-up geometry audit found no coordinate bug: the
+"misses" were 110 duplicate stored copies in the sample (176 duplicate face entries in 14 photos across
+the archive, mostly three copies each), and with copies collapsed large faces re-find 727/727. The
+duplicate entries are their own data-integrity item (backlog DUP-FACE-ENTRIES-001). Wall time 0.16 s/image at 640, 0.59 s tiled.
 The sample excluded photos with no stored face (where misses matter most), and the 0.6/0.8 score cuts
-were chosen after the run. Verdict: not worth adopting yet; first audit zero-face photos and the
-large-face box mismatch (which could be a coordinate bug affecting stored crops).
+were chosen after the run; the visual review of new detections is one reader's qualitative check.
+Verdict: not worth adopting yet; first audit photos with no stored face.
 
-**Dating model vs print color (942 photos; pixel colorfulness and hue spread).** Among 130 color prints
+**Dating model vs print color (942 photos; pixel colorfulness and hue spread; the print/slide split is
+in the script's receipt).** These are threshold crossings, not measured dating errors. Among 130 color prints
 with a CORAL estimate, 34 are dated before 1955 and 22 before 1950; CORAL's median year for color prints
 (1962) is barely later than for monochrome prints (1952). Slides are excluded (early color slides are
 plausible). With the sitting-group review (CORAL 15-50 years early on 1970s-1990s color prints, 15-20
@@ -109,7 +123,9 @@ Full table: receipts/literature_2025_2026.md.
 Ready for a production release after the owner's review and the repo's production browser check
 (none of it changes stored data):
 - collections and timeline scoping; collection batching; People search variants; capture-date
-  provenance at the five call sites and the photo page label; ingest `exif_datetime`.
+  provenance at the six call sites and the photo page label; ingest `exif_datetime`.
+- Gate still open: the fast suite's 5 pre-existing upload-pause failures, the repo's production
+  browser check, and the owner's review of AUDIT_PHASE2.md.
 
 Ready, offline only (no production surface yet): fixture environment and both browser harnesses;
 chronology repairs; detection-recall and color-check scripts.
@@ -125,6 +141,9 @@ Blocked or owner decisions:
   thumbnails is the next mobile performance win.
 - Linking the three most-photographed Fox identities and the 36 archive documents to the tree needs
   owner confirmation.
+- 176 duplicate face entries in `embeddings.npy` (14 photos): check whether counts or crops double up.
+- Deferred audit items (AUDIT_PHASE2.md): collections still enumerate the JSON photo index in Postgres
+  mode; timeline person filter and life events are not community-scoped; fixture semantics are a subset.
 
 ## 5. Independent synthesis and how this phase responds (Fable 5.2, FABLE52_SYNTHESIS.md)
 

@@ -139,3 +139,50 @@ def test_helpers_do_not_leak_path_patches(client):
     _run_big(client, "/collection/big")
     _run(client, "/c/fox-family/collections")
     assert pathlib.Path.read_text is original
+
+
+def test_same_filename_in_two_archives_is_authorized_by_registry_id(client):
+    """Audit P1-3: two registry rows sharing a basename (one cache/hash ID) must not let one
+    archive see the other's photo; authorization uses the registry key only."""
+    import json
+    import pathlib
+
+    index = {"schema_version": 1, "face_to_photo": {}, "photos": {
+        "fox-row": {"path": "fox/dup.jpg", "face_ids": [], "collection": "Fox Box"},
+        "rhodes-row": {"path": "rhodes/dup.jpg", "face_ids": [], "collection": "Rhodes Box"},
+    }}
+    text = json.dumps(index)
+    orig = pathlib.Path.read_text
+
+    def read_text(self, **kw):
+        return text if "photo_index" in str(self) else orig(self, **kw)
+
+    patches = _patch_collections() + [
+        patch.object(pathlib.Path, "read_text", read_text),
+        patch("app.supabase_data.get_community_by_slug", side_effect=_community_by_slug),
+        patch("app.main._get_community_photo_ids", side_effect=lambda c: {"fox-row"} if c["id"] == "fox-1" else {"rhodes-row"}),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        fox = client.get("/c/fox-family/collections").text
+        rhodes = client.get("/c/rhodes/collections").text
+    finally:
+        for p in reversed(patches):
+            p.stop()
+    assert "fox-box" in fox and "rhodes-box" not in fox
+    assert "rhodes-box" in rhodes and "fox-box" not in rhodes
+
+
+def test_missing_default_community_fails_closed(client):
+    """Audit P1-2: configured database + missing community row -> no collections, not all."""
+    with patch("app.supabase_data.get_supabase_client", return_value=object()):
+        html = _run(client, "/collections", scope=lambda c: None).text
+    assert "/collection/vida-nyc" not in html and "/collection/betty-miami" not in html
+
+
+def test_partial_without_htmx_gets_full_page_and_pages_clamp(client):
+    html = _run_big(client, "/collection/big?page=2&partial=1").text  # no HX-Request header
+    assert "<title>" in html.lower() and html.count('data-testid="collection-photo"') == 96
+    last = _run_big(client, "/collection/big?page=99&partial=1", headers={"HX-Request": "true"}).text
+    assert last.count('data-testid="collection-photo"') == 4  # clamped to the final batch (page 3)

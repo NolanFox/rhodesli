@@ -66,6 +66,8 @@ def resolve_photo_date(photo_meta: dict | None, date_label: dict | None) -> Phot
         return PhotoDate(DOCUMENTED, y, y, y, str(raw).strip(), "entered by the archive")
     label = date_label or {}
     est = _year(label.get("best_year_estimate"))
+    if est is not None and str(label.get("source", "")).lower() == "human":
+        return PhotoDate(DOCUMENTED, est, est, est, str(est), "corrected by a person")
     if est is not None:
         rng = label.get("probable_range") or [est, est]
         try:

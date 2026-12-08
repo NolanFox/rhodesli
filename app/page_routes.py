@@ -85,7 +85,11 @@ def _timeline_eligible_photo_ids(
     collection: str = "",
     community_scope: set[str] | None = None,
 ) -> set[str]:
-    """Return photo IDs that can actually appear on the timeline for the current filters."""
+    """Return photo IDs that can actually appear on the timeline for the current filters.
+
+    ``community_scope`` holds registry IDs: a document is authorized by its registry
+    ``photo_id``, never through its cache (filename-hash) ID.
+    """
 
     eligible_photo_ids = set()
     for doc in search_docs:
@@ -93,7 +97,7 @@ def _timeline_eligible_photo_ids(
         year = doc.get("best_year_estimate") or doc.get("estimated_decade")
         if not photo_id or not year:
             continue
-        if community_scope is not None and photo_id not in community_scope:
+        if community_scope is not None and doc.get("photo_id") not in community_scope:
             continue
         if start and year < start:
             continue
@@ -3626,11 +3630,6 @@ def _normalize_gallery_sort(sort_by: str | None) -> str:
     return "date_asc"
 
 
-def _parse_gallery_year(value) -> int | None:
-    try:
-        return int(str(value)[:4])
-    except (TypeError, ValueError):
-        return None
 
 
 def _parse_gallery_uploaded_timestamp(value) -> float | None:
@@ -8601,17 +8600,16 @@ def get(
         context: "on" (default) or "off" to toggle context events
         collection: collection name to filter by
     """
-    from app.browse_routes import _community_scope_failed, _expand_community_scope
+    from app.browse_routes import _resolve_community_photo_scope
 
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    community = getattr(request.state, "community", None) if request else None
-    community_photo_ids = _main_mod._get_community_photo_ids(community)
-    scope_failed = _community_scope_failed(community, community_photo_ids)
+    community_scope, scope_failed = _resolve_community_photo_scope(request)
+    if scope_failed:
+        community_scope = set()
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
-    community_scope = set() if scope_failed else _expand_community_scope(community_photo_ids)
     photo_cache = _main_mod._photo_cache or {}
     registry = _main_mod.load_registry()
     photo_reg = _main_mod.load_photo_registry()
@@ -8854,7 +8852,7 @@ def get(
     all_collections = {
         photo.get("collection")
         for photo_id, photo in photo_cache.items()
-        if community_scope is None or photo_id in community_scope
+        if community_scope is None or photo_id in timeline_eligible_photo_ids
     }
     all_collections = sorted(c for c in all_collections if c)
 
@@ -9254,7 +9252,7 @@ def get(
                             P("Loading more decades...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                             id="timeline-lazy-sentinel",
                             cls="flex flex-col items-center py-8",
-                            hx_get=f"{nav_prefix}/api/timeline/more?offset={len(initial_decades)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={context}&collection={_url_quote(collection or '')}",
+                            hx_get=f"/c/{community_slug}/api/timeline/more?offset={len(initial_decades)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={context}&collection={_url_quote(collection or '')}",
                             hx_trigger="revealed",
                             hx_swap="outerHTML",
                         )
@@ -9333,17 +9331,15 @@ def get(
     Community-scoped like /timeline: the page requests it under its /c/{slug} prefix, so the
     middleware supplies the community; a failed scope returns nothing (fail closed).
     """
-    from app.browse_routes import _community_scope_failed, _expand_community_scope
+    from app.browse_routes import _resolve_community_photo_scope
 
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    community = getattr(request.state, "community", None) if request else None
-    community_photo_ids = _main_mod._get_community_photo_ids(community)
-    if _community_scope_failed(community, community_photo_ids):
+    community_scope, scope_failed = _resolve_community_photo_scope(request)
+    if scope_failed:
         return ""
 
     _main_mod._build_caches()
-    community_scope = _expand_community_scope(community_photo_ids)
     registry = _main_mod.load_registry()
     search_docs = _main_mod._load_search_index()
     date_labels = _main_mod._load_date_labels()
@@ -9402,7 +9398,7 @@ def get(
             continue
         if person_photo_ids is not None and photo_id not in person_photo_ids:
             continue
-        if community_scope is not None and photo_id not in community_scope:
+        if community_scope is not None and doc.get("photo_id") not in community_scope:
             continue
         photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
         filename = photo_data.get("filename", "")
@@ -11624,11 +11620,6 @@ def public_photo_page(
     context_person_name = ""
     date_labels = _main_mod._load_date_labels()
 
-    def _parse_year(value):
-        try:
-            return int(str(value)[:4])
-        except (TypeError, ValueError):
-            return None
 
     def _parse_uploaded_timestamp(value):
         if not value:

@@ -7,7 +7,13 @@ exercises the same ``DATA_SOURCE=postgres`` code paths as production without any
 network, credentials or real database.
 
 Safety:
-- Refuses to activate when ``SUPABASE_URL`` is also set (never shadows a real DB).
+- Refuses to activate when ``SUPABASE_URL`` is also set (never shadows a real DB) or on Railway.
+- Point ``DATA_DIR`` at a COPY of the snapshot: app save paths still write JSON backups there.
+
+Semantics: a subset of PostgREST (projection, eq/neq with SQL NULL rules, in_, comparisons,
+like/ilike, order, range, limit, exact count). Unknown tables and RPCs return no rows, unknown
+projected columns come back as None, and rows keep fixture-file order unless ordered, so a test
+that passes here can still depend on behavior the real database does not guarantee.
 - Writes (insert/upsert/update/delete) change only this process's memory; nothing is
   written back to the fixture files or anywhere else.
 """
@@ -83,7 +89,8 @@ class FixtureQuery:
         return self._add(lambda r: _coerce(r.get(col), val))
 
     def neq(self, col, val):
-        return self._add(lambda r: not _coerce(r.get(col), val))
+        # SQL/PostgREST: NULL <> x is not true, so NULL rows never match neq
+        return self._add(lambda r: r.get(col) is not None and not _coerce(r.get(col), val))
 
     def in_(self, col, values):
         values = list(values)
@@ -122,7 +129,9 @@ class FixtureQuery:
         needle = str(pattern).replace("%", "").lower()
         return self._add(lambda r: needle in str(r.get(col) or "").lower())
 
-    like = ilike
+    def like(self, col, pattern):
+        needle = str(pattern).replace("%", "")
+        return self._add(lambda r: needle in str(r.get(col) or ""))
 
     def filter(self, col, op, val):
         ops = {"eq": self.eq, "neq": self.neq, "gt": self.gt, "gte": self.gte, "lt": self.lt, "lte": self.lte}
@@ -263,6 +272,8 @@ def fixture_client_from_env() -> FixtureClient | None:
         return None
     if os.environ.get("SUPABASE_URL"):
         raise FixtureConfigError("RHODESLI_FIXTURE_DIR and SUPABASE_URL are both set; refusing to shadow a real database")
+    if any(k.startswith("RAILWAY_") for k in os.environ):
+        raise FixtureConfigError("RHODESLI_FIXTURE_DIR is set on Railway; the fixture is for local testing only")
     path = Path(directory)
     if not path.is_dir():
         raise FixtureConfigError(f"RHODESLI_FIXTURE_DIR {path} is not a directory")

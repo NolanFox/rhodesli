@@ -14,7 +14,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--seed", type=int, default=17)
-    ap.add_argument("--repo-root", default="/Users/nolanfox/rhodesli")
+    ap.add_argument("--repo-root", default=".", help="repo checkout holding data/ and raw_photos/ (read-only)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--configs", default="ABC")
@@ -65,7 +65,7 @@ def main():
                 for x in dr.new_detections(photos[k]["stored"], d):
                     ws.append(float(x[2] - x[0]))
                     if sc == 0.6:
-                        new_all.append({"photo": os.path.basename(k), "path": k, "box": [float(v) for v in x[:4]], "score": float(x[4]), "config": cfg})
+                        new_all.append({"photo": os.path.basename(k), "box": [float(v) for v in x[:4]], "score": float(x[4]), "config": cfg})
             nd[f"score_ge_{sc}"] = {"count": len(ws), "width_bins": {n: sum(1 for w in ws if dr.width_bin(w) == n) for n, _, _ in dr.WIDTH_BINS},
                                     "width_median": float(np.median(ws)) if ws else None}
         res["configs"][cfg]["new_detections"] = nd

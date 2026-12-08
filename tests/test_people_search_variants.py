@@ -57,3 +57,7 @@ def test_helpers():
     assert name_matches_term_sets("Leon Capeluto", sets)
     assert not name_matches_term_sets("Rica Capeluto", sets)
     assert query_term_sets("") == []
+
+
+def test_word_order_and_case_do_not_matter(registry):
+    assert _people(registry, "capelluto LEON") == {"id-1"}

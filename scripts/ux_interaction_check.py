@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from urllib.parse import urlparse
 
@@ -80,8 +81,8 @@ def run_flow(ctx, base, label, shots, expect):
     page.wait_for_load_state("networkidle")
     body = page.inner_text("body")
     step("photo_page_from_second_batch", "/photo/" in page.url and href in page.url, url=page.url)
-    step("scan_timestamp_not_shown_as_date", "File timestamp" in body or "Date:" not in body,
-         has_file_timestamp="File timestamp" in body, has_date_label="Date:" in body)
+    # (Scan-timestamp labelling is covered by tests/test_photo_dates.py: the Postgres photo loader
+    # does not read photo metadata, so the browser cannot exercise it on this code path.)
 
     # People search by typing: a surname spelling variant must find the same family
     counts = {}
@@ -91,8 +92,10 @@ def run_flow(ctx, base, label, shots, expect):
         box.fill(q)
         box.press("Enter")
         page.wait_for_load_state("networkidle")
-        counts[q] = len(set(page.eval_on_selector_all('a[href*="/person/"]', "els => els.map(e => e.getAttribute('href'))")))
-    step("people_search_variants_agree", len(set(counts.values())) == 1 and min(counts.values()) > 0, counts=counts)
+        counts[q] = frozenset(page.eval_on_selector_all('a[href*="/person/"]', "els => els.map(e => e.getAttribute('href'))"))
+    sets = list(counts.values())
+    step("people_search_variants_agree", all(s == sets[0] for s in sets) and len(sets[0]) > 0,
+         counts={q: len(s) for q, s in counts.items()}, identical_person_sets=all(s == sets[0] for s in sets))
 
     resp = page.goto(base + "c/fox-family/collection/" + expect["other_archive_slug"], wait_until="domcontentloaded")
     step("other_archive_collection_not_found", "Collection Not Found" in page.inner_text("body"), status=resp.status if resp else None)
@@ -117,6 +120,8 @@ def main() -> None:
     base = args.base.rstrip("/") + "/"
     if (urlparse(base).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("loopback bases only")
+    if os.path.exists(args.out) and not args.out.endswith(".json"):
+        raise SystemExit("--out must be a .json receipt path")
     origin = f"{urlparse(base).scheme}://{urlparse(base).netloc}"
     expect = {"fox_collections": args.fox_collections.split(","), "big_collection": args.big_collection,
               "other_archive_slug": args.other_archive_slug, "search_variants": ["Capeluto", "Capelluto", "Capelouto"]}
@@ -129,8 +134,9 @@ def main() -> None:
 
             def gate(route):
                 u = route.request.url
-                host = urlparse(u).hostname or ""
-                if u.startswith(origin) or u.startswith("data:") or (route.request.method == "GET" and host in CDN_HOSTS):
+                parsed = urlparse(u)
+                same_origin = f"{parsed.scheme}://{parsed.netloc}" == origin
+                if same_origin or u.startswith("data:") or (route.request.method == "GET" and (parsed.hostname or "") in CDN_HOSTS):
                     route.continue_()
                 else:
                     route.abort()
@@ -145,6 +151,8 @@ def main() -> None:
     out["ok"] = all(r.get("ok") for r in out["runs"])
     open(args.out, "w").write(json.dumps(out, indent=2))
     print(json.dumps(out, indent=1)[:3000])
+    if not out["ok"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -116,12 +116,20 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", required=True, type=Path, help="snapshot data directory (read-only)")
     ap.add_argument("--out", required=True, type=Path, help="fixture output directory")
+    ap.add_argument("--overwrite", action="store_true", help="replace table files in an existing fixture directory")
     ap.add_argument("--fox-collections", required=True,
                     help="comma-separated collection names that belong to the fox-family archive")
     args = ap.parse_args(argv)
     data, out = args.data.resolve(), args.out.resolve()
     if out == data or data in out.parents:
         print("refusing to write the fixture inside the snapshot directory", file=sys.stderr)
+        return 2
+    canonical = ("photo_index.json", "identities.json", "embeddings.npy", "date_labels.json")
+    if out.exists() and any((out / name).exists() for name in canonical):
+        print(f"refusing to write into {out}: it holds canonical data files", file=sys.stderr)
+        return 2
+    if out.exists() and any(out.iterdir()) and not args.overwrite:
+        print(f"refusing to write into non-empty {out}; pass --overwrite to replace a previous fixture", file=sys.stderr)
         return 2
     tables = build(data, {c.strip() for c in args.fox_collections.split(",") if c.strip()})
     out.mkdir(parents=True, exist_ok=True)

@@ -231,3 +231,13 @@ def test_face_age_respects_open_birth_bounds():
 def test_parse_plain_year_range_is_between():
     c = parse_year_claim("1905-1910", source="s")
     assert c.qualifier == "between" and c.earliest == 1905 and c.latest == 1910
+
+
+def test_record_prefix_needs_a_citation_and_ranges_parse():
+    assert source_kind("record:") == "missing"
+    assert source_kind("record: x") == "missing"
+    assert source_kind("record: Declaration of Intention No. 2916") == "record"
+    c = parse_year_claim("FROM 1905 TO 1910", source="s")
+    assert (c.earliest, c.latest) == (1905, 1910)
+    d = parse_year_claim("12 FEB 1905/06", source="s")
+    assert (d.earliest, d.latest) == (1905, 1906)

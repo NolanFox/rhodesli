@@ -60,7 +60,6 @@ def main() -> None:
     photos = json.loads((args.data / "photo_index.json").read_text())["photos"]
     labels = {lab["photo_id"]: lab for lab in json.loads((args.data / "date_labels.json").read_text())["labels"]}
     coral = json.loads(args.coral.read_text()) if args.coral else {}
-    by_hash = {hashlib.sha256(os.path.basename(p["path"]).encode()).hexdigest()[:16]: k for k, p in photos.items()}
 
     rows = []
     for key, p in photos.items():
@@ -77,7 +76,6 @@ def main() -> None:
             "gemini_year": lab.get("best_year_estimate"), "gemini_is_color": lab.get("is_color"),
             "coral_year": (coral.get(key) or {}).get("expected_year"),
         })
-    assert len(by_hash) >= 0
 
     def summarize(subset, field):
         dated = [r for r in subset if r[field] is not None]
@@ -88,6 +86,13 @@ def main() -> None:
                 "median_year_color": float(np.median([r[field] for r in color])) if color else None,
                 "median_year_mono": float(np.median([r[field] for r in dated if not r["color"]])) if dated else None}
 
+    def scan_kind(key):  # scan-code in Fox filenames: _p_ = print, _s_ = slide
+        import re as _re
+
+        m = _re.search(r"_\d{5}_([ps])_", key)
+        return {"p": "print", "s": "slide"}.get(m.group(1)) if m else "other"
+
+    by_kind = {k: summarize([r for r in rows if scan_kind(r["key"]) == k], "coral_year") for k in ("print", "slide", "other")}
     gem_flag = [r for r in rows if r["gemini_is_color"] is not None]
     agree = sum(1 for r in gem_flag if bool(r["gemini_is_color"]) == r["color"])
     fox = [r for r in rows if "Fox" in r["collection"]]
@@ -99,6 +104,7 @@ def main() -> None:
                                         "pixel_bw_but_gemini_color": sum(1 for r in gem_flag if not r["color"] and r["gemini_is_color"])},
         "coral_all": summarize(rows, "coral_year"),
         "coral_fox_collections": summarize(fox, "coral_year"),
+        "coral_by_scan_kind": by_kind,
         "gemini_all": summarize(rows, "gemini_year"),
         "thresholds": {"min_colorfulness": 20.0, "min_hue_spread": 0.15, "early_year": 1955},
         "examples_color_coral_before_1950": sorted(

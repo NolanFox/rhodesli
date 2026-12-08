@@ -76,9 +76,9 @@ Pre-registered experiments (non-biometric or detection-only), in order:
    prints. Confirmed if grayscale moves color prints at least 5 years earlier (paired, p < 0.01).
 3. **Split-conformal intervals** on the gold set, stratified by color: 85-95% coverage at nominal 90%
    with median width 25 years or less; otherwise show CORAL as "unknown".
-4. **Box-geometry and zero-face audit:** find why 13% of large stored faces are not re-found at the same
-   box (possible coordinate bug in stored crops); adopt tiled re-detection only if an owner audit of 30
-   zero-face photos finds at least 1 usable face per 20 photos with at most 20% non-faces.
+4. **Zero-face audit:** adopt tiled re-detection only if an owner audit of 30 photos with no stored face
+   finds at least 1 usable face per 20 photos with at most 20% non-faces. (The large-face box question
+   is settled: duplicate stored entries, not a coordinate bug; see DUP-FACE-ENTRIES-001.)
 5. **Studio active-year bounds** for verified imprints only (Newman 152 Rivington, Gus 156 Rivington
    1925-1946, H. Tarr, Ferrara 2110 Third Ave, Village Photographers), from Trow/Polk directories.
 6. **OCR:** offline TrOCR rejected (CER 0.84-0.87); Apple Vision 0.49; route embossed and handwritten

@@ -56,3 +56,8 @@ def test_metadata_display_separates_scan_timestamp_from_date():
     assert "Date: " not in html and "File timestamp" in html and "2013-11-16" in html
     html2 = repr(_photo_metadata_display({"date_taken": "1924", "date_taken_source": "human"}))
     assert "Date: " in html2 and "1924" in html2 and "File timestamp" not in html2
+
+
+def test_human_corrected_label_is_documented_not_estimate():
+    d = resolve_photo_date({}, {"best_year_estimate": 1931, "source": "human"})
+    assert d.kind == DOCUMENTED and d.year == 1931 and "estimated" not in d.label

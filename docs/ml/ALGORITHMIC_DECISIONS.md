@@ -3082,5 +3082,5 @@ metadata display, `core/ingest_inbox.py` (EXIF now `exif_datetime`), `rhodesli_m
    any claim derived from the fact under test. Source: Fable 5.2 synthesis, accepted by the coordinator.
 4. **Evidence that motivates it:** CORAL probably dates color prints too early (34 of 130 color prints
    before 1955, unvalidated pixel flag; seven Fox sitting groups 15-50 years off), copies of one
-   negative get CORAL years up to 27 years apart, and Gemini transcription errors include fluent wrong
+   negative get CORAL years up to 8 years apart (27 within one sitting), and Gemini transcription errors include fluent wrong
    studio names. Estimates must never overwrite or narrow documented dates.
