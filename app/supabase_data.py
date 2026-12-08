@@ -43,6 +43,14 @@ def get_supabase_client():
     if _supabase_client is not None:
         return _supabase_client
 
+    # Local testing: credential-free in-memory fixture (refuses if SUPABASE_URL is set).
+    if os.environ.get("RHODESLI_FIXTURE_DIR"):
+        from app.fixture_supabase import fixture_client_from_env
+
+        _supabase_client = fixture_client_from_env()
+        _supabase_available = True
+        return _supabase_client
+
     url = os.environ.get("SUPABASE_URL")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
     if not url or not key:

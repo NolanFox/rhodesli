@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Interactive acceptance check for community collection browsing (photo-intel phase 2).
+
+Headless Chromium at desktop 1440x900 and iPhone 13 emulation, against a LOCAL
+instance (loopback only). Performs real clicks a visitor makes:
+
+  archive photo grid -> Collections nav -> collection card -> "Show more" -> a photo page
+
+and asserts community scoping (an archive lists only its own collections; another
+archive's collection is "not found"), batched loading, and that a scanned photo's
+file timestamp is labelled as such instead of as the photo's date. Writes a JSON
+receipt and screenshots. Read-only: never submits forms or follows mutating routes.
+
+  python scripts/ux_interaction_check.py --base http://127.0.0.1:5099 --out receipt.json --shots DIR
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from urllib.parse import urlparse
+
+CDN_HOSTS = ("cdn.jsdelivr.net", "cdn.tailwindcss.com", "unpkg.com", "d3js.org", "fonts.googleapis.com", "fonts.gstatic.com")
+
+
+def run_flow(ctx, base, label, shots, expect):
+    page = ctx.new_page()
+    rec = {"viewport": label, "steps": [], "ok": True}
+
+    def step(name, ok, **info):
+        rec["steps"].append({"step": name, "ok": bool(ok), **info})
+        rec["ok"] = rec["ok"] and bool(ok)
+        if shots:
+            page.screenshot(path=f"{shots}/{label}_{len(rec['steps']):02d}_{name}.png", full_page=False)
+
+    page.goto(base + "c/fox-family/photos", wait_until="networkidle")
+    # Collections link: visible desktop nav, or the mobile menu
+    link = page.locator('a[href$="/c/fox-family/collections"]:visible').first
+    if link.count() == 0:
+        # the hamburger is injected by JS (three-line icon); fall back to any "menu" label
+        toggle = page.locator('button:has(svg path[d^="M4 6h16"]):visible, [aria-label*="open menu" i]:visible').first
+        step("mobile_menu_toggle_found", toggle.count() == 1)
+        if toggle.count():
+            toggle.click()
+            page.wait_for_timeout(400)
+        link = page.locator('a[href$="/c/fox-family/collections"]:visible').first
+    step("nav_collections_link_visible", link.count() == 1)
+    t0 = time.time()
+    link.click()
+    page.wait_for_load_state("networkidle")
+    cards = page.locator('[data-testid="collection-card"]')
+    names = [c.inner_text().split("\n")[0] for c in cards.all()]
+    step("fox_collections_scoped", page.url.endswith("/c/fox-family/collections") and set(names) == set(expect["fox_collections"]),
+         collections=names, load_s=round(time.time() - t0, 2))
+
+    t0 = time.time()
+    page.locator('[data-testid="collection-card"]', has_text=expect["big_collection"]).first.click()
+    page.wait_for_load_state("networkidle")
+    load_s = round(time.time() - t0, 2)
+    n0 = page.locator('[data-testid="collection-photo"]').count()
+    imgs = page.evaluate("document.images.length")
+    taps = page.evaluate("[...document.querySelectorAll('a,button,input,select,[role=button]')].length")
+    step("collection_first_batch", n0 == 48, photos=n0, images=imgs, tap_targets=taps, load_s=load_s)
+
+    more = page.locator('[data-testid="collection-show-more"]')
+    more_box = more.bounding_box()
+    url_before = page.url
+    more.scroll_into_view_if_needed()
+    more.click()
+    page.wait_for_function("document.querySelectorAll('[data-testid=collection-photo]').length > 48", timeout=15000)
+    n1 = page.locator('[data-testid="collection-photo"]').count()
+    step("show_more_appends_in_place", n1 == 96 and page.url == url_before, photos=n1,
+         button_px=[round(more_box["width"]), round(more_box["height"])] if more_box else None)
+
+    photo = page.locator('[data-testid="collection-photo"]').nth(60)
+    href = photo.get_attribute("href")
+    photo.scroll_into_view_if_needed()
+    photo.click()
+    page.wait_for_load_state("networkidle")
+    body = page.inner_text("body")
+    step("photo_page_from_second_batch", "/photo/" in page.url and href in page.url, url=page.url)
+    step("scan_timestamp_not_shown_as_date", "File timestamp" in body or "Date:" not in body,
+         has_file_timestamp="File timestamp" in body, has_date_label="Date:" in body)
+
+    resp = page.goto(base + "c/fox-family/collection/" + expect["other_archive_slug"], wait_until="domcontentloaded")
+    step("other_archive_collection_not_found", "Collection Not Found" in page.inner_text("body"), status=resp.status if resp else None)
+    page.goto(base + "c/rhodes/collections", wait_until="networkidle")
+    rnames = [c.inner_text().split("\n")[0] for c in page.locator('[data-testid="collection-card"]').all()]
+    step("rhodes_excludes_fox_collections", expect["big_collection"] not in rnames and len(rnames) > 0, collections=len(rnames))
+    page.close()
+    return rec
+
+
+def main() -> None:
+    from playwright.sync_api import sync_playwright
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:5099")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--shots")
+    ap.add_argument("--fox-collections", default="Charles Fox Dayton Ohio Collection,Fox Family Internet Research")
+    ap.add_argument("--big-collection", default="Charles Fox Dayton Ohio Collection")
+    ap.add_argument("--other-archive-slug", default="vida-capeluto-nyc-collection")
+    args = ap.parse_args()
+    base = args.base.rstrip("/") + "/"
+    if (urlparse(base).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("loopback bases only")
+    origin = f"{urlparse(base).scheme}://{urlparse(base).netloc}"
+    expect = {"fox_collections": args.fox_collections.split(","), "big_collection": args.big_collection,
+              "other_archive_slug": args.other_archive_slug}
+    out = {"base": base, "runs": []}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for label, opts in (("desktop", {"viewport": {"width": 1440, "height": 900}}),
+                            ("iphone13", {k: v for k, v in p.devices["iPhone 13"].items() if k != "default_browser_type"})):
+            ctx = browser.new_context(**opts)
+
+            def gate(route):
+                u = route.request.url
+                host = urlparse(u).hostname or ""
+                if u.startswith(origin) or u.startswith("data:") or (route.request.method == "GET" and host in CDN_HOSTS):
+                    route.continue_()
+                else:
+                    route.abort()
+
+            ctx.route("**/*", gate)
+            try:
+                out["runs"].append(run_flow(ctx, base, label, args.shots, expect))
+            except Exception as exc:  # noqa: BLE001
+                out["runs"].append({"viewport": label, "ok": False, "error": str(exc)[:300]})
+            ctx.close()
+        browser.close()
+    out["ok"] = all(r.get("ok") for r in out["runs"])
+    open(args.out, "w").write(json.dumps(out, indent=2))
+    print(json.dumps(out, indent=1)[:3000])
+
+
+if __name__ == "__main__":
+    main()

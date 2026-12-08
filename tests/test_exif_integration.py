@@ -98,7 +98,10 @@ class TestExifIntegrationInIngestion:
         photo_id = "inbox_exif_test_001_0_test_photo"
         metadata = registry.get_metadata(photo_id)
 
-        assert metadata["date_taken"] == "1952-06-15 14:30:00"
+        # photo-intel phase 2: the file clock is kept as exif_datetime, never as the capture
+        # date (for a scanned print it is the scan date); date_taken is reserved for people.
+        assert metadata["exif_datetime"] == "1952-06-15 14:30:00"
+        assert "date_taken" not in metadata
         assert metadata["camera"] == "Canon EOS 5D"
         assert metadata["location"] == "36.4341, 28.2176"
 
@@ -108,7 +111,7 @@ class TestExifIntegrationInIngestion:
     def test_exif_with_only_date(
         self, mock_append, mock_crop, mock_extract, tmp_path
     ):
-        """Only date_taken should be stored when camera and GPS are absent."""
+        """Only the EXIF timestamp should be stored when camera and GPS are absent."""
         from core.ingest_inbox import process_single_image
         from core.photo_registry import PhotoRegistry
 
@@ -144,7 +147,8 @@ class TestExifIntegrationInIngestion:
         photo_id = "inbox_exif_test_002_0_old_photo"
         metadata = registry.get_metadata(photo_id)
 
-        assert metadata["date_taken"] == "1945-03-20"
+        assert metadata["exif_datetime"] == "1945-03-20"
+        assert "date_taken" not in metadata
         assert "camera" not in metadata
         assert "location" not in metadata
 
@@ -190,6 +194,7 @@ class TestExifIntegrationInIngestion:
 
         # No EXIF fields should be present
         assert "date_taken" not in metadata
+        assert "exif_datetime" not in metadata
         assert "camera" not in metadata
         assert "location" not in metadata
 

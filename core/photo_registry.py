@@ -279,6 +279,8 @@ class PhotoRegistry:
 
         valid_keys = {
             "date_taken",
+            "date_taken_source",
+            "exif_datetime",
             "date_estimate",
             "location",
             "caption",

@@ -15,6 +15,7 @@ from fasthtml.common import *
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from app.auth import get_current_user
+from core.photo_dates import capture_year
 from core.ui_safety import ensure_utf8_display
 
 # Import route decorator only (bound once, never reassigned)
@@ -422,9 +423,8 @@ def public_person_page(
 
     def _build_sort_meta(photo_id: str, pm: dict | None):
         pm = pm or {}
-        year = _parse_year((date_labels.get(photo_id) or {}).get("best_year_estimate"))
-        if year is None:
-            year = _parse_year(pm.get("date_taken"))
+        # documented capture date, else model estimate; never the scan/EXIF timestamp
+        year = capture_year(pm, date_labels.get(photo_id))
         uploaded_ts = _parse_uploaded_timestamp(pm.get("created_at") or pm.get("updated_at"))
         return {
             "year": year,
@@ -2022,9 +2022,8 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
 
     def _build_sort_meta(photo_id, pm):
         pm = pm or {}
-        year = _parse_year((date_labels.get(photo_id) or {}).get("best_year_estimate"))
-        if year is None:
-            year = _parse_year(pm.get("date_taken"))
+        # documented capture date, else model estimate; never the scan/EXIF timestamp
+        year = capture_year(pm, date_labels.get(photo_id))
         uploaded_ts = _parse_uploaded_timestamp(pm.get("created_at") or pm.get("updated_at"))
         return {
             "year": year,

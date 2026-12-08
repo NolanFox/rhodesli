@@ -21,6 +21,7 @@ from urllib.parse import quote, urlencode
 from fasthtml.common import *
 from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
+from core.photo_dates import capture_year
 from core.ui_safety import ensure_utf8_display
 
 from app.main import rt
@@ -82,6 +83,7 @@ def _timeline_eligible_photo_ids(
     start: int | None = None,
     end: int | None = None,
     collection: str = "",
+    community_scope: set[str] | None = None,
 ) -> set[str]:
     """Return photo IDs that can actually appear on the timeline for the current filters."""
 
@@ -90,6 +92,8 @@ def _timeline_eligible_photo_ids(
         photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
         year = doc.get("best_year_estimate") or doc.get("estimated_decade")
         if not photo_id or not year:
+            continue
+        if community_scope is not None and photo_id not in community_scope:
             continue
         if start and year < start:
             continue
@@ -3641,9 +3645,8 @@ def _parse_gallery_uploaded_timestamp(value) -> float | None:
 def _build_gallery_sort_meta(photo_id: str, photo_meta: dict | None, date_labels: dict) -> dict:
     """Build a stable sort meta record for person-gallery photos."""
     photo_meta = photo_meta or {}
-    year = _parse_gallery_year((date_labels.get(photo_id) or {}).get("best_year_estimate"))
-    if year is None:
-        year = _parse_gallery_year(photo_meta.get("date_taken"))
+    # documented capture date, else model estimate; never the scan/EXIF timestamp
+    year = capture_year(photo_meta, date_labels.get(photo_id))
     uploaded_ts = _parse_gallery_uploaded_timestamp(photo_meta.get("created_at") or photo_meta.get("updated_at"))
     return {
         "year": year,
@@ -3958,14 +3961,8 @@ def photo_view_content(
                     # Get photo year from date labels or photo metadata
                     date_labels = _main_mod._load_date_labels()
                     date_label = date_labels.get(photo_id, {})
-                    photo_year = date_label.get("best_year_estimate")
-                    if not photo_year:
-                        date_taken = photo.get("date_taken", "")
-                        if date_taken and len(str(date_taken)) >= 4:
-                            try:
-                                photo_year = int(str(date_taken)[:4])
-                            except (ValueError, TypeError):
-                                pass
+                    # documented capture date, else model estimate; never the scan/EXIF timestamp
+                    photo_year = capture_year(photo, date_label)
                     if photo_year:
                         age_at_photo = int(photo_year) - birth_year
 
@@ -8604,25 +8601,33 @@ def get(
         context: "on" (default) or "off" to toggle context events
         collection: collection name to filter by
     """
+    from app.browse_routes import _community_scope_failed, _expand_community_scope
+
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    community = getattr(request.state, "community", None) if request else None
+    community_photo_ids = _main_mod._get_community_photo_ids(community)
+    scope_failed = _community_scope_failed(community, community_photo_ids)
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
+    community_scope = set() if scope_failed else _expand_community_scope(community_photo_ids)
+    photo_cache = _main_mod._photo_cache or {}
     registry = _main_mod.load_registry()
     photo_reg = _main_mod.load_photo_registry()
     crop_files = _main_mod.get_crop_files()
 
     # Load data sources
-    search_docs = _main_mod._load_search_index()
-    date_labels = _main_mod._load_date_labels()
-    context_events = _main_mod._load_context_events() if context != "off" else []
+    search_docs = [] if scope_failed else _main_mod._load_search_index()
+    date_labels = {} if scope_failed else _main_mod._load_date_labels()
+    context_events = _main_mod._load_context_events() if context != "off" and not scope_failed else []
     timeline_eligible_photo_ids = _timeline_eligible_photo_ids(
         search_docs,
-        _main_mod._photo_cache or {},
+        photo_cache,
         start=start,
         end=end,
         collection=collection,
+        community_scope=community_scope,
     )
 
     # Build person lookup for filter
@@ -8672,33 +8677,22 @@ def get(
     timeline_entries = []
     for doc in search_docs:
         photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
-        best_year = doc.get("best_year_estimate")
-        decade = doc.get("estimated_decade")
-        if not best_year and not decade:
-            continue
-
-        year = best_year or decade
-        if not year:
-            continue
-
-        # Apply year range filter
-        if start and year < start:
-            continue
-        if end and year > end:
+        if photo_id not in timeline_eligible_photo_ids:
             continue
 
         # Apply person filter
         if person_photo_ids is not None and photo_id not in person_photo_ids:
             continue
 
-        # Get photo metadata
-        photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
-        filename = photo_data.get("filename", "")
-
-        # Get collection and apply collection filter
-        photo_collection = photo_data.get("collection", "")
-        if collection and photo_collection != collection:
+        decade = doc.get("estimated_decade")
+        year = doc.get("best_year_estimate") or decade
+        if not year or (start and year < start) or (end and year > end):
             continue
+
+        # Get photo metadata
+        photo_data = photo_cache.get(photo_id, {})
+        filename = photo_data.get("filename", "")
+        photo_collection = photo_data.get("collection", "")
 
         # Get date label details
         label = date_labels.get(photo_id, {})
@@ -8773,7 +8767,7 @@ def get(
     try:
         from app.event_routes import list_events as _list_life_events, EVENT_TYPE_ICONS
 
-        life_events = _list_life_events()
+        life_events = [] if scope_failed else _list_life_events()
         for le in life_events:
             year = le.get("event_year")
             if not year:
@@ -8830,10 +8824,18 @@ def get(
 
     # Build person filter options (checkboxes for multi-select)
     selected_person_ids = set(person_ids)
+    person_filter_photo_ids = timeline_eligible_photo_ids
+    if community_scope is not None:
+        # The photo registry returns registry IDs for faces in the filter options.
+        person_filter_photo_ids = timeline_eligible_photo_ids | {
+            registry_id
+            for registry_id, cache_id in (_main_mod._photo_id_aliases or {}).items()
+            if cache_id in timeline_eligible_photo_ids
+        }
     person_filter_items = _build_timeline_person_filter_items(
         confirmed,
         photo_reg,
-        timeline_eligible_photo_ids,
+        person_filter_photo_ids,
         selected_person_ids,
     )
 
@@ -8849,13 +8851,12 @@ def get(
         )
 
     # Build collection list for filter dropdown
-    all_collections = sorted(
-        set(
-            ((_main_mod._photo_cache or {}).get(pid, {}).get("collection", "") or "")
-            for pid in (_main_mod._photo_cache or {})
-        )
-    )
-    all_collections = [c for c in all_collections if c]
+    all_collections = {
+        photo.get("collection")
+        for photo_id, photo in photo_cache.items()
+        if community_scope is None or photo_id in community_scope
+    }
+    all_collections = sorted(c for c in all_collections if c)
 
     # Story header
     if len(person_identities) > 1:
@@ -9123,6 +9124,10 @@ def get(
 
         decade_sections.append(Div(marker, *cards))
 
+    # Show decades until >= 20 photo entries; the rest lazy-load from /api/timeline/more,
+    # which is community-scoped the same way (requested under the /c/{slug} prefix).
+    initial_decades = _timeline_initial_decades(decade_sections, decades_order, decades_map, limit=20)
+
     # Navigation links (matches /photos and /people pattern)
     nav_links = _main_mod._public_nav_links(active="timeline", user=user, community_slug=community_slug)
 
@@ -9239,8 +9244,7 @@ def get(
                 Div(
                     # The vertical line
                     Div(cls="timeline-line", data_testid="timeline-line"),
-                    # Show decades until we have >=20 photo entries or exhaust them
-                    *(_tl_initial := _timeline_initial_decades(decade_sections, decades_order, decades_map, limit=20)),
+                    *initial_decades,
                     # Lazy sentinel for remaining decades
                     (
                         Div(
@@ -9250,11 +9254,11 @@ def get(
                             P("Loading more decades...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                             id="timeline-lazy-sentinel",
                             cls="flex flex-col items-center py-8",
-                            hx_get=f"{nav_prefix}/api/timeline/more?offset={len(_tl_initial)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={context}&collection={_url_quote(collection or '')}",
+                            hx_get=f"{nav_prefix}/api/timeline/more?offset={len(initial_decades)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={context}&collection={_url_quote(collection or '')}",
                             hx_trigger="revealed",
                             hx_swap="outerHTML",
                         )
-                        if len(_tl_initial) < len(decade_sections)
+                        if len(initial_decades) < len(decade_sections)
                         else None
                     ),
                     # Empty state
@@ -9324,11 +9328,22 @@ def get(
     collection: str = "",
     request=None,
 ):
-    """HTMX endpoint for timeline lazy loading — returns remaining decade sections."""
+    """HTMX endpoint for timeline lazy loading — returns remaining decade sections.
+
+    Community-scoped like /timeline: the page requests it under its /c/{slug} prefix, so the
+    middleware supplies the community; a failed scope returns nothing (fail closed).
+    """
+    from app.browse_routes import _community_scope_failed, _expand_community_scope
+
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    community = getattr(request.state, "community", None) if request else None
+    community_photo_ids = _main_mod._get_community_photo_ids(community)
+    if _community_scope_failed(community, community_photo_ids):
+        return ""
 
     _main_mod._build_caches()
+    community_scope = _expand_community_scope(community_photo_ids)
     registry = _main_mod.load_registry()
     search_docs = _main_mod._load_search_index()
     date_labels = _main_mod._load_date_labels()
@@ -9386,6 +9401,8 @@ def get(
         if end and year > end:
             continue
         if person_photo_ids is not None and photo_id not in person_photo_ids:
+            continue
+        if community_scope is not None and photo_id not in community_scope:
             continue
         photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
         filename = photo_data.get("filename", "")
@@ -11623,9 +11640,8 @@ def public_photo_page(
 
     def _build_sort_meta(photo_id_value, photo_meta):
         photo_meta = photo_meta or {}
-        year = _parse_year((date_labels.get(photo_id_value) or {}).get("best_year_estimate"))
-        if year is None:
-            year = _parse_year(photo_meta.get("date_taken"))
+        # documented capture date, else model estimate; never the scan/EXIF timestamp
+        year = capture_year(photo_meta, date_labels.get(photo_id_value))
         uploaded_ts = _parse_uploaded_timestamp(photo_meta.get("created_at") or photo_meta.get("updated_at"))
         return {
             "year": year,

@@ -621,6 +621,8 @@ def _create_merge_suggestion(
 
 def _photo_metadata_display(photo: dict):
     """Display stored photo metadata fields (BE-012)."""
+    from core.photo_dates import date_taken_kind, device_timestamp
+
     metadata_fields = {
         "date_taken": "Date",
         "location": "Location",
@@ -632,10 +634,23 @@ def _photo_metadata_display(photo: dict):
     items = []
     for key, label in metadata_fields.items():
         value = photo.get(key)
+        if key == "date_taken" and date_taken_kind(value, photo) != "documented":
+            continue  # a scan/file timestamp is not the photo's date; shown separately below
         if value:
             items.append(
                 P(Span(f"{label}: ", cls="text-slate-500"), Span(str(value), cls="text-slate-300"), cls="text-xs")
             )
+    scanned = device_timestamp(photo)
+    if scanned:
+        items.append(
+            P(
+                Span("File timestamp: ", cls="text-slate-500"),
+                Span(str(scanned)[:10], cls="text-slate-400"),
+                Span(" (scanner or camera clock; for a scanned print, when it was scanned)", cls="text-slate-500"),
+                cls="text-xs",
+                data_testid="photo-digitized-date",
+            )
+        )
     if not items:
         return Span()
     return Div(*items, cls="mt-2 space-y-0.5")

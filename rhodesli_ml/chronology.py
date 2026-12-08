@@ -30,6 +30,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Iterable
 
+import re
+
 HUMAN = "human"
 MODEL = "model"
 IN_SCENE = "in_scene"
@@ -37,17 +39,48 @@ EMBEDDED = "embedded"
 UNKNOWN_ROLE = "unknown"
 
 
+_XREF = re.compile(r"@I\d+@")
+_MODEL_WORDS = re.compile(r"gemini|model|estimate|coral|predict|inferred|\bai\b", re.I)
+_DEVICE_WORDS = re.compile(r"exif|scan|date_taken|upload|file[_ ]?time|mtime", re.I)
+DOCUMENTARY_KINDS = ("gedcom", "record")
+
+
+def source_kind(source: str) -> str:
+    """Classify a claim's literal provenance. Only documentary kinds ("gedcom" with an
+    INDI xref or a "gedcom..." citation, or an explicit "record:"/"document:" citation)
+    can make a date "sourced"; model output, device/scan timestamps, admin-entered years
+    without a citation and empty or unrecognized strings never can."""
+    text = (source or "").strip()
+    if not text:
+        return "missing"
+    if "[sources disagree]" in text:
+        return "disputed"
+    if text.lower().startswith(("record:", "document:")):
+        return "record"  # an explicit human-written citation wins over keyword heuristics
+    if _DEVICE_WORDS.search(text):
+        return "device"
+    if _MODEL_WORDS.search(text):
+        return "model"
+    if "unsourced" in text.lower():
+        return "unsourced"
+    if _XREF.search(text) or text.lower().startswith("gedcom"):
+        return "gedcom"
+    if text.lower().startswith("identity_metadata"):
+        return "human_entered"
+    return "unrecognized"
+
+
 @dataclass(frozen=True)
 class DateClaim:
     year: int
     precision: str = "year"  # "exact" | "year" | "approximate" | "estimated" | "disputed"
     source: str = ""  # literal provenance, e.g. "gedcom_match:@I1@"
-    qualifier: str = ""  # "" | "about" | "before" | "after" | "between"
+    qualifier: str = ""  # "" | "about" | "before" | "after" | "between" | "unbounded"
     high: int | None = None  # upper year for "between" / disputed ranges
 
     @property
     def earliest(self) -> int | None:
-        if self.qualifier == "before":
+        if self.qualifier in ("before", "unbounded"):
             return None
         if self.qualifier == "about":
             return self.year - 2
@@ -55,7 +88,7 @@ class DateClaim:
 
     @property
     def latest(self) -> int | None:
-        if self.qualifier == "after":
+        if self.qualifier in ("after", "unbounded"):
             return None
         if self.qualifier == "about":
             return self.year + 2
@@ -64,9 +97,12 @@ class DateClaim:
         return self.year
 
     @property
+    def source_kind(self) -> str:
+        return source_kind(self.source)
+
+    @property
     def sourced(self) -> bool:
-        return (self.precision in ("exact", "year") and not self.qualifier
-                and "unsourced" not in self.source and "[sources disagree]" not in self.source)
+        return self.precision in ("exact", "year") and not self.qualifier and self.source_kind in DOCUMENTARY_KINDS
 
 
 def combine_claims(claims: list[DateClaim]) -> DateClaim | None:
@@ -84,7 +120,8 @@ def combine_claims(claims: list[DateClaim]) -> DateClaim | None:
     hi = None if any(x is None for x in highs) else max(highs)
     src = " | ".join(sorted({c.source for c in claims})) + " [sources disagree]"
     if lo is None and hi is None:
-        return DateClaim(claims[0].year, "disputed", src, "after", None)
+        # open on both sides (e.g. "BEF 1900" vs "AFT 1950"): claim no bound at all
+        return DateClaim(min(c.year for c in claims), "disputed", src, "unbounded", None)
     if lo is None:
         return DateClaim(hi, "disputed", src, "before", None)
     if hi is None:
@@ -119,6 +156,13 @@ class CaptureEstimate:
     high: int
     source: str = "model_estimate"  # never a scan/EXIF date
 
+    def __post_init__(self):
+        if source_kind(self.source) == "device":
+            raise ValueError(f"capture estimate for {self.photo_id} comes from a device/scan timestamp ({self.source}); "
+                             "scan and upload dates are not capture dates")
+        if not (self.low <= self.year <= self.high):
+            raise ValueError(f"capture estimate for {self.photo_id}: year {self.year} outside [{self.low}, {self.high}]")
+
 
 @dataclass
 class Flag:
@@ -138,7 +182,7 @@ def _claim_dict(label: str, claim: DateClaim | None) -> dict:
     if claim is None:
         return {"claim": label, "value": None}
     return {"claim": label, "year": claim.year, "precision": claim.precision, "qualifier": claim.qualifier or None,
-            "earliest": claim.earliest, "latest": claim.latest, "source": claim.source}
+            "earliest": claim.earliest, "latest": claim.latest, "source": claim.source, "source_kind": claim.source_kind}
 
 
 def _ann_dict(a: FaceAnnotation) -> dict:
@@ -311,16 +355,24 @@ def check_face_age(
         if a.apparent_age is None:
             continue
         cap, life = captures.get(a.photo_id), lifespans.get(a.identity_id)
-        if not cap or not life or not life.birth or life.birth.earliest is None:
+        if not cap or not life or not life.birth:
             continue
-        born_lo, born_hi = life.birth.earliest, life.birth.latest if life.birth.latest is not None else life.birth.earliest
-        lo_age, hi_age = cap.low - born_hi, cap.high - born_lo
-        if hi_age < 0:
+        born_lo, born_hi = life.birth.earliest, life.birth.latest
+        if born_lo is None and born_hi is None:
+            continue  # no birth bound at all
+        # Open birth bounds leave that side of the documented age open: "AFT 1900" (no latest
+        # birth) allows any younger age, "BEF 1900" (no earliest birth) any older age.
+        lo_age = cap.low - born_hi if born_hi is not None else None
+        hi_age = cap.high - born_lo if born_lo is not None else None
+        if hi_age is not None and hi_age < 0:
             continue  # handled by OUTSIDE_LIFESPAN
-        mid = max(0.0, (lo_age + hi_age) / 2)
-        tol = age_tolerance(mid)
-        if lo_age - tol <= a.apparent_age <= hi_age + tol:
+        bounded = [x for x in (lo_age, hi_age) if x is not None]
+        tol = age_tolerance(max(0.0, sum(bounded) / len(bounded)))
+        too_young = lo_age is not None and a.apparent_age < lo_age - tol
+        too_old = hi_age is not None and a.apparent_age > hi_age + tol
+        if not (too_young or too_old):
             continue
+        age_txt = f"{max(lo_age, 0) if lo_age is not None else 'any'}-{hi_age if hi_age is not None else 'open'}"
         key = ((exposure_of or {}).get(a.photo_id, a.photo_id), a.identity_id)
         if key in seen:
             seen[key].photo_ids.append(a.photo_id)
@@ -332,7 +384,7 @@ def check_face_age(
             identity_ids=[a.identity_id],
             explanation=(
                 f"Face {a.face_id} looks about {a.apparent_age:.0f} ({a.apparent_age_source}); documented age at the "
-                f"estimated capture {cap.low}-{cap.high} is {max(lo_age, 0)}-{hi_age} (tolerance {tol:.0f}y)."
+                f"estimated capture {cap.low}-{cap.high} is {age_txt} (tolerance {tol:.0f}y)."
             ),
             evidence=[_ann_dict(a), _claim_dict("birth", life.birth),
                       {"claim": "apparent_age", "value": a.apparent_age, "source": a.apparent_age_source},
@@ -405,8 +457,6 @@ def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> Da
     text = str(raw).strip().upper()
     if not text:
         return None
-    import re
-
     years = [int(y) for y in re.findall(r"(1[5-9]\d\d|20\d\d)", text)]
     if not years:
         return None
@@ -418,6 +468,8 @@ def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> Da
         return DateClaim(years[0], "approximate", source, "after")
     if text.startswith(("ABT", "EST", "CAL", "ABOUT", "C.", "CA ", "CIRCA")):
         return DateClaim(years[0], "approximate", source, "about")
+    if len(years) >= 2 and re.fullmatch(r"\s*\d{4}\s*[-\u2013/]\s*\d{4}\s*", text):
+        return DateClaim(min(years[:2]), "approximate", source, "between", max(years[:2]))
     if re.search(r"\b\d{1,2}\s+[A-Z]{3,9}\s+\d{4}\b", text):
         return DateClaim(years[0], "exact", source)
     return DateClaim(years[0], default_precision, source)

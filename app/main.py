@@ -61,6 +61,7 @@ from starlette.responses import FileResponse, HTMLResponse
 project_root = Path(__file__).resolve().parent.parent
 # sys.path already inserted at line 25 — duplicate removed (Session 128)
 
+from core.photo_dates import capture_year
 from core.registry import IdentityRegistry, IdentityState
 from core.config import (
     HOST,
@@ -2618,7 +2619,8 @@ def _save_ground_truth_birth_year(
         if not pm:
             continue
         label = labels.get(pid, {})
-        photo_year = label.get("best_year_estimate") or pm.get("date_taken", "")[:4]
+        # documented capture date, else model estimate; never the scan/EXIF timestamp
+        photo_year = capture_year(pm, label)
         if photo_year:
             try:
                 py = int(str(photo_year)[:4])

@@ -855,7 +855,9 @@ def process_single_image(
         if exif_data:
             exif_metadata = {}
             if "date_taken" in exif_data:
-                exif_metadata["date_taken"] = exif_data["date_taken"]
+                # The file's clock (scanner or camera), kept as-is. For a scanned print it is the
+                # SCAN date, so it is never stored as the photo's capture date (``date_taken``).
+                exif_metadata["exif_datetime"] = exif_data["date_taken"]
             if "camera" in exif_data:
                 exif_metadata["camera"] = exif_data["camera"]
             if "gps_lat" in exif_data and "gps_lon" in exif_data:

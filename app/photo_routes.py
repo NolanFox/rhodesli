@@ -496,6 +496,7 @@ def post(
     metadata = {}
     if date_taken.strip():
         metadata["date_taken"] = date_taken.strip()
+        metadata["date_taken_source"] = "human"
     if location.strip():
         metadata["location"] = location.strip()
     if caption.strip():

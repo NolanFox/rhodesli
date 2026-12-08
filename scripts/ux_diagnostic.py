@@ -19,6 +19,7 @@ import re
 import time
 from urllib.parse import urljoin, urlparse
 
+CDN_HOSTS = ("cdn.jsdelivr.net", "cdn.tailwindcss.com", "unpkg.com", "d3js.org", "fonts.googleapis.com", "fonts.gstatic.com")
 MUTATING = re.compile(r"confirm|reject|skip|reset|logout|delete|merge|upload|download|approve|undo|/auth/|login|signup|create-archive", re.I)
 
 PAGE_PROBE_JS = """
@@ -53,7 +54,7 @@ def discover_ids(page, base):
     for list_path, pat, key in (("/people", r"/person/[^\"'?#/]+$", "person"), ("/photos", r"/photo/[^\"'?#/]+$", "photo"),
                                 ("/collections", r"/collection/[^\"'?#/]+$", "collection")):
         try:
-            page.goto(urljoin(base, list_path), wait_until="domcontentloaded", timeout=30000)
+            page.goto(urljoin(base, list_path.lstrip("/")), wait_until="domcontentloaded", timeout=30000)
             hrefs = page.eval_on_selector_all("a[href]", "els => els.map(e => e.getAttribute('href'))")
             for h in hrefs:
                 if h and re.search(pat, h):
@@ -73,6 +74,10 @@ def main() -> None:
     ap.add_argument("--shots")
     ap.add_argument("--max-links", type=int, default=200)
     ap.add_argument("--allow-remote", action="store_true", help="permit a non-loopback base (e.g. a staging host)")
+    ap.add_argument("--allow-cdn", action="store_true",
+                    help="let the page load its own static CDN dependencies (Tailwind, htmx, fonts, d3, leaflet) "
+                         "so layout and interactions are faithful; GET-only, hosts listed in CDN_HOSTS")
+    ap.add_argument("--paths", help="comma-separated paths to visit instead of the default list")
     args = ap.parse_args()
     base = args.base.rstrip("/") + "/"
     host = urlparse(base).hostname or ""
@@ -90,7 +95,10 @@ def main() -> None:
         blocked = []
 
         def same_origin_only(route):
+            req_host = urlparse(route.request.url).hostname or ""
             if route.request.url.startswith(origin) or route.request.url.startswith("data:"):
+                route.continue_()
+            elif args.allow_cdn and route.request.method == "GET" and req_host in CDN_HOSTS:
                 route.continue_()
             else:
                 blocked.append(route.request.url[:100])
@@ -104,6 +112,13 @@ def main() -> None:
         paths = ["/", "/people", "/photos", "/collections", "/timeline", "/map", "/tree", "/events", "/tools",
                  "/tools/search", "/compare", "/discoveries", "/about", "/help", "/c/fox-family", "/c/rhodes"]
         paths += [ids[k] for k in ("person", "photo", "collection") if k in ids]
+        if args.paths:
+            paths = [x.strip() for x in args.paths.split(",") if x.strip()]
+        # Community-scoped surfaces (both archives), the routes real visitors land on.
+        for slug in (() if args.paths else ("rhodes", "fox-family")):
+            paths += [f"/c/{slug}/{sub}" for sub in ("people", "photos", "collections", "timeline")]
+            cids = discover_ids(probe, base + f"c/{slug}/")
+            paths += [cids[k] for k in ("person", "photo", "collection") if k in cids and cids[k] not in paths]
         all_links = set()
         for label, ctx in (("desktop", dctx), ("iphone13", mctx)):
             page = ctx.new_page()

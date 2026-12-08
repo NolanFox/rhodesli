@@ -180,11 +180,42 @@ def _collection_from_slug(slug: str, collections: dict) -> str:
     return ""
 
 
-def _get_collections_data():
-    """Build collection metadata from photo_index."""
+def _expand_community_scope(community_photo_ids: set | None) -> set | None:
+    """Community membership rows carry registry/photo_index IDs, while collection data
+    may use SHA256 filename IDs; add each member's alias so either form matches."""
+    if community_photo_ids is None:
+        return None
+    aliases = _main_mod._photo_id_aliases or {}
+    return set(community_photo_ids) | {aliases[pid] for pid in community_photo_ids if pid in aliases}
+
+
+def _photo_in_community_scope(photo: dict, scope: set | None) -> bool:
+    """True when a photo belongs to the (expanded) community scope; None = no scoping."""
+    if scope is None:
+        return True
+    pid = photo.get("photo_id", "")
+    if pid in scope:
+        return True
+    alias = (_main_mod._photo_id_aliases or {}).get(pid)
+    return bool(alias and alias in scope)
+
+
+def _get_collections_data(community: dict | None = None):
+    """Build collection metadata from photo_index, scoped to ``community`` when given.
+
+    A community archive lists only collections that hold its own photos (and counts
+    only those photos). When the scope cannot be computed while Supabase is reachable
+    (transient error) it fails closed with no collections, never the unscoped corpus.
+    """
     photo_reg = _main_mod.load_photo_registry()
     registry = _main_mod.load_registry()
     photos = photo_reg.list_photos() if hasattr(photo_reg, "list_photos") else []
+    community_photo_ids = _main_mod._get_community_photo_ids(community) if community is not None else None
+    if _community_scope_failed(community, community_photo_ids):
+        return {}
+    if community_photo_ids is not None:
+        _main_mod._build_caches()  # photo-id aliases for the membership check
+    scope = _expand_community_scope(community_photo_ids)
 
     # Fall back to raw photo_index if list_photos not available
     if not photos:
@@ -201,6 +232,8 @@ def _get_collections_data():
 
     collections = {}
     for photo in photos:
+        if not _photo_in_community_scope(photo, scope):
+            continue
         col_name = photo.get("collection", "") or photo.get("source", "")
         if not col_name:
             continue
@@ -1676,8 +1709,9 @@ def get(sess=None, request=None):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    community = getattr(request.state, "community", None) if request else None
 
-    collections = _get_collections_data()
+    collections = _get_collections_data(community)
 
     # Build collection cards
     cards = []
@@ -1770,14 +1804,43 @@ def get(sess=None, request=None):
     )
 
 
+COLLECTION_PAGE_SIZE = 48  # divisible by the 1/2/3/4-column grid
+
+
+def _collection_more_button(nav_prefix: str, slug: str, shown: int, total: int):
+    """'Show more photos' control: htmx appends the next batch in place; without JS the
+    plain link reloads the page showing one more batch (no content is ever unreachable)."""
+    if shown >= total:
+        return None
+    next_page = shown // COLLECTION_PAGE_SIZE + 1
+    remaining = total - shown
+    return A(
+        f"Show {min(COLLECTION_PAGE_SIZE, remaining)} more photos ({shown} of {total} shown)",
+        href=f"{nav_prefix}/collection/{slug}?page={next_page}",
+        hx_get=f"{nav_prefix}/collection/{slug}?page={next_page}&partial=1",
+        hx_target="this",
+        hx_swap="outerHTML",
+        hx_push_url="false",
+        cls="col-span-full block text-center px-5 py-4 min-h-[48px] bg-slate-800/70 hover:bg-slate-700 text-slate-200 text-sm rounded-lg border border-slate-700/60 transition-colors",
+        data_testid="collection-show-more",
+    )
+
+
 @rt("/collection/{slug}")
-def get(slug: str, sess=None, request=None):
-    """Collection detail page — shareable view of all photos in a collection."""
+def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
+    """Collection detail page — shareable view of all photos in a collection.
+
+    Photos render in batches of COLLECTION_PAGE_SIZE (a 636-photo collection used to put
+    every image and tap target on one mobile page). ``page=N`` shows the first N batches;
+    ``partial=1`` (htmx) returns only batch N plus the next "show more" control.
+    """
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    community = getattr(request.state, "community", None) if request else None
 
-    collections = _get_collections_data()
+    # Scoped: another archive's collection is "not found" here rather than shown.
+    collections = _get_collections_data(community)
     col_name = _collection_from_slug(slug, collections)
 
     if not col_name or col_name not in collections:
@@ -1804,9 +1867,15 @@ def get(slug: str, sess=None, request=None):
     photos = col["photos"]
     registry = _main_mod.load_registry()
 
-    # Build photo grid
+    page = max(1, int(page or 1))
+    total_photos = len(photos)
+    batch_start = (page - 1) * COLLECTION_PAGE_SIZE if partial else 0
+    shown = min(page * COLLECTION_PAGE_SIZE, total_photos)
+    page_photos = photos[batch_start:shown]
+
+    # Build photo grid (only the photos being shown)
     photo_cards = []
-    for photo in photos:
+    for photo in page_photos:
         photo_path = photo.get("path", "")
         photo_id = photo.get("photo_id", "")
         if not photo_path:
@@ -1852,6 +1921,11 @@ def get(slug: str, sess=None, request=None):
                 data_testid="collection-photo",
             )
         )
+
+    more_button = _collection_more_button(nav_prefix, slug, shown, total_photos)
+    if partial:
+        # htmx fragment: the next batch of cards plus the next control, swapped in place
+        return (*photo_cards, more_button) if more_button else tuple(photo_cards)
 
     # People in this collection
     people_in_collection = set()
@@ -1987,7 +2061,9 @@ def get(slug: str, sess=None, request=None):
                 # Photo grid
                 Div(
                     *photo_cards,
+                    more_button,
                     cls="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3",
+                    data_testid="collection-photo-grid",
                 ),
                 # People section
                 people_section,

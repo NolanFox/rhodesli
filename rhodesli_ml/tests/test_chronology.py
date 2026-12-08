@@ -166,3 +166,68 @@ def test_duplicate_exposure_dates_must_agree():
     assert len(flags) == 1 and flags[0].kind == "DUPLICATE_DATE_SPREAD"
     assert "do not overlap" in flags[0].explanation
     assert check_duplicate_capture_dates({"E1": ["p1", "p3"]}, caps) == []  # 1919 vs 1920 within spread
+
+
+# --- phase 2 repairs: source validation and open-ended dates -------------------------
+
+from rhodesli_ml.chronology import combine_claims, source_kind  # noqa: E402
+
+
+def test_source_kind_classifies_provenance():
+    assert source_kind("gedcom_match @I132127402574@") == "gedcom"
+    assert source_kind("identity_metadata.birth_date_full @I1@") == "gedcom"
+    assert source_kind("record: Declaration of Intention No. 483581 (1941)") == "record"
+    assert source_kind("identity_metadata.birth_year (admin_review_49B)") == "human_entered"
+    assert source_kind("gemini_date_label (estimate)") == "model"
+    assert source_kind("photo_index.date_taken (EXIF)") == "device"
+    assert source_kind("") == "missing"
+    assert source_kind("x") == "unrecognized"
+
+
+def test_empty_or_unrecognized_source_is_not_sourced():
+    """Regression: an empty source string used to count as sourced."""
+    assert not DateClaim(1937, "year", "").sourced
+    assert not DateClaim(1937, "year", "x").sourced
+    assert not DateClaim(1937, "year", "identity_metadata.birth_year (admin_review_49B)").sourced
+    assert not DateClaim(1937, "year", "gemini birth estimate").sourced
+    assert DateClaim(1937, "year", "gedcom_match @I1@").sourced
+    assert DateClaim(1937, "exact", "record: NYC death certificate 1937-123").sourced
+
+
+def test_unsourced_dates_cannot_make_a_strong_flag():
+    lives = {"A": Lifespan("A", death=DateClaim(1937, "year", "")), "B": Lifespan("B", birth=DateClaim(1941, "year", ""))}
+    flags = audit([ann("f1", "p1", "A"), ann("f2", "p1", "B")], lives)
+    assert flags and flags[0].severity == "review"
+    assert any("unsourced" in f.explanation for f in flags)
+
+
+def test_capture_estimate_refuses_scan_dates_and_bad_ranges():
+    import pytest
+
+    with pytest.raises(ValueError):
+        CaptureEstimate("p1", 2013, 2013, 2013, source="photo_index.date_taken (EXIF scan)")
+    with pytest.raises(ValueError):
+        CaptureEstimate("p1", 1960, 1920, 1930, source="gemini_date_label (estimate)")
+
+
+def test_both_sides_open_disagreement_claims_no_bound():
+    c = combine_claims([parse_year_claim("BEF 1900", source="gedcom:a"), parse_year_claim("AFT 1950", source="gedcom:b")])
+    assert c.precision == "disputed" and c.earliest is None and c.latest is None and not c.sourced
+
+
+def test_face_age_respects_open_birth_bounds():
+    caps = {"p1": CaptureEstimate("p1", 1960, 1958, 1962)}
+    # "AFT 1900": the person may have been born much later, so a young face is consistent.
+    after = {"A": Lifespan("A", birth=parse_year_claim("AFT 1900", source="gedcom:A"))}
+    assert not audit([ann("f1", "p1", "A", age=20)], after, caps)
+    # but an old face is still impossible (born no earlier than 1900 -> at most 62 in 1962)
+    assert audit([ann("f1", "p1", "A", age=95)], after, caps)
+    # "BEF 1900": born by 1900 -> at least 58 in 1958, so a child face is flagged
+    before = {"A": Lifespan("A", birth=parse_year_claim("BEF 1900", source="gedcom:A"))}
+    assert audit([ann("f1", "p1", "A", age=8)], before, caps)
+    assert not audit([ann("f1", "p1", "A", age=90)], before, caps)
+
+
+def test_parse_plain_year_range_is_between():
+    c = parse_year_claim("1905-1910", source="s")
+    assert c.qualifier == "between" and c.earliest == 1905 and c.latest == 1910
