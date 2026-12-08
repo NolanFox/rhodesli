@@ -166,6 +166,7 @@ def main() -> None:
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--cache", type=Path, help="face_crop_cache npz for duplicate-exposure grouping")
     ap.add_argument("--out", required=True, type=Path, help="detailed LOCAL report (not for git)")
+    ap.add_argument("--photo-years", type=Path, help="CORAL photo-year JSON to date photos without a Gemini label")
     ap.add_argument("--inject", type=int, default=0, help="plant N synthetic non-overlapping lifespans on real co-present pairs and report recall")
     args = ap.parse_args()
 
@@ -179,6 +180,15 @@ def main() -> None:
     exposure_of = exposure_map_from_cache(args.cache, d, face_to_photo)
 
     flags = ch.audit(anns, lifespans, caps, exposure_of=exposure_of)
+    members: dict[str, list[str]] = {}
+    for photo, exp in exposure_of.items():
+        members.setdefault(exp, []).append(photo)
+    coral = {}
+    if args.photo_years and args.photo_years.exists():
+        for key, rec in json.load(open(args.photo_years)).items():
+            y = int(round(rec["expected_year"]))
+            coral[key] = ch.CaptureEstimate(key, y, y - 5, y + 5, source="coral_decade_model (estimate)")
+    flags += ch.check_duplicate_capture_dates(members, {**coral, **caps})
     n_dup_photos = sum(1 for k, v in exposure_of.items() if k != v)
     report = {
         "inputs": {
@@ -189,6 +199,7 @@ def main() -> None:
             "annotations_with_apparent_age": sum(a.apparent_age is not None for a in anns),
             "photos_with_capture_estimate": len(caps),
             "photos_collapsed_as_duplicate_exposures": n_dup_photos,
+            "multi_photo_exposure_groups": sum(1 for v in members.values() if len(v) > 1),
         },
         "source_disagreements": disagreements,
         "flag_counts": dict(Counter(f"{f.kind}/{f.severity}" for f in flags)),

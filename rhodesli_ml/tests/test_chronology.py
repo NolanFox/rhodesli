@@ -13,6 +13,7 @@ from rhodesli_ml.chronology import (
     age_tolerance,
     audit,
     check_copresence,
+    check_duplicate_capture_dates,
     lifespans_conflict,
     parse_year_claim,
 )
@@ -111,3 +112,12 @@ def test_parse_year_claim_precision():
     assert parse_year_claim("1937", source="s").year == 1937
     assert parse_year_claim("", source="s") is None
     assert parse_year_claim(None, source="s") is None
+
+
+def test_duplicate_exposure_dates_must_agree():
+    caps = {"p1": CaptureEstimate("p1", 1919, 1915, 1925), "p2": CaptureEstimate("p2", 1935, 1930, 1940),
+            "p3": CaptureEstimate("p3", 1920, 1918, 1922)}
+    flags = check_duplicate_capture_dates({"E1": ["p1", "p2"], "E2": ["p3"]}, caps)
+    assert len(flags) == 1 and flags[0].kind == "DUPLICATE_DATE_SPREAD"
+    assert "do not overlap" in flags[0].explanation
+    assert check_duplicate_capture_dates({"E1": ["p1", "p3"]}, caps) == []  # 1919 vs 1920 within spread

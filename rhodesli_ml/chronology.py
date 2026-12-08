@@ -304,6 +304,40 @@ def audit(
     return flags
 
 
+def check_duplicate_capture_dates(
+    exposure_members: dict[str, list[str]],
+    captures: dict[str, CaptureEstimate],
+    *,
+    max_spread: int = 5,
+) -> list[Flag]:
+    """Photos grouped as one exposure or one sitting (rescans, crops, reprints, or
+    near-identical frames of one studio session) share one capture date. Flag
+    groups whose stored estimates disagree by more than ``max_spread`` years, and
+    report the intersection of their ranges as the consistent window."""
+    flags = []
+    for exposure, photos in exposure_members.items():
+        dated = [captures[p] for p in photos if p in captures]
+        if len(dated) < 2:
+            continue
+        years = [c.year for c in dated]
+        if max(years) - min(years) <= max_spread:
+            continue
+        lo, hi = max(c.low for c in dated), min(c.high for c in dated)
+        window = f"{lo}-{hi}" if lo <= hi else "none (ranges do not overlap)"
+        flags.append(Flag(
+            kind="DUPLICATE_DATE_SPREAD",
+            severity="review",
+            photo_ids=sorted(photos),
+            identity_ids=[],
+            explanation=(f"{len(dated)} photos grouped as one exposure or sitting carry capture estimates "
+                         f"{sorted(years)}; one sitting has one capture date. Range intersection: {window}."),
+            evidence=[{"claim": "capture_estimate", "photo_id": c.photo_id, "year": c.year,
+                       "range": [c.low, c.high], "source": c.source} for c in dated],
+            suggested_next_check="Confirm the photos are one exposure or sitting, then date them once from the best-preserved copy.",
+        ))
+    return flags
+
+
 def parse_year_claim(raw, *, source: str, default_precision: str = "year") -> DateClaim | None:
     """Parse GEDCOM-ish year strings: '1937', 'ABT 1937', 'BEF 1940', '12 MAR 1937'."""
     if raw is None:

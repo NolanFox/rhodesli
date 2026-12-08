@@ -2973,3 +2973,58 @@ provenance evidence exactly as hand-assembled.
 the assembler is imported standalone. Fine inside the running app; the offline nightly runner (W1-S8)
 must load `app.main` first OR the GEDCOM read should be decoupled to a direct `gedcom_individuals`
 query.
+
+## AD-253: Exposure-separated identity benchmark with an age-gap holdout is the gate for matcher changes (photo-intel 2026-12-08)
+
+**Date:** 2026-12-08 · **Campaign:** photo-intel-2026-12-08 (offline) · **Affects:** `rhodesli_ml/evaluation/identity_benchmark.py`, `rhodesli_ml/evaluation/face_crop_cache.py`, `scripts/run_identity_benchmark.py`
+
+**Context:** AD-224's 0-of-470 result was measured on a benchmark that dropped every query whose
+true identity was outside the baseline top-5, counted model candidates as ground truth, and never
+separated rescans or same-sitting frames. With those fixed, natural labels still hide the hard
+cases, because almost every query has a near-age photo of the same person.
+
+**Decision:** Any matcher, recognizer, score-normalization or threshold change must be compared on
+this protocol before it can be proposed for production:
+1. Ground truth = human anchors of CONFIRMED identities only.
+2. Exposure/sitting groups: same photo, or embedding cosine >= 0.85 with aligned-crop correlation
+   >= 0.90, or cosine >= 0.97. Calibrated on the two duplicate pairs verified non-biometrically on
+   2026-12-07; a query never sees its own group.
+3. Full-gallery closed-set identification (misses counted) plus open-set probes (single-exposure
+   identities withheld) reported as DIR at fixed FPIR.
+4. **Age-gap holdout**: withhold same-person gallery photos within 10/20/30 estimated years of the
+   query (Gemini year, else CORAL decade model). Report the >=20y and >=30y slices.
+5. Identity-level cluster bootstrap CIs and paired deltas; pre-registered identity-hash dev/test split.
+
+**Evidence:** production rank-1 97.3% on natural labels, 89.4% (>=20y), 58.7% (>=30y; CI 44-93).
+Shortlist-filtered (legacy) protocol: 98.8%. Label-shuffle control: 19.0%.
+
+**Rejected:** reusing `build_shadow_dataset` (filters misses); pooled face-level CIs (one identity
+holds 241 of 635 anchors); InsightFace genderage for age slices (no anchor predicted under 21).
+
+**Limits:** 9-11 identities carry the >=20y slices; years are model estimates; the snapshot is
+2026-03-31 and may be stale relative to Postgres.
+
+## AD-254: Chronology and sitting-level provenance checks run offline as review flags (issue #16)
+
+**Date:** 2026-12-08 · **Affects:** `rhodesli_ml/chronology.py`, `scripts/audit_chronology.py`
+
+**Decision:** Deterministic, read-only checks emit nonblocking flags with literal provenance for
+every claim: CO_PRESENCE (non-overlapping lifespans of co-present subjects, no photo date needed),
+OUTSIDE_LIFESPAN and per-face FACE_AGE (model estimates, always "review"), and
+DUPLICATE_DATE_SPREAD (one exposure or sitting must have one capture date). Severity is "strong"
+only for human annotations of in-scene subjects with sourced year-or-better dates;
+model-inferred embedded portraits (stored Gemini face alignments) downgrade to "explained";
+duplicate exposures collapse to one flag. `photo_index.date_taken` is a scan/EXIF date and is never
+used as a capture date. Lifespans merge GEDCOM-derived full dates, `gedcom_matches.json` and
+metadata year fields, and a record whose own claims disagree is reported, not silently reconciled.
+
+**Evidence (snapshot 2026-03-31):** 54 identities with lifespans, 0 co-presence conflicts,
+2 OUTSIDE_LIFESPAN, 6 FACE_AGE, 10 DUPLICATE_DATE_SPREAD (one studio sitting estimated
+1943-1970), 9 self-contradictory birth records (all `admin_review_49B` years 1-4 years off the GEDCOM
+full date). Synthetic injection on real co-present pairs: 50/50 recovered.
+
+**Rejected:** the legacy auditor's nearest-age-of-any-face rule; treating model candidates as
+annotations; a new inference service.
+
+**Not yet done:** incremental triggers in the app and an admin review surface (needs the app awake
+and browser verification).
