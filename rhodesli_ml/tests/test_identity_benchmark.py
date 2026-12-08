@@ -133,3 +133,22 @@ def test_dir_at_fpir_threshold_from_probes():
     opened = [ib.QueryResult(9, "R", None, "P", d, None, 2.0) for d in (0.9, 1.0, 1.1, 1.2)]
     out = ib.dir_at_fpir(closed, opened, 0.0)
     assert out["threshold"] == 0.9 and out["dir"] == 0.5 and out["achieved_fpir"] == 0.0
+
+
+def test_query_vector_substitution_matches_row_query():
+    emb, labels, photos = make_fixture()
+    groups, _ = ib.build_exposure_groups(photos, emb)
+    bench = ib.Benchmark(emb=emb, labels=labels, groups=groups, gallery_rows=np.arange(6))
+    a, b = bench.query(1), bench.query(1, vector=emb[1])
+    assert (a.true_rank, a.best_identity) == (b.true_rank, b.best_identity)
+    assert abs(a.best_distance - b.best_distance) < 1e-6
+
+
+def test_degradations_are_deterministic_and_shape_preserving():
+    from rhodesli_ml.evaluation.degradation import KINDS, degrade
+
+    crop = (np.random.default_rng(1).random((112, 112, 3)) * 255).astype(np.uint8)
+    for kind in KINDS:
+        out = degrade(crop, kind, seed=3)
+        assert out.shape == (112, 112, 3) and out.dtype == np.uint8
+        assert np.array_equal(out, degrade(crop, kind, seed=3))

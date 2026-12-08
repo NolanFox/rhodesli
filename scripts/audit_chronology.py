@@ -130,11 +130,43 @@ def exposure_map_from_cache(cache_path: Path | None, data_dir: Path, face_to_pho
     return {key: rep[int(g)] for key, g in zip(photo_keys, groups)}
 
 
+def injection_recall(anns, lifespans, exposure_of, n: int, seed: int = 5) -> dict:
+    """Plant synthetic lifespans that cannot overlap on real co-present human pairs
+    (one pair per exposure) and measure how many the full data path flags."""
+    import random
+
+    by_photo: dict[str, list] = {}
+    for a in anns:
+        if a.provenance == ch.HUMAN:
+            by_photo.setdefault(a.photo_id, []).append(a)
+    pairs, seen_exposures = [], set()
+    for pid, group in sorted(by_photo.items()):
+        ids = sorted({a.identity_id for a in group})
+        exp = exposure_of.get(pid, pid)
+        if len(ids) >= 2 and exp not in seen_exposures:
+            seen_exposures.add(exp)
+            pairs.append((pid, ids[0], ids[1]))
+    rng = random.Random(seed)
+    picked = rng.sample(pairs, min(n, len(pairs)))
+    hits = 0
+    for pid, a, b in picked:
+        planted = dict(lifespans)
+        planted[a] = ch.Lifespan(a, birth=ch.DateClaim(1850, "year", "synthetic"), death=ch.DateClaim(1900, "year", "synthetic"))
+        planted[b] = ch.Lifespan(b, birth=ch.DateClaim(1910, "year", "synthetic"), death=None)
+        scope = {p for p in by_photo if exposure_of.get(p, p) == exposure_of.get(pid, pid)}
+        flags = ch.audit(anns, planted, {}, exposure_of=exposure_of, scope_photo_ids=scope)
+        if any(f.kind == "CO_PRESENCE" and set(f.identity_ids) == {a, b} and f.severity in ("strong", "strong_role_unverified", "explained") for f in flags):
+            hits += 1
+    return {"planted": len(picked), "recovered": hits, "recall": hits / len(picked) if picked else None,
+            "eligible_exposures_with_2plus_human_identities": len(pairs)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", required=True, type=Path)
     ap.add_argument("--cache", type=Path, help="face_crop_cache npz for duplicate-exposure grouping")
     ap.add_argument("--out", required=True, type=Path, help="detailed LOCAL report (not for git)")
+    ap.add_argument("--inject", type=int, default=0, help="plant N synthetic non-overlapping lifespans on real co-present pairs and report recall")
     args = ap.parse_args()
 
     d = args.data_dir
@@ -162,10 +194,12 @@ def main() -> None:
         "flag_counts": dict(Counter(f"{f.kind}/{f.severity}" for f in flags)),
         "flags": [f.to_dict() for f in flags],
     }
+    if args.inject:
+        report["injection_test"] = injection_recall(anns, lifespans, exposure_of, args.inject)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps({"inputs": report["inputs"], "source_disagreements": len(disagreements),
-                      "flag_counts": report["flag_counts"]}, indent=1))
+                      "flag_counts": report["flag_counts"], "injection_test": report.get("injection_test")}, indent=1))
 
 
 if __name__ == "__main__":

@@ -189,3 +189,36 @@ if __name__ == "__main__":  # pragma: no cover - CLI entry
     ap.add_argument("--limit", type=int)
     args = ap.parse_args()
     print(json.dumps(build_cache(Path(args.embeddings), Path(args.repo_root), Path(args.out), limit=args.limit)))
+
+
+def apparent_ages(embeddings_path: Path, repo_root: Path, rows: list[int]) -> np.ndarray:
+    """InsightFace genderage apparent age for selected rows (NaN when unreadable).
+
+    Uses the attribute head's own bbox-centred crop from the original image, as
+    InsightFace does at inference. Apparent age is a model estimate: it defines
+    evaluation slices only, never an identity or a documented age.
+    """
+    import cv2
+    from insightface.app.common import Face
+    from insightface.model_zoo import get_model
+
+    model = get_model(str(Path.home() / ".insightface" / "models" / "buffalo_l" / "genderage.onnx"),
+                      providers=["CPUExecutionProvider"])
+    model.prepare(ctx_id=-1)
+    entries = np.load(embeddings_path, allow_pickle=True)
+    index = build_basename_index([repo_root / "raw_photos", repo_root / "uploads"])
+    out = np.full(len(entries), np.nan, dtype=np.float32)
+    by_image: dict[str, list[int]] = {}
+    for i in rows:
+        path = resolve_image_path(entries[i], repo_root, index)
+        if path:
+            by_image.setdefault(path, []).append(i)
+    for path, idxs in by_image.items():
+        img = cv2.imread(path)
+        if img is None:
+            continue
+        for i in idxs:
+            face = Face(bbox=np.asarray(entries[i]["bbox"], dtype=np.float32))
+            _gender, age = model.get(img, face)
+            out[i] = float(age)
+    return out

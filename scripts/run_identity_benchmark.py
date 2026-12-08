@@ -152,9 +152,16 @@ def main() -> None:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--extra-emb", action="append", default=[], help="name=path.npy (n x d, row-aligned)")
     ap.add_argument("--per-query-out", type=Path)
+    ap.add_argument("--photo-years", type=Path, help="JSON photo_key -> {expected_year} from the CORAL date model; fills photos without a Gemini label")
     args = ap.parse_args()
 
     face_ids, rows, labels, candidate_of, photo_keys, years, births = load_snapshot(args.data_dir)
+    year_source = {k: "gemini_label" for k in years}
+    if args.photo_years:
+        for key, rec in json.load(open(args.photo_years)).items():
+            if key not in years:
+                years[key] = int(round(rec["expected_year"]))
+                year_source[key] = "coral_model"
     cache = np.load(args.cache, allow_pickle=True)
     status = cache["status"]
     stored = l2n(np.stack([r["mu"] for r in rows]).astype(np.float32))
@@ -213,6 +220,7 @@ def main() -> None:
             "n_closed_set_queries": len(closed_q),
             "n_open_set_probes": len(open_q),
             "n_photos_with_estimated_year": len(years),
+            "year_sources": dict(__import__("collections").Counter(year_source.values())),
             "n_identities_with_documented_birth": len(births),
             "cache_detection_status": {s: int((status == s).sum()) for s in np.unique(status)},
             "low_quality_norm_cut": low_cut,
@@ -261,6 +269,18 @@ def main() -> None:
     sb = ib.Benchmark(emb=stored, labels=shuffled, groups=groups, gallery_rows=anchors)
     sq = ib.eligible_closed_set_queries(shuffled, groups, anchors)
     receipt["controls"]["label_shuffle_rank1"] = ib.rank1([sb.query(q) for q in sq])
+    # Production also scores against model-proposed candidate faces (extract_face_ids
+    # includes candidate_ids). Same anchor queries, gallery widened with candidates.
+    prod_labels = labels.copy()
+    cand_rows = np.where((candidate_of != "") & redetected)[0]
+    prod_labels[cand_rows] = candidate_of[cand_rows]
+    prod_gallery = np.where(prod_labels != "")[0]
+    pb = ib.Benchmark(emb=stored, labels=prod_labels, groups=groups, gallery_rows=prod_gallery)
+    prod_res = [pb.query(q) for q in closed_q]
+    receipt["controls"]["gallery_with_model_candidates"] = {
+        "rank1": ib.rank1(prod_res), "n_candidate_faces_added": int(len(cand_rows)),
+        "delta_vs_anchor_only": ib.paired_bootstrap_delta(per_query["C0_production_stored"], prod_res, ib.rank1, n_boot=500),
+    }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(receipt, indent=2, default=float))

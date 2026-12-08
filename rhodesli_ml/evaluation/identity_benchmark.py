@@ -64,8 +64,8 @@ def build_exposure_groups(
     crops_gray: np.ndarray | None = None,
     candidate_mask: np.ndarray | None = None,
     emb_cos_alone: float = 0.97,
-    emb_cos_joint: float = 0.90,
-    crop_corr_joint: float = 0.85,
+    emb_cos_joint: float = 0.85,
+    crop_corr_joint: float = 0.90,
 ) -> tuple[np.ndarray, list[tuple[int, int, str]]]:
     """Group face rows that come from one physical exposure.
 
@@ -159,7 +159,9 @@ class Benchmark:
     weights: np.ndarray | None = None  # per-row quality weights for prototype mode
     prototype: bool = False  # score = distance to quality-weighted identity prototype
 
-    def query(self, q: int, *, drop_identity: str | None = None) -> QueryResult:
+    def query(self, q: int, *, drop_identity: str | None = None, vector: np.ndarray | None = None) -> QueryResult:
+        """Score row ``q`` (or a substitute ``vector`` for row q, e.g. a degraded
+        re-embedding) against the gallery, excluding q's exposure group."""
         g = self.gallery_rows
         g = g[(self.groups[g] != self.groups[q]) & (g != q)]
         if drop_identity is not None:
@@ -172,9 +174,14 @@ class Benchmark:
                 rows = g[labs == ident]
                 proto = (w[rows, None] * self.emb[rows]).sum(axis=0)
                 proto /= max(np.linalg.norm(proto), 1e-8)
-                per_identity[str(ident)] = float(np.linalg.norm(proto - self.emb[q]))
+                per_identity[str(ident)] = float(np.linalg.norm(proto - (self.emb[q] if vector is None else vector)))
         else:
-            d = self.dist[q, g] if self.dist is not None else np.linalg.norm(self.emb[g] - self.emb[q], axis=1)
+            if vector is not None:
+                d = np.linalg.norm(self.emb[g] - vector, axis=1)
+            elif self.dist is not None:
+                d = self.dist[q, g]
+            else:
+                d = np.linalg.norm(self.emb[g] - self.emb[q], axis=1)
             for ident in np.unique(labs):
                 per_identity[str(ident)] = self.aggregator(d[labs == ident])
         ranked = sorted(per_identity.items(), key=lambda kv: kv[1])
