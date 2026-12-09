@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import time
 from urllib.parse import urlparse
@@ -114,7 +115,7 @@ def run_flow(ctx, base, label, shots, expect):
 # Elements that present a photo's capture date (not file timestamps, captions or citations).
 CAPTURE_DATE_SELECTOR = ", ".join(
     f'[data-testid="{t}"]'
-    for t in ("photo-meta-date-taken", "date-badge", "photo-date-badge", "photo-overlay-date", "ai-date-estimate")
+    for t in ("photo-meta-date-taken", "date-badge", "photo-date-badge", "photo-overlay-date", "ai-date-field")
 )
 
 
@@ -130,7 +131,10 @@ def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
     resp = page.goto(base + f"photo/{photo_id}/partial", wait_until="networkidle")
     stamp = page.locator('[data-testid="photo-digitized-date"]')
     stamp_text = stamp.first.inner_text() if stamp.count() else ""
-    year = expected[:4]
+    found = re.search(r"(19|20)\d\d", expected)
+    if not found:
+        raise SystemExit(f"--expect-timestamp {expected!r} contains no four-digit year")
+    year = found.group(0)
     capture_els = page.locator(CAPTURE_DATE_SELECTOR)
     capture_texts = [capture_els.nth(i).inner_text() for i in range(capture_els.count())]
     positive = "File timestamp" in stamp_text and expected in stamp_text

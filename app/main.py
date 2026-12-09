@@ -973,10 +973,11 @@ def _cache_registry_rows() -> dict[str, set[str]] | None:
     is unavailable); callers must then deny community-scoped access.
     """
     _build_caches()
-    if _photo_alias_build_failed or _photo_cache_building or _photo_id_aliases is None:
+    aliases, cache = _photo_id_aliases, _photo_cache  # one snapshot of both maps
+    if _photo_alias_build_failed or _photo_cache_building or aliases is None:
         return None
     rows: dict[str, set[str]] = {}
-    for registry_id, cache_id in (_photo_id_aliases or {}).items():
+    for registry_id, cache_id in aliases.items():
         rows.setdefault(cache_id, set()).add(registry_id)
     try:
         registry_rows = getattr(load_photo_registry(), "_photos", None)
@@ -984,7 +985,7 @@ def _cache_registry_rows() -> dict[str, set[str]] | None:
         registry_rows = None
     if not isinstance(registry_rows, dict):
         return None
-    for cache_id in _photo_cache or {}:
+    for cache_id in cache or {}:
         if cache_id in registry_rows:
             rows.setdefault(cache_id, set()).add(cache_id)
     return rows
@@ -3831,6 +3832,24 @@ def _upload_new_files_to_r2(data_dir: Path, job_id: str):
 
 
 def _build_caches():
+    """Build the photo caches once; a failed build is discarded so the next request retries.
+
+    Without this, an exception after ``_photo_cache`` is published would leave a half-built cache
+    and the build-in-progress flag set (scoped photo views denied until restart).
+    """
+    global _photo_cache, _photo_cache_building
+    if _photo_cache is not None and not _photo_cache_building:
+        return
+    try:
+        _build_caches_impl()
+    except Exception:
+        with _cache_lock:
+            _photo_cache = None
+            _photo_cache_building = False
+        raise
+
+
+def _build_caches_impl():
     """Build photo and face-to-photo caches.
 
     Loads raw detections from embeddings.npy, then filters each photo's

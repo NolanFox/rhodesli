@@ -198,3 +198,26 @@ def test_renderer_tolerates_malformed_ranges(rng):
     from app.components.photo_analysis import _valid_range
 
     assert _valid_range(rng) == []
+
+
+
+@pytest.mark.parametrize("raw", ["2013-11-09T151641Z", "09/11/2013 03:16 PM", "2013-11-09 3.16 pm"])
+def test_clock_formats_are_device_timestamps(raw):
+    assert date_taken_kind(raw) == "device_timestamp" and capture_year({"date_taken": raw}, None) is None
+
+
+def test_untagged_year_range_keeps_its_documented_range():
+    d = resolve_photo_date({"date_taken": "1999-2001"}, None)
+    assert d.kind == "documented" and (d.low, d.high) == (1999, 2001)
+
+
+@pytest.mark.parametrize("rng", [[1875, "unknown"], [1920, 1930, 1999], "1920-1930"])
+def test_malformed_supplied_range_gives_no_training_age(rng):
+    assert age_year({}, {"best_year_estimate": 1925, "probable_range": rng}) is None
+
+
+@pytest.mark.parametrize("rng", ["1920-1930", [1920, float("inf")], [True, 1930]])
+def test_strict_range_rejects_strings_infinities_and_bools(rng):
+    from app.components.photo_analysis import _valid_range
+
+    assert _valid_range(rng) == []

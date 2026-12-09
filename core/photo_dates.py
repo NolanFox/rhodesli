@@ -32,6 +32,9 @@ from dataclasses import dataclass, field
 # and tab- or multi-space-separated variants.
 _DEVICE_TIMESTAMP = re.compile(r"^\s*\d{4}[-:/.]\d{1,2}[-:/.]\d{1,2}[\sT_]+\d{1,2}[:.\-]\d{2}([:.\-]\d{2})?")
 # Date-only values in any of those separators ("2013-11-09", "2013.11.09", "2013:11:09").
+# A time of day anywhere in the value ("03:16 PM", "15.16", "T151641Z"): a device clock wrote it.
+_CLOCK = re.compile(r"(\d{1,2}[:.]\d{2}([:.]\d{2})?\s*([ap]\.?\s?m\.?)?\b|T\d{4,6}Z?\b)", re.I)
+_YEAR_RANGE = re.compile(r"^\s*\d{4}\s*(-|\u2013|to)\s*\d{4}\s*$", re.I)
 _ISO_DATE_ONLY = re.compile(r"^\s*(\d{4})[-:/.](\d{1,2})[-:/.](\d{1,2})\s*$")
 _YEAR = re.compile(r"(1[6-9]\d\d|20\d\d)")
 DIGITAL_ERA = 1990  # earliest year a scanner/camera clock plausibly wrote a date_taken value
@@ -49,11 +52,14 @@ def date_taken_kind(value, photo_meta: dict | None = None) -> str | None:
         return DOCUMENTED
     if source in ("exif", "device") or _DEVICE_TIMESTAMP.match(text):
         return "device_timestamp"
+    first_years = _years(text)
+    if first_years and first_years[0] >= DIGITAL_ERA and _CLOCK.search(text):
+        return "device_timestamp"
     iso = _ISO_DATE_ONLY.match(text)
     if iso and int(iso.group(1)) >= DIGITAL_ERA:
         return "unverified"  # untagged digital-era date: could be a device date-only value
     years = _years(text)
-    if years and years[0] >= DIGITAL_ERA and not re.search(r"[a-z]", text.lower()):
+    if years and years[0] >= DIGITAL_ERA and not re.search(r"[a-z]", text.lower()) and not _YEAR_RANGE.match(text):
         # Untagged digits-only digital-era value ("11/09/2013", "20131109", "2013-11-09 151641"):
         # could be any device clock format, so never trusted as a documented capture date.
         return "unverified"
@@ -113,12 +119,24 @@ class PhotoDate:
         return self.kind == ESTIMATED
 
 
-def _range(rng) -> tuple[int, int] | None:
-    try:
-        lo, hi = int(rng[0]), int(rng[1])
-    except (TypeError, ValueError, IndexError, KeyError):
+def parse_range(rng) -> tuple[int, int] | None:
+    """A model label's probable_range as (low, high), or None unless it is exactly two finite
+    numbers (a string such as "1920-1930", three values, or an infinite bound are rejected)."""
+    if not isinstance(rng, (list, tuple)) or len(rng) != 2:
         return None
+    vals = []
+    for v in rng:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        try:
+            vals.append(int(v))
+        except (OverflowError, ValueError):
+            return None
+    lo, hi = vals
     return (lo, hi) if lo <= hi else (hi, lo)
+
+
+_range = parse_range
 
 
 def _estimate(label) -> tuple[int, int | None, int | None, str] | None:
@@ -199,6 +217,10 @@ def age_year(photo_meta: dict | None, date_label: dict | None) -> int | None:
         best = str((date_label or {}).get("best_year_estimate") or "").strip() if isinstance(date_label, dict) else ""
         if "decade" in d.label or not re.fullmatch(r"\d{4}", best):
             return None  # decade-only, or a best "year" that is really a decade or free text
+        if "probable_range" in date_label and date_label.get("probable_range") is not None and parse_range(
+            date_label.get("probable_range")
+        ) is None:
+            return None  # a supplied but malformed range: not precise enough for a training label
         if d.low is not None and d.high is not None and d.high - d.low > ESTIMATE_MAX_SPAN:
             return None
         return d.year

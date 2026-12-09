@@ -11662,6 +11662,7 @@ def public_photo_page(
             seq_mode=True,
             from_queue=from_queue,
             community_slug=community_slug,
+            visible_filter=visible_filter,
         )
 
     filename = photo["filename"]

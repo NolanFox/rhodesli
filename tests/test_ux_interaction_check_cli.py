@@ -28,7 +28,8 @@ def test_empty_run_list_is_not_ok():
 def test_negative_control_targets_capture_date_fields_only():
     src = SCRIPT.read_text()
     assert "CAPTURE_DATE_SELECTOR" in src and 'f"Date: {year}" not in body' not in src
-    for testid in ("photo-meta-date-taken", "ai-date-estimate", "photo-date-badge"):
+    assert "contains no four-digit year" in src  # expected timestamp must carry a year, any order
+    for testid in ("photo-meta-date-taken", "ai-date-field", "photo-date-badge"):
         assert testid in src
 
 

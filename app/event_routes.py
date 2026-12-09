@@ -569,7 +569,7 @@ def get(
             ),
             cls="flex flex-wrap gap-3 items-center",
             method="get",
-            action="/events",
+            action=f"{_main_mod.community_url_prefix(community_slug)}/events",
         ),
         cls="mb-6",
     )
@@ -641,50 +641,90 @@ def _event_identity_scope(request):
     return set(allowed) if allowed is not None else set()
 
 
-def _event_participant_map(page_size: int = 1000):
-    """event_id -> identity IDs, read completely (paginated past the API row cap). None if unavailable."""
+def _paged_rows(table: str, columns: str, page_size: int = 1000):
+    """Every row of an event link table, in a stable order. None if no client.
+
+    Uses the server's exact count when available (so a server page shorter than requested does not
+    end the read early); otherwise a short page marks the end.
+    """
     from app.supabase_data import get_supabase_client
 
     client = get_supabase_client()
     if client is None:
         return None
-    out: dict = {}
+    rows: list = []
     start = 0
     while True:
-        rows = (
-            client.table("event_participants")
-            .select("event_id, identity_id")
+        res = (
+            client.table(table)
+            .select(columns, count="exact")
+            .order("event_id")
             .range(start, start + page_size - 1)
             .execute()
-            .data
-            or []
         )
-        for row in rows:
-            out.setdefault(row.get("event_id"), set()).add(row.get("identity_id"))
-        if len(rows) < page_size:
-            return out
-        start += page_size
+        data = res.data or []
+        rows.extend(data)
+        total = getattr(res, "count", None)
+        if isinstance(total, int):
+            if len(rows) >= total:
+                return rows
+            if not data:
+                raise RuntimeError(f"{table}: read {len(rows)} of {total} rows")
+            start += len(data)
+        else:
+            if len(data) < page_size:
+                return rows
+            start += page_size
+
+
+def _event_participant_map(page_size: int = 1000):
+    """event_id -> identity IDs (complete read). None if unavailable."""
+    rows = _paged_rows("event_participants", "event_id, identity_id", page_size)
+    if rows is None:
+        return None
+    out: dict = {}
+    for row in rows:
+        out.setdefault(row.get("event_id"), set()).add(row.get("identity_id"))
+    return out
+
+
+def _event_ownership_maps():
+    """(participants, photos) per event, both complete, or None when either cannot be read."""
+    participants = _event_participant_map()
+    photo_rows = _paged_rows("event_photos", "event_id, photo_id")
+    if participants is None or photo_rows is None:
+        return None
+    photos: dict = {}
+    for row in photo_rows:
+        photos.setdefault(row.get("event_id"), set()).add(row.get("photo_id"))
+    return participants, photos
 
 
 def filter_events_for_request(events, request, include_unassigned: bool = False):
-    """Events this archive may show: at least one participant belongs to it. Fails closed (no
-    events) when membership or participants cannot be loaded. ``include_unassigned`` keeps events
-    with no participants yet (the admin setup path)."""
+    """Events this archive may show. One ownership rule for the list, detail page and timeline: a
+    participant belongs to the archive, or a linked photo is one the archive may show. Fails closed
+    (no events) when membership or links cannot be read. ``include_unassigned`` keeps events with no
+    participants and no photos at all (the admin setup path)."""
     allowed = _event_identity_scope(request)
     if allowed is None or not events:
         return events
     try:
-        pmap = _event_participant_map()
+        maps = _event_ownership_maps()
     except Exception:
-        logger.warning("event participants unavailable; hiding events", exc_info=True)
+        logger.warning("event links unavailable; hiding events", exc_info=True)
         return []
-    if pmap is None:
+    if maps is None:
         return []
-    return [
-        e
-        for e in events
-        if pmap.get(e.get("id"), set()) & allowed or (include_unassigned and not pmap.get(e.get("id")))
-    ]
+    pmap, phmap = maps
+    can_view = _main_mod.photo_visibility_predicate(request)
+
+    def owned(eid):
+        return bool(pmap.get(eid, set()) & allowed) or any(can_view(p) for p in phmap.get(eid, ()))
+
+    def unassigned(eid):
+        return not pmap.get(eid) and not phmap.get(eid)
+
+    return [e for e in events if owned(e.get("id")) or (include_unassigned and unassigned(e.get("id")))]
 
 
 @rt("/events/{event_id}")
@@ -705,13 +745,22 @@ def get(event_id: str, sess=None, request=None):
     # archive's participants and photos, and nothing at all for another archive's event.
     allowed = _event_identity_scope(request)
     if allowed is not None:
-        scoped = [p for p in participants if p.get("identity_id") in allowed]
-        # Admin setup path: a just-created event has no participants yet and must stay reachable
-        # so participants can be added; any event with participants follows the archive rule.
-        if not scoped and not (user_is_admin and not participants):
-            return Response("Event not found", status_code=404)
-        participants = scoped
-        photos = [ep for ep in photos if _main_mod.photo_visible_to_request(ep.get("photo_id", ""), request)]
+        can_view = _main_mod.photo_visibility_predicate(request)
+        scoped_participants = [p for p in participants if p.get("identity_id") in allowed]
+        scoped_photos = [ep for ep in photos if can_view(ep.get("photo_id", ""))]
+        if not scoped_participants and not scoped_photos:
+            # Admin setup path: only an event with no participants and no photos at all, confirmed
+            # by a successful complete read (a failed lookup also returns [] and must not count).
+            fresh = False
+            if user_is_admin and not participants and not photos:
+                try:
+                    maps = _event_ownership_maps()
+                except Exception:
+                    maps = None
+                fresh = maps is not None and not maps[0].get(event_id) and not maps[1].get(event_id)
+            if not fresh:
+                return Response("Event not found", status_code=404)
+        participants, photos = scoped_participants, scoped_photos
 
     # Resolve participant names
     registry = _main_mod.load_registry()

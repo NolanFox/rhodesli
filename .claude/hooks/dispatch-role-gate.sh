@@ -13,11 +13,12 @@ try:
 except Exception:
     print("Dispatch blocked by the model-role gate: unreadable hook input.", file=sys.stderr)
     sys.exit(2)
-lines = [ln.strip() for ln in prompt.splitlines() if ln.strip()]
-declared = [ln for ln in lines if re.match(r"(?i)^ROLE\s*:", ln)]
-exact = r"(?i)^ROLE:\s*(" + "|".join(ROLES) + r")\s*[.;]?$"
-# Exactly one declaration, and it is the first non-blank line (not an example quoted later).
-if len(declared) != 1 or not lines or lines[0] != declared[0] or not re.match(exact, lines[0]):
+raw = [ln.rstrip() for ln in prompt.splitlines() if ln.strip()]
+declared = [ln for ln in raw if re.match(r"(?i)^\s*ROLE\s*:", ln)]
+exact = r"(?i)^ROLE:[ \t]*(" + "|".join(ROLES) + r")[ \t]*[.;]?$"
+# Exactly one declaration, and it is the first non-blank line as written, starting at column 0
+# (an indented line is a quoted or code example, not a declaration).
+if len(declared) != 1 or not raw or raw[0] != declared[0] or not re.match(exact, raw[0]):
     print("Dispatch blocked by the model-role gate (.claude/rules/model-role-gate.md): add a line "
           "\"ROLE: autonomous research lead | coordinator | bounded specialist | independent reviewer\" "
           "(exactly one, as the first line of the prompt, and record the response-side model afterwards.",

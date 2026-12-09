@@ -115,3 +115,26 @@ alias-expanded photo IDs, so an identity seen only in an ambiguous duplicate cou
 (IDENTITY-SCOPE-COLLISION-001); Postgres date round trip (DATE-META-POSTGRES-001); no rendered browser
 run of the round-3 negative control yet.
 
+
+## 6. Third verification (Codex, on `e1fae4e1`): REJECT, then repairs (round 4)
+
+Resolved by the verifier: the launcher, curly apostrophes, and the earlier registry, person-filter,
+range and CLI items. Old-bad for this round: 15 new tests fail on `e1fae4e1` and pass on the next
+commit. The admin `seq=1` arrow test passes on both (the verifier's probe used a person context the
+fixture does not build), so it is a control, not evidence; the fix passes the predicate through.
+
+| Finding | Repair |
+|---|---|
+| New: a failed cache build left the flag set (scoped photos denied until restart) | `_build_caches` discards a failed build so the next request retries; the authorization map reads one snapshot of both maps |
+| New: admin exception opened another archive's photo-linked event; a failed lookup looked empty | Setup path only for an event with no participants and no photos, confirmed by a successful complete read |
+| `seq=1` admin path dropped the navigation filter | Predicate passed through |
+| Photo-only events hidden; short server pages; unstable pagination; filter form lost the archive | One ownership rule (participant in the archive or a photo it may show) for list, detail and timeline; paginated reads ordered by event and checked against the server count; form keeps the prefix |
+| `2013-11-09T151641Z`, `09/11/2013 03:16 PM`; `1999-2001` lost its range | Explicit clock detection; untagged year ranges stay documented ranges |
+| Malformed supplied ranges still fed training; `"1920-1930"` read as `[1, 9]`; infinite bounds raised | One strict `parse_range` (exactly two finite numbers) shared by the resolver and the renderer; malformed supplied ranges give no training age |
+| Indented first line passed as a declaration | The declaration must be the first non-blank line at column 0 |
+| Negative control missed the AI range; year-first assumption | Whole AI date field selected; expected year extracted and validated |
+
+Release blockers per the verifier (not fixed tonight): public read-only `/api/photo/...` GET endpoints
+(PHOTO-API-SCOPE-001) and alias-derived identity membership (IDENTITY-SCOPE-COLLISION-001); the Postgres
+date round trip blocks shipping production date persistence as working; no rendered browser run of the
+negative control on the exact candidate yet. Public-by-link images remain a policy item.

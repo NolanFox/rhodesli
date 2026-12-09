@@ -78,3 +78,8 @@ def test_configured_entry_point_blocks_when_script_missing(tmp_path):
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))  # no hook script there
     r = subprocess.run(["bash", "-c", cmd], input="{}", capture_output=True, text=True, env=env, timeout=30)
     assert r.returncode == 2
+
+
+
+def test_indented_first_line_is_an_example_not_a_declaration():
+    assert run(tool("    ROLE: coordinator\nDo it.")).returncode == 2

@@ -200,3 +200,30 @@ def test_photo_page_collection_arrows_stay_in_archive(collision, monkeypatch):
         main._photo_cache[pid]["collection"] = "Shared Album"
     html = collision.get("/c/rhodes/photo/a_only").text
     assert "/photo/b_only" not in html
+
+
+
+def test_failed_cache_build_is_discarded(monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "_photo_cache", None)
+    monkeypatch.setattr(main, "_photo_cache_building", False)
+
+    def broken_build():
+        main._photo_cache = {"x": {}}
+        main._photo_cache_building = True
+        raise RuntimeError("build failed after publication")
+
+    monkeypatch.setattr(main, "_build_caches_impl", broken_build)
+    with pytest.raises(RuntimeError):
+        main._build_caches()
+    assert main._photo_cache is None and main._photo_cache_building is False
+
+
+def test_admin_sequence_page_arrows_stay_in_archive(collision):
+    from app import main
+
+    for pid in ("a_only", "b_only"):
+        main._photo_cache[pid]["collection"] = "Shared Album"
+    html = collision.get("/c/rhodes/photo/a_only?seq=1").text
+    assert "/photo/b_only" not in html

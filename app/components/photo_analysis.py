@@ -37,12 +37,12 @@ from core.ui_safety import ensure_utf8_display
 
 
 def _valid_range(rng) -> list:
-    """[low, high] as ints from a model label's probable_range, or [] when missing or malformed."""
-    try:
-        lo, hi = int(rng[0]), int(rng[1])
-    except (TypeError, ValueError, IndexError, KeyError):
-        return []
-    return [min(lo, hi), max(lo, hi)]
+    """[low, high] from a model label's probable_range, or [] (same strict rule as the date resolver)."""
+    from core.photo_dates import parse_range
+
+    r = parse_range(rng)
+    return list(r) if r else []
+
 
 def _get_date_badge(photo_id: str) -> tuple:
     """Get date badge text, confidence, and tooltip for a photo.
@@ -355,6 +355,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
             prob_bars_el,
             correction_form,
             id=f"date-section-{photo_id[:8]}",
+            data_testid="ai-date-field",
         )
         sections.append(_field("Date Estimate", date_content, field_key="date", expanded=True))
 

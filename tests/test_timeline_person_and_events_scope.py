@@ -36,15 +36,24 @@ class _Query:
     def range(self, *_a, **_k):
         return self
 
+    def order(self, *_a, **_k):
+        return self
+
     def execute(self):
         return type("R", (), {"data": list(self.rows)})()
 
 
+EVENT_PHOTOS = [{"event_id": "ev-photo", "photo_id": "a_only"}, {"event_id": "ev-foreign-photo", "photo_id": "b_only"}]
+
+
 class _Client:
-    def __init__(self, participants):
+    def __init__(self, participants, photos=None):
         self.participants = participants
+        self.photos = EVENT_PHOTOS if photos is None else photos
 
     def table(self, name):
+        if name == "event_photos":
+            return _Query(self.photos)
         assert name == "event_participants"
         if self.participants is None:
             raise RuntimeError("participants unavailable")
@@ -211,6 +220,9 @@ def test_participant_reader_pages_past_the_row_cap(monkeypatch):
             self.lo, self.hi = lo, hi
             return self
 
+        def order(self, *_a, **_k):
+            return self
+
         def execute(self):
             return type("R", (), {"data": rows[self.lo : self.hi + 1]})()
 
@@ -220,3 +232,39 @@ def test_participant_reader_pages_past_the_row_cap(monkeypatch):
 
     monkeypatch.setattr("app.supabase_data.get_supabase_client", lambda: C())
     assert len(event_routes._event_participant_map(page_size=1000)) == 1005
+
+
+
+def test_photo_only_event_belongs_to_the_photos_archive(world, monkeypatch):
+    from app import event_routes
+
+    monkeypatch.setattr(event_routes, "list_events", lambda *a, **k: [{"id": "ev-photo", "event_year": 1950,
+                                                                   "event_type": "other", "title": "Photo-only gathering"}])
+    assert "Photo-only gathering" in world[0].get("/c/rhodes/events").text
+    assert "Photo-only gathering" not in world[0].get("/c/fox-family/events").text
+
+
+def test_admin_setup_path_is_not_a_bypass(events, monkeypatch):
+    from app import event_routes
+
+    # Another archive's photo-linked event with no participants: not "fresh", so 404.
+    monkeypatch.setattr(event_routes, "get_event", lambda eid: {"id": eid, "title": "Foreign photo event"})
+    monkeypatch.setattr(event_routes, "get_event_participants", lambda eid: [])
+    monkeypatch.setattr(event_routes, "get_event_photos", lambda eid: [])  # e.g. a failed lookup returning []
+    assert events.get("/c/rhodes/events/ev-foreign-photo").status_code == 404
+
+
+def test_admin_setup_path_denied_when_links_cannot_be_read(events, world, monkeypatch):
+    from app import event_routes
+
+    _, state = world
+    state["participants"] = None  # participant read fails
+    monkeypatch.setattr(event_routes, "get_event", lambda eid: {"id": eid, "title": "Fresh event"})
+    monkeypatch.setattr(event_routes, "get_event_participants", lambda eid: [])
+    monkeypatch.setattr(event_routes, "get_event_photos", lambda eid: [])
+    assert events.get("/c/rhodes/events/ev-new").status_code == 404
+
+
+def test_events_filter_form_keeps_the_archive(world):
+    html = world[0].get("/c/fox-family/events").text
+    assert 'action="/c/fox-family/events"' in html
