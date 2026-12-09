@@ -205,7 +205,7 @@ def _resolve_community_photo_scope(request) -> tuple[set | None, bool]:
     database_expected = _scope_is_configured() or get_supabase_client() is not None
     if community is None:
         return None, database_expected
-    ids = _main_mod._get_community_photo_ids(community)
+    ids = _main_mod._get_community_registry_photo_ids(community)
     if ids is None:
         return None, database_expected
     return set(ids), False
@@ -303,13 +303,11 @@ def get(
     # Community context from middleware (PRD-035)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     community = getattr(request.state, "community", None) if request else None
-    community_photo_ids = _main_mod._get_community_photo_ids(community)
+    # Registry-ID membership for the resolved community (the default archive at the root), failing
+    # closed on transient scope loss or a missing community row (Lesson 151, QW-1; photo-intel
+    # phase-2 audit). Suppress ALL cross-community output: grid, collections, filter pills, search.
+    community_photo_ids, _scope_failed = _resolve_community_photo_scope(request)
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    # Fail closed on transient scope loss (Lesson 151, QW-1): a specific community
-    # whose scope is None while Supabase is reachable => transient error. Suppress
-    # ALL cross-community output — the photo grid, collections, AND the global
-    # filter pills / search — not just the grid (Fable fix-audit P2-1).
-    _scope_failed = _community_scope_failed(community, community_photo_ids)
 
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
@@ -718,7 +716,8 @@ def photos_more(
 
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     community = getattr(request.state, "community", None) if request else None
-    community_photo_ids = _main_mod._get_community_photo_ids(community)
+    # Bare /api/ requests skip the community middleware: resolve the default archive, never unscoped.
+    community_photo_ids, _scope_failed_api = _resolve_community_photo_scope(request)
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
@@ -748,7 +747,7 @@ def photos_more(
                 if fid:
                     _face_id_confirmed.add(fid)
 
-    _scope_failed = _community_scope_failed(community, community_photo_ids)
+    _scope_failed = _scope_failed_api
     for photo_id_val, photo_data in (_main_mod._photo_cache or {}).items():
         if _scope_failed:
             break  # fail closed — render empty grid, never leak cross-community photos
@@ -1882,7 +1881,7 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
     # Only renderable rows count toward batches, in a stable order; a fragment is served only to
     # htmx requests (a direct ?partial= link gets the full page); pages past the end clamp.
     renderable = [p for p in photos if p.get("path")]
-    is_htmx = bool(request is not None and request.headers.get("HX-Request"))
+    is_htmx = request is not None and request.headers.get("HX-Request", "").lower() == "true"
     partial = bool(partial) and is_htmx
     total_photos = len(renderable)
     last_page = max(1, -(-total_photos // COLLECTION_PAGE_SIZE))
@@ -2029,7 +2028,7 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
                 Div(
                     H1(col_name, cls="text-2xl md:text-3xl font-bold text-white mb-2"),
                     Div(
-                        Span(f"{len(photos)} photo{'s' if len(photos) != 1 else ''}", cls="text-slate-400"),
+                        Span(f"{total_photos} photo{'s' if total_photos != 1 else ''}", cls="text-slate-400"),
                         Span(" \u00b7 ", cls="text-slate-600 mx-2"),
                         Span(f"{col['identified_count']} people identified", cls="text-emerald-400"),
                         cls="text-sm mb-4",

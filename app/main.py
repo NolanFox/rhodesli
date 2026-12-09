@@ -877,6 +877,7 @@ def _identity_home_community_slug(identity_id: str, current_community: dict | No
 
 # Cached community photo/identity ID sets (600s TTL)
 _community_photo_ids_cache: dict = {}  # community_id -> set[str]
+_community_registry_ids_cache: dict = {}  # community_id -> raw membership (registry IDs, no aliases)
 _community_identity_ids_cache: dict = {}  # community_id -> set[str]
 _community_ids_cache_ts: float = 0.0
 _COMMUNITY_IDS_CACHE_TTL: float = 600.0  # 10 min — single admin, staleness acceptable (egress reduction)
@@ -918,6 +919,7 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
         return None
 
     result = set(photo_ids)
+    _community_registry_ids_cache[community_id] = set(photo_ids)
 
     # Resolve aliases: community photos use inbox_* IDs in Supabase,
     # but _photo_cache uses SHA256(filename)[:16] IDs. Include both formats
@@ -938,6 +940,26 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
     _community_photo_ids_cache[community_id] = result
     _community_ids_cache_ts = now
     return result
+
+
+def _get_community_registry_photo_ids(community: dict | None) -> set[str] | None:
+    """Raw community membership in registry/photo_index IDs, without filename-hash aliases.
+
+    For authorization: an alias-expanded set can admit another archive's photo whose basename
+    hashes to the same cache ID. None when scoping cannot be computed (same rule as
+    ``_get_community_photo_ids``).
+    """
+    if community is None:
+        return None
+    ids = _get_community_photo_ids(community)
+    if ids is None:
+        return None
+    community_id = community.get("id")
+    raw = _community_registry_ids_cache.get(community_id)
+    # use the raw set only when it belongs to this very membership result (same cache entry)
+    if raw is not None and _community_photo_ids_cache.get(community_id) is ids:
+        return set(raw)
+    return set(ids)
 
 
 def _get_community_identity_ids(community: dict | None) -> set[str] | None:

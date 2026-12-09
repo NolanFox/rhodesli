@@ -32,7 +32,22 @@ resolves its finding (section 2).
 | 20 | P2 | Builder and browser output paths | Builder refuses canonical or non-empty output directories; interaction check compares parsed origins | Partly fixed |
 | 21 | P3 | Dead parsers, always-true assertion | Removed | Fixed |
 
-## 2. Verification of the repairs
+## 2. Verification of the repairs (Codex, second pass on 0048d292): REJECT for release
 
-See the second Codex pass appended below this section when it completes; the coordinator does not
-mark a P1 closed on its own judgment.
+| # | Verifier status | What it found | Round-2 repair (next commit) |
+|---|---|---|---|
+| 1 | Resolved | Sentinel carries `/c/rhodes`; bare endpoint scoped | Test now also requires the Rhodes result, not just absence |
+| 2 | Partly | Root `/photos` still unscoped when the default row is missing; a cold client failure gives 500 on `/timeline` | `/photos` and its bare `/api/photos/more` now use the same resolver (this also closes a pre-existing production leak: the root photo grid's later pages came from an unscoped bare endpoint); a 500 during a database outage is pre-existing behaviour of every page and does not leak data (left as is) |
+| 3 | Partly | The resolver still received alias-expanded membership from `_get_community_photo_ids` | New `_get_community_registry_photo_ids` returns raw membership (cached only alongside the same membership result); test proves the hash alias is excluded. Note: storage serves photos by basename from one flat folder, so two different photos cannot share a basename there |
+| 4 | Partly | ID prefix + exact dates joinable via tracked data; ledger hashes joinable; UX receipts kept person URLs; history keeps the name | Row and mention withheld entirely; ledger has no photo references; receipts use `/person/<id>`, `/photo/<id>`. The archive's own tracked `data/identities.json` on main records this person with a death date (14 Dec 2012), so she is documented as deceased and the facts were already public; pushed history was not rewritten |
+| 8 | Partly | `HX-Request: false` still got a fragment; header counted path-less rows | Fragment only when the header equals `true`; header counts renderable photos |
+| 11 | Partly | Copied `DATA_DIR` only in prose | Unchanged; documented as an operator rule |
+| 12-15 | Docs needed one correction | Fixture docstring overstated NULL parity | Docstring now lists loose `eq`, NULL-excluding `neq`, substring `like` |
+| 16 | Partly | Search could pass if the query was ignored; photo step accepted any page | Checks the query reached the URL, a no-match control returns fewer people, and the photo image actually rendered |
+| 17 | Partly | Scoped "before" values not in a receipt | Labelled as phase-1 observations, not receipts |
+| 18 | Partly | Pre-1950 metric not emitted; dedup evidence missing | Script emits print/slide split (both thresholds derivable from rows); `receipts/phase2/detection_box_audit.json` added (264 duplicate pairs = 176 extra copies in 15 photos; best-IoU median 1.0) |
+| 19 | Partly | "26" left in one place; agreement is not independence | Count reconciled to 24; "agreement only" wording |
+| 20 | Docs partly accurate | `--overwrite` blocked by the builder's own output | Canonical guard limited to files the builder never writes; test rebuilds its own output |
+| 21 | Resolved | | |
+| New | Regression | Timeline collection dropdown shrank with active filters | Options come from archive membership, independent of filters |
+| New | Regression | Confirming an unchanged estimate made it an exact "documented" year | Reverted: a person-confirmed estimate stays an estimate with its range, labelled "reviewed by a person" |

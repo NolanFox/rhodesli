@@ -51,3 +51,27 @@ treating the banded-suggestion change as an owner decision rather than wiring it
 
 Not done: generation-aware context prior (data linkage missing), quality-routed small-face
 challenger, KP-RPE challenger, detector recall probe, any production-surface verification.
+
+## Phase 2 (17:13-ET start, same day): research, local environment, visitor features
+
+**Delivered:** credential-free local environment on the production code path; archive-scoped
+collections and timeline (fail closed, registry-ID authorization); batched collection grids;
+variant-aware People search; capture-date provenance; chronology repairs; historical findings for 50
+photos in 29 cases; nine birth records analysed against the tree with discriminating records named;
+document ledger (11 exact date agreements between archive documents and the tree); detection,
+color-dating and OCR experiments; Fable 5.2 synthesis (verified `claude-fable-5-2`); AD-256.
+
+**What went well:** parallel lanes ran on cheaper models while the coordinator kept the code moving;
+every worker result was checked before it shaped a claim; two of my own claims were overturned by
+follow-up evidence and corrected (the scan-date bug did not reach production; the large-face "miss"
+was duplicate stored entries).
+
+**What went badly:** the first submission leaked across archives through a bare API path and a
+fail-open guard, and used filename-hash aliases for authorization: Codex rejected it (4 P1). My
+casebook truncation dropped two of nine birth records from Fable's input. My own test helper leaked a
+patched `Path.read_text` into other tests for a while. I read part of the transcription gold set after
+seeing Gemini's text, which biases the OCR comparison toward Gemini.
+
+**Lessons:** scope helpers must resolve the community themselves rather than trust middleware state;
+authorize by durable IDs only; count items per section after truncating any casebook; stop stacked
+patches in reverse order; read transcription gold blind to model output.

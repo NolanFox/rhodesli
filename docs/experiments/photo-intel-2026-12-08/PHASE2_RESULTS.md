@@ -17,7 +17,7 @@ turns a JSON snapshot into the tables the loaders read and assigns two communiti
 `fox-family`; Fox = the Fox collection A and Fox collection B collections). The app then
 runs the production `DATA_SOURCE=postgres` code path locally.
 
-| Surface | Before (JSON mode; phase-1 receipt `receipts/ux_diagnostic.json`) | After (fixture) |
+| Surface | Before (JSON mode; `/c/fox-family` 404 is in phase-1 `receipts/ux_diagnostic.json`, the other two are phase-1 observations recorded in ROADMAP_NEXT U1, not receipts) | After (fixture) |
 |---|---|---|
 | `/c/rhodes/people` | 0 people | 87 people |
 | `/c/fox-family/people` | 404 | 25 people |
@@ -35,21 +35,24 @@ JSON-mode baseline.)
    collections (the other archive's included) and either archive rendered the other's collection pages.
    Now Fox lists 2, Rhodes 14, and a cross-archive collection page says "Collection Not Found". Fails
    closed (no collections) if the scope cannot be computed while the database is reachable.
-2. **Timeline scoped to the archive**, including its lazy-load endpoint (the page requests it under
+2. **Root photo grid's later pages scoped** (pre-existing production leak found by the audit round:
+   the root `/photos` grid lazy-loads from a bare `/api/photos/more`, which the middleware leaves
+   without a community, so later pages could include the other archive's photos).
+3. **Timeline scoped to the archive**, including its lazy-load endpoint (the page requests it under
    the `/c/{slug}` prefix, so the community is known). Before, both archives showed the same 53
    Rhodes photos. Code: Codex for the page, Opus for the lazy endpoint after review (Codex's first
    version disabled lazy loading to avoid the leak).
-3. **Collection photo grid in batches of 48** with an htmx "Show more" button (48 px tall); without
+4. **Collection photo grid in batches of 48** with an htmx "Show more" button (48 px tall); without
    JavaScript the same link reloads with one more batch, so nothing becomes unreachable; only rows with
    an image count toward batches, a direct `?partial=` link gets the full page, and pages past the end
    clamp. Fox's 636-photo collection on iPhone (diagnostic, visible targets): images 636 to 48, tap
    targets 666 to 79 (the click receipt's 100 counts all interactive DOM elements).
-4. **People search understands surname spelling variants** (reusing `data/surname_variants.json`
+5. **People search understands surname spelling variants** (reusing `data/surname_variants.json`
    and the sidebar search rule: every word must match, any variant counts). Before: Capeluto 17,
    Capelluto 5, Capelouto 5, Capuano 6 people. After: 35 for each (all four by direct request; the
    browser check typed three spellings and confirmed identical person sets). Multi-word queries now
    match every word in any order instead of one contiguous phrase.
-5. **Capture-date provenance** (`core/photo_dates.py`). Scan/EXIF timestamps never become a photo's
+6. **Capture-date provenance** (`core/photo_dates.py`). Scan/EXIF timestamps never become a photo's
    year in sorting or age arithmetic (six call sites, including the training-age writer); a
    human-entered date or a person-corrected date label beats a model estimate; new
    uploads store the file clock as `exif_datetime` and admin forms mark `date_taken_source=human`; the
@@ -61,7 +64,7 @@ JSON-mode baseline.)
    or `date_taken_source`, so the new label is verified in JSON mode and unit tests only; the timeline
    still takes years from search documents (estimates), not from this resolver; a date-only legacy scan
    value would be treated as documented.
-6. **Chronology prototype repairs** (`rhodesli_ml/chronology.py`): only documentary sources (a GEDCOM
+7. **Chronology prototype repairs** (`rhodesli_ml/chronology.py`): only documentary sources (a GEDCOM
    xref or `gedcom...` citation, or an explicit `record:`/`document:` citation) make a date "sourced";
    empty, unrecognized, admin-entered-without-citation, model and scan sources never do (an empty source
    used to count). Capture estimates refuse scan/upload sources and inverted ranges. Open-ended births
@@ -88,7 +91,7 @@ re-find nothing more but add 17-21 new detections at score 0.6 or higher. Of the
 check found about 6 clear faces (two in newspaper halftones), about 7 blurred or partial faces, 3
 non-faces, 1 uncertain: roughly one missed face per 23 photos, mostly small background faces. Large faces
 first appeared to re-find at only 87%; a follow-up geometry audit found no coordinate bug: the
-"misses" were 110 duplicate stored copies in the sample (176 duplicate face entries in 14 photos across
+"misses" were 110 duplicate stored copies in the sample (176 duplicate face entries in 15 photos across
 the archive, mostly three copies each), and with copies collapsed large faces re-find 727/727. The
 duplicate entries are their own data-integrity item (backlog DUP-FACE-ENTRIES-001). Wall time 0.16 s/image at 640, 0.59 s tiled.
 The sample excluded photos with no stored face (where misses matter most), and the 0.6/0.8 score cuts
@@ -122,7 +125,7 @@ Full table: receipts/literature_2025_2026.md.
 
 Ready for a production release after the owner's review and the repo's production browser check
 (none of it changes stored data):
-- collections and timeline scoping; collection batching; People search variants; capture-date
+- collections, timeline and root photo-grid scoping; collection batching; People search variants; capture-date
   provenance at the six call sites and the photo page label; ingest `exif_datetime`.
 - Gate still open: the fast suite's 5 pre-existing upload-pause failures, the repo's production
   browser check, and the owner's review of AUDIT_PHASE2.md.

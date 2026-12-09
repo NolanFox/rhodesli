@@ -1,0 +1,16 @@
+{
+ "note": "Detection-only geometry audit (no recognition model). Duplicate pairs are identical stored entries (same file, bbox, det_score).",
+ "duplicate_pairs": 264,
+ "photos_with_duplicates": 15,
+ "iou_field": [
+  "iou0"
+ ],
+ "best_iou_min": 0.795,
+ "best_iou_median": 1.0,
+ "share_best_iou_ge_0_999": 0.985,
+ "sample_large_faces": 837,
+ "sample_unique_after_collapse": 727,
+ "sample_refound_after_collapse": 727,
+ "faces_rechecked_all_sizes": 2745,
+ "duplicate_copies": 176
+}

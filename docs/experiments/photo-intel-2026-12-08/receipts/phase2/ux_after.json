@@ -36,12 +36,12 @@
    ],
    [
     "desktop",
-    "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+    "/person/<id>",
     3
    ],
    [
     "desktop",
-    "/photo/895f3924485f42da",
+    "/photo/<id>",
     5
    ],
    [
@@ -61,12 +61,12 @@
    ],
    [
     "desktop",
-    "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+    "/c/fox-family/person/<id>",
     5
    ],
    [
     "desktop",
-    "/c/fox-family/photo/5a6f8a7c90928724",
+    "/c/fox-family/photo/<id>",
     4
    ],
    [
@@ -101,12 +101,12 @@
    ],
    [
     "iphone13",
-    "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+    "/person/<id>",
     3
    ],
    [
     "iphone13",
-    "/photo/895f3924485f42da",
+    "/photo/<id>",
     5
    ],
    [
@@ -126,12 +126,12 @@
    ],
    [
     "iphone13",
-    "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+    "/c/fox-family/person/<id>",
     5
    ],
    [
     "iphone13",
-    "/c/fox-family/photo/5a6f8a7c90928724",
+    "/c/fox-family/photo/<id>",
     4
    ]
   ],
@@ -366,7 +366,7 @@
   },
   {
    "viewport": "desktop",
-   "path": "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+   "path": "/person/<id>",
    "status": 200,
    "load_s": 0.85,
    "overflowX": false,
@@ -380,7 +380,7 @@
   },
   {
    "viewport": "desktop",
-   "path": "/photo/895f3924485f42da",
+   "path": "/photo/<id>",
    "status": 200,
    "load_s": 1.0,
    "overflowX": false,
@@ -520,7 +520,7 @@
   },
   {
    "viewport": "desktop",
-   "path": "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+   "path": "/c/fox-family/person/<id>",
    "status": 200,
    "load_s": 0.91,
    "overflowX": false,
@@ -534,7 +534,7 @@
   },
   {
    "viewport": "desktop",
-   "path": "/c/fox-family/photo/5a6f8a7c90928724",
+   "path": "/c/fox-family/photo/<id>",
    "status": 200,
    "load_s": 0.83,
    "overflowX": false,
@@ -786,7 +786,7 @@
   },
   {
    "viewport": "iphone13",
-   "path": "/person/c93e5c13-791d-4c1c-84f3-07b5d616ed31",
+   "path": "/person/<id>",
    "status": 200,
    "load_s": 0.79,
    "overflowX": false,
@@ -800,7 +800,7 @@
   },
   {
    "viewport": "iphone13",
-   "path": "/photo/895f3924485f42da",
+   "path": "/photo/<id>",
    "status": 200,
    "load_s": 0.97,
    "overflowX": false,
@@ -940,7 +940,7 @@
   },
   {
    "viewport": "iphone13",
-   "path": "/c/fox-family/person/85546ebf-75b9-4971-a9d4-b2ce2271bc19",
+   "path": "/c/fox-family/person/<id>",
    "status": 200,
    "load_s": 0.84,
    "overflowX": false,
@@ -954,7 +954,7 @@
   },
   {
    "viewport": "iphone13",
-   "path": "/c/fox-family/photo/5a6f8a7c90928724",
+   "path": "/c/fox-family/photo/<id>",
    "status": 200,
    "load_s": 0.73,
    "overflowX": false,

@@ -110,3 +110,16 @@ def test_builder_refuses_canonical_and_non_empty_outputs(tmp_path):
     (used / "photos.json").write_text("[]")
     assert subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(used), "--fox-collections", "X"], capture_output=True).returncode == 2
     assert subprocess.run([sys.executable, str(script), "--data", str(data), "--out", str(used), "--fox-collections", "X", "--overwrite"], capture_output=True).returncode == 0
+
+
+def test_builder_can_rebuild_its_own_output_with_overwrite(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "photo_index.json").write_text(json.dumps({"schema_version": 1, "photos": {}, "face_to_photo": {}}))
+    (data / "identities.json").write_text(json.dumps({"identities": {}}))
+    script = Path(__file__).resolve().parent.parent / "scripts" / "build_local_fixture.py"
+    out = tmp_path / "fx"
+    args = [sys.executable, str(script), "--data", str(data), "--out", str(out), "--fox-collections", "X"]
+    assert subprocess.run(args, capture_output=True).returncode == 0
+    assert subprocess.run(args, capture_output=True).returncode == 2  # non-empty without --overwrite
+    assert subprocess.run(args + ["--overwrite"], capture_output=True).returncode == 0

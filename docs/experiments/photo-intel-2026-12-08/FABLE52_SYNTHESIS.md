@@ -6,7 +6,7 @@ Provenance: `claude-fable-5-2`, effort high, standard tier, run through the exac
 `claude-fable-5-2`. Input: a 31k-character casebook assembled by the Opus coordinator from this
 session's results (it truncated two of the nine birth records and three sitting groups, as the answer
 notes). The coordinator's response to each critique is in PHASE2_RESULTS.md section 5. Reproduced
-verbatim below; it is model output, not a source. One name is replaced by its identity ID ([cca5f7ff]) because that person was born in 1926 or 1928 and no death is cited here.
+verbatim below; it is model output, not a source. One row and one mention are withheld because that person was born in 1926 or 1928 and no death is cited here.
 
 ---
 
@@ -21,7 +21,7 @@ Source counts here are Ancestry attachment counts, not date attestations. The PA
 | Moise Capeluto | 8 Nov 1905 | Self-report-derived federal records (SSDI, alien case file) over an informant-derived death index. The two alien-file indexes are one record, not two. | 5 Nov 1905 (Florida Death Index). The obituary ran 6 Nov 1978, so "5 Nov" may be death-date contamination; this is a hypothesis. | The alien case file (A-file) at NARA Kansas City, which holds his own signed forms. |
 | Louis Pizante | Unresolved, leaning 15 Jul 1899 | An exact day cannot come from the 1940 census it is attached to, so its real source is unknown. An exact date still implies some record once stated it. | abt 1901 (the value a 1940 census age would produce). "abt 1903" has 0 sources and is dropped. | His Social Security Applications and Claims entry (already attached at person level). |
 | Rahamin Capeluto | 10 Aug 1884 | Earliest sworn self-report (Declaration of Intention) plus later independent classes (1940 alien registration, grave index). The draft card is one record entered twice. | 9 Sep 1885 (1942 draft card, also a signed self-report, so a real competitor). "abt 1887" is census age noise. | The 1940 Alien Registration form (AR-2) image: a second self-report two years before the draft card. |
-| [person cca5f7ff] | 17 Jun 1926 | Civil birth registration index over a memorial index; two censuses can check the year by age. | 27 June 1928 (one Find a Grave entry). | The Buncombe County birth register entry behind the NC index (roll NCVR_B_C013_66002). |
+| (row withheld: possibly living person) | | | | |
 | Zeb Capuano | 28 Dec 1893 | Sworn naturalization petition, with a death index attached to the same date, over a single WWI draft card. | 5 Jan 1891 (WWI draft card, a signed self-report and the earliest adult record). "abt 1895" has 0 sources. | The 1908 manifest (T715, page 142, line 17): the stated age separates 1891 from 1893. |
 | Mose Capelluto | Unresolved | One source each, and day, month and year all differ. That is the signature of two different men merged, not a transcription variant. | 5 Ag 1913 (1939 Rhodes community archive, created in the birth jurisdiction, Italian month form) vs 11 Feb 1911 (Rio immigration card). | The Rio immigration card image, parents' names field, compared with the father named in the 1939 Rhodes record. |
 | Big Leon Capeluto | 28 Jun 1902 | Preponderance across independent classes over decades (draft card, petitions, SSDI) against a memorial index. | 29 Jun 1902 (one sworn petition), the strongest competitor by quality. 24 June 1904 is the weakest. | The WWII draft card image (signed, full date), which settles both day and year. |
@@ -29,7 +29,7 @@ Source counts here are Ancestry attachment counts, not date attestations. The PA
 
 Three cross-record observations:
 
-- **Correlated Find a Grave errors.** [cca5f7ff]'s and Big Leon's minority dates both come from Find a Grave, both spell out "June", and both are two years late. They share a 1940 census page, so one memorial contributor may explain both. Treat them as one correlated witness.
+- **Correlated Find a Grave errors.** One withheld person's and Big Leon's minority dates both come from Find a Grave, both spell out "June", and both are two years late. They share a 1940 census page, so one memorial contributor may explain both. Treat them as one correlated witness.
 - **Unsupported metadata value.** Moise's `birth_year` of 1904 matches no BIRT event at all; it is a separate defect from the alternate-copying bug.
 - **Cache picks the weaker value.** In 4 of 7 records the `gedcom_matches` cached year agrees with the weaker alternate, so the cache cannot arbitrate.
 

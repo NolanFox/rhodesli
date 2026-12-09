@@ -58,6 +58,9 @@ def test_metadata_display_separates_scan_timestamp_from_date():
     assert "Date: " in html2 and "1924" in html2 and "File timestamp" not in html2
 
 
-def test_human_corrected_label_is_documented_not_estimate():
-    d = resolve_photo_date({}, {"best_year_estimate": 1931, "source": "human"})
-    assert d.kind == DOCUMENTED and d.year == 1931 and "estimated" not in d.label
+
+def test_person_confirmed_estimate_stays_an_estimate_with_its_range():
+    """Audit verification regression: confirming an unchanged estimate sets source="human";
+    that is a review, not documentary evidence."""
+    d = resolve_photo_date({}, {"best_year_estimate": 1931, "probable_range": [1928, 1934], "source": "human"})
+    assert d.kind == ESTIMATED and (d.low, d.high) == (1928, 1934) and "reviewed" in d.source

@@ -8849,10 +8849,15 @@ def get(
         )
 
     # Build collection list for filter dropdown
+    archive_photo_ids = (
+        _timeline_eligible_photo_ids(search_docs, photo_cache, community_scope=community_scope)
+        if community_scope is not None
+        else None
+    )  # options come from the archive, not from the current filters
     all_collections = {
         photo.get("collection")
         for photo_id, photo in photo_cache.items()
-        if community_scope is None or photo_id in timeline_eligible_photo_ids
+        if archive_photo_ids is None or photo_id in archive_photo_ids
     }
     all_collections = sorted(c for c in all_collections if c)
 

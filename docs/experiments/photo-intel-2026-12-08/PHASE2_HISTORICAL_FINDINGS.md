@@ -20,7 +20,7 @@ Evidence classes used below, strongest first:
 |---|---|---|---|
 | `inbox_community-batch-20260214_3_...` | Gemini 1938 | P: ink on border "Rodi. 24-12-38" | **24 Dec 1938, Rhodes.** Documented. |
 | `..._108_varon_and_cohen_family_...` | Gemini 1938 | S: typed caption "Rodi, 24-12-1938 ... All 6 were deported to Auschwitz; [the parents] were killed in August 1944; All 4 children survived" | Same exposure as the row above (a captioned reproduction). The caption copies the primary date. "August 1944" is consistent with the documented transport (this does not verify any individual death): Yad Vashem's deportation record gives departure from Rhodes 23 Jul 1944 and arrival at Auschwitz-Birkenau 16 Aug 1944 (collections.yadvashem.org/en/deportations/10991997; some memorials give 24 Jul for departure). |
-| `..._88_levi_miryam_collection_...` | Gemini 1938 | S: caption "1938 at Zimbuli Park" plus a transliteration of the Judeo-Spanish note on the back: "Rodi, li 1 marzo 1938 ... van a partir para el Kongo" | **On or before 1 Mar 1938.** The back note is a finer date than the "1938" on the site, and it records a departure for the Belgian Congo nine days later, matching the Rhodes-to-Congo migration documented by 26 directory entries in this archive. |
+| `..._88_levi_miryam_collection_...` | Gemini 1938 | S: caption "1938 at Zimbuli Park" plus a transliteration of the Judeo-Spanish note on the back: "Rodi, li 1 marzo 1938 ... van a partir para el Kongo" | **On or before 1 Mar 1938.** The back note is a finer date than the "1938" on the site, and it records a departure for the Belgian Congo nine days later, matching the Rhodes-to-Congo migration documented by 24 directory entries in this archive. |
 | `..._73_rhodes_jewish_historical_foundation_...` | Gemini 1946 | S: Foundation caption "June 1946 ... Lago Albano (Castel Gandolfo in the background)", with resettlement places | June 1946 near Rome (secondary). The hilltop palace in the background is consistent with Castel Gandolfo. One name in it ("Laura Varon (Seattle)") recurs in the 1938 caption above: a documentary cross-link, not a face match. |
 | `..._42_semah_franco_...` | Gemini 1927 | S: caption "Elizabethville circa 1927" | "Circa" is the caption writer's own estimate; keep as an estimate. |
 | `122fc63b031d91ab` | Gemini 1942 | P: blue ink on the mount "1942   N.H." | 1942, written at an unknown time; "N.H." left uninterpreted (initials or place). |
@@ -86,7 +86,7 @@ so these are evidence-weighted preferences, not proofs. Competing readings are k
 | Moise Capeluto (11) | 8 Nov 1905 (6 sources: SSDI, alien case file, manifests, obituary); 5 Nov 1905 (Florida Death Index); archive field 1904 (no event) | **1905**, day open (8 vs 5 Nov) | 1904 matches no record; the Miami News obituary (6 Nov 1978) gives his age as 72, consistent with 1905 | Alien case file or naturalization record birth date |
 | Louis Pizante (1) | 15 Jul 1899 (1940 census); abt 1901 (1940 census); abt 1903 (no source) | **unresolved, 1899-1903** | census ages are informant estimates | Social Security application (attached to the person, not to a birth event) |
 | Rahamin Capeluto (1) | 10 Aug 1884 (8 sources incl. declaration of intention); 9 Sep 1885 (1942 draft card); abt 1887 (1940 census) | **10 Aug 1884**, 1885 kept | preponderance, and a declaration is sworn; the 1942 card is also self-reported | the declaration's own birth line |
-| [person cca5f7ff] (5) | 17 Jun 1926 (4 sources incl. NC Birth Index); 27 Jun 1928 (Find a Grave) | **17 Jun 1926** | a birth-registration index outweighs a memorial page | NC birth certificate |
+| (row withheld) | One person born 1926 or 1928 with no cited death; the analysis is in the local report | | | |
 | Zeb Capuano (2) | 28 Dec 1893 (7 sources incl. naturalization petition, CA death index); 5 Jan 1891 (WWI draft card); abt 1895 | **28 Dec 1893**, 1891 kept | preponderance; but the 1917 draft card is a primary self-report | naturalization petition birth line |
 | Mose Capelluto (1) | 11 Feb 1911 (Rio de Janeiro immigration card); 5 Aug 1913 (1939 Rhodes Jewish community archive, USHMM) | **unresolved** | two single-source records 2.5 years apart | either original image |
 | Big Leon Capeluto (13) | 28 Jun 1902 (15 sources); 29 Jun 1902; 24 Jun 1904 (Find a Grave) | **28 Jun 1902** | preponderance; 1904 rests on one memorial page | naturalization petition |
@@ -95,8 +95,7 @@ so these are evidence-weighted preferences, not proofs. Competing readings are k
 
 Fable 5.2 (an independent interpretation of the same casebook, not independent evidence) adjudicated
 seven of these (two were cut from its casebook) and agreed on
-every preferred year (it was more specific on one day), with three additions: the two Find a Grave alternates ([cca5f7ff] 1928, Big Leon
-1904) are both two years late and spelled the same way, so they may be one correlated witness (hypothesis);
+every preferred year (it was more specific on one day), with three additions: the two Find a Grave alternates (one 1928, Big Leon 1904) are both two years late and spelled the same way, so they may be one correlated witness (hypothesis);
 Mose Capelluto's two records differ in day, month and year, possibly two different men merged
 into one tree person (hypothesis), so the next check is the parents' names on the Rio card against the 1939 Rhodes
 record; and Moise's "5 Nov" may be contamination from the obituary date. It also suggested sharper
@@ -117,8 +116,8 @@ WWII draft card image for Big Leon. See FABLE52_SYNTHESIS.md.
   Congo directory entries on 22 photos, 13 US Declarations of Intention, 1 gravestone) state birth
   dates or ages. Only 2 are tied to a confirmed person by existing labels. A deterministic name-and-date
   comparison against the tree (`receipts/phase2/document_ledger.json`, names removed) found **11 exact
-  full-date agreements** between a printed birth date and a tree birth event (independent documentary
-  corroboration of the tree), 15 probable matches, 3 conflicts, 2 name-only and 7 with no tree person.
+  full-date agreements** between a printed birth date and a tree birth event (agreement only: whether
+  the tree's events were themselves taken from these documents is unverified), 15 probable matches, 3 conflicts, 2 name-only and 7 with no tree person.
   Six documents match a confirmed archive identity by name; all are proposals for the owner.
 
 ## 6. Transcription test (12 hand-checked items)

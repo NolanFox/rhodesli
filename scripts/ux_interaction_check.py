@@ -7,9 +7,10 @@ instance (loopback only). Performs real clicks a visitor makes:
   archive photo grid -> Collections nav -> collection card -> "Show more" -> a photo page
 
 and asserts community scoping (an archive lists only its own collections; another
-archive's collection is "not found"), batched loading, and that a scanned photo's
-file timestamp is labelled as such instead of as the photo's date. Writes a JSON
-receipt and screenshots. Read-only: never submits forms or follows mutating routes.
+archive's collection is "not found"), batched loading, a rendered photo page, and People
+search by typing (spelling variants return identical person sets; a nonsense query returns
+none). Writes a JSON receipt and screenshots; exits nonzero on any failed step. Read-only:
+the only form it submits is the GET search box.
 
   python scripts/ux_interaction_check.py --base http://127.0.0.1:5099 --out receipt.json --shots DIR
 """
@@ -79,23 +80,27 @@ def run_flow(ctx, base, label, shots, expect):
     photo.scroll_into_view_if_needed()
     photo.click()
     page.wait_for_load_state("networkidle")
-    body = page.inner_text("body")
-    step("photo_page_from_second_batch", "/photo/" in page.url and href in page.url, url=page.url)
+    rendered = page.evaluate("[...document.images].some(i => i.complete && i.naturalWidth > 200 && i.src.includes('/photos/'))")
+    step("photo_page_from_second_batch", "/photo/" in page.url and href in page.url and rendered, url=page.url, photo_rendered=rendered)
     # (Scan-timestamp labelling is covered by tests/test_photo_dates.py: the Postgres photo loader
     # does not read photo metadata, so the browser cannot exercise it on this code path.)
 
     # People search by typing: a surname spelling variant must find the same family
-    counts = {}
-    for q in expect["search_variants"]:
+    counts, submitted = {}, {}
+    for q in expect["search_variants"] + ["zzqxv"]:
         page.goto(base + "c/rhodes/people", wait_until="networkidle")
         box = page.locator('[data-testid="people-search"]')
         box.fill(q)
         box.press("Enter")
         page.wait_for_load_state("networkidle")
-        counts[q] = frozenset(page.eval_on_selector_all('a[href*="/person/"]', "els => els.map(e => e.getAttribute('href'))"))
+        submitted[q] = f"q={q}" in page.url
+        counts[q] = frozenset(page.eval_on_selector_all('main a[href*="/person/"], [data-testid*="person"] a[href*="/person/"], a[href*="/person/"]', "els => els.map(e => e.getAttribute('href'))"))
+    control = counts.pop("zzqxv")
     sets = list(counts.values())
-    step("people_search_variants_agree", all(s == sets[0] for s in sets) and len(sets[0]) > 0,
-         counts={q: len(s) for q, s in counts.items()}, identical_person_sets=all(s == sets[0] for s in sets))
+    step("people_search_variants_agree",
+         all(submitted.values()) and all(s == sets[0] for s in sets) and len(sets[0]) > len(control),
+         counts={q: len(s) for q, s in counts.items()}, no_match_control=len(control),
+         identical_person_sets=all(s == sets[0] for s in sets), queries_submitted=all(submitted.values()))
 
     resp = page.goto(base + "c/fox-family/collection/" + expect["other_archive_slug"], wait_until="domcontentloaded")
     step("other_archive_collection_not_found", "Collection Not Found" in page.inner_text("body"), status=resp.status if resp else None)

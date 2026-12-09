@@ -40,7 +40,7 @@ The active program. Full plan + kill list: `docs/strategy/2026-07-reengagement/R
 - [ ] **MOBILE-NAV-PREFIX-001 (P3):** mobile menu "Compare"/"Estimate" link to root tools without the archive prefix.
 - [ ] **DATE-CLAIMS-001 (P1, next phase):** append-only claims table with provenance classes D1/D2/D3/E1/E2/U and the "How we know" badge (AD-256; ROADMAP_NEXT section D).
 - [ ] **DOC-BIRTH-LINKS-001 (owner):** 36 photographed documents (24 Belgian Congo directory entries on 22 photos, 13 US Declarations of Intention, 1 gravestone) state birth dates; only 2 are tied to a confirmed person. Deterministic proposals exist (11 exact date agreements with the tree, 15 probable, 3 conflicts; `receipts/phase2/document_ledger.json`, named version kept local); owner confirms.
-- [ ] **DUP-FACE-ENTRIES-001 (P2):** `embeddings.npy` holds 176 exact duplicate face entries in 14 photos (mostly three copies each); check whether face counts, crops or clustering double-count them. (The large-face "re-find 87%" was this artifact; no coordinate bug.)
+- [ ] **DUP-FACE-ENTRIES-001 (P2):** `embeddings.npy` holds 176 exact duplicate face entries in 15 photos (mostly three copies each); check whether face counts, crops or clustering double-count them. (The large-face "re-find 87%" was this artifact; no coordinate bug.)
 - [ ] **COLLECTIONS-POSTGRES-001 (P2, audit):** collections enumerate `photo_index.json` even in Postgres mode (`PhotoRegistry` has no `list_photos`); a stale or missing snapshot gives stale or empty collections.
 - [ ] **TIMELINE-SCOPE-REST-001 (P2, audit):** timeline person-name metadata and life events are not community-scoped; person filter compares face lookup IDs with cache IDs.
 - [ ] **ML-LINK-BIRTHS-001:** link GEDCOM birth years to confirmed identities (31 of 92 anchored identities have one locally); prerequisite for the generation-aware prior (AD-255).
@@ -976,3 +976,4 @@ PostgreSQL migration, CI/CD, model evaluation, multi-tenant.
   when the assembler runs standalone (e.g. an offline nightly worker). Decouple the GEDCOM read to a
   direct `gedcom_individuals` Supabase query (community-scoped) before wiring the nightly runner
   (W1-S8). Source: AD-252, `rhodesli_ml/research_desk/packet_assembler.py`.
+- [ ] **TEST-DOTENV-LEAK-001 (P2, found in photo-intel phase 2):** `scripts/backfill_gedcom_estimates.py survey()` calls `load_dotenv("/Users/nolanfox/rhodesli/.env")` (hard-coded main-checkout path) and tests call `survey()`, loading the real `.env` (production database settings) into the test process. Phase 2 added an autouse conftest fixture that restores database env vars after each test; the script should not load a hard-coded `.env` at all.

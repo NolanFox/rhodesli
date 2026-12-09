@@ -37,7 +37,7 @@
         {
           "step": "photo_page_from_second_batch",
           "ok": true,
-          "url": "http://127.0.0.1:5099/c/fox-family/photo/5e37c7515501817e"
+          "url": "http://127.0.0.1:5099/c/fox-family/photo/<id>"
         },
         {
           "step": "people_search_variants_agree",
@@ -102,7 +102,7 @@
         {
           "step": "photo_page_from_second_batch",
           "ok": true,
-          "url": "http://127.0.0.1:5099/c/fox-family/photo/5e37c7515501817e"
+          "url": "http://127.0.0.1:5099/c/fox-family/photo/<id>"
         },
         {
           "step": "people_search_variants_agree",

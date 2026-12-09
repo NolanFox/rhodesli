@@ -1,8 +1,7 @@
 {
- "note": "Names and name-bearing photo IDs removed (photo_ref = first 12 hex of sha256(photo_id)). Entries are document panels; two photos carry two entries each. STRONG = printed full birth date equals a GEDCOM BIRT; PROBABLE = name plus year within 2; proposals only, nothing linked.",
+ "note": "Names and photo references removed. Entries are document panels; two photos carry two entries each. STRONG = printed full birth date equals a GEDCOM BIRT; PROBABLE = name plus year within 2; proposals only, nothing linked.",
  "gedcom_md5": "2ec2c5e6f7ddc688a9f55824ee988479",
  "entries": 38,
- "photos": 36,
  "by_kind": {
   "doi": 13,
   "congo": 24,
@@ -19,7 +18,6 @@
   {
    "doc": 0,
    "kind": "doi",
-   "photo_ref": "e2173a04fdf4",
    "birth_date_printed": false,
    "anchored_to_confirmed_identity": true,
    "best_candidate_class": "NAME-ONLY"
@@ -27,7 +25,6 @@
   {
    "doc": 1,
    "kind": "doi",
-   "photo_ref": "2cb7bbeb4490",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -35,7 +32,6 @@
   {
    "doc": 2,
    "kind": "congo",
-   "photo_ref": "b45ed5e4b47f",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -43,7 +39,6 @@
   {
    "doc": 3,
    "kind": "congo",
-   "photo_ref": "7e27d65f38df",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -51,7 +46,6 @@
   {
    "doc": 4,
    "kind": "congo",
-   "photo_ref": "7c7981f1db94",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "CONFLICT"
@@ -59,7 +53,6 @@
   {
    "doc": 5,
    "kind": "congo",
-   "photo_ref": "d4c607b3efa1",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -67,7 +60,6 @@
   {
    "doc": 5,
    "kind": "congo",
-   "photo_ref": "d4c607b3efa1",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -75,7 +67,6 @@
   {
    "doc": 6,
    "kind": "congo",
-   "photo_ref": "e60e154b43f0",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -83,7 +74,6 @@
   {
    "doc": 7,
    "kind": "congo",
-   "photo_ref": "a3189314fa6f",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -91,7 +81,6 @@
   {
    "doc": 7,
    "kind": "congo",
-   "photo_ref": "a3189314fa6f",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -99,7 +88,6 @@
   {
    "doc": 8,
    "kind": "congo",
-   "photo_ref": "ddfb782ec80f",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "CONFLICT"
@@ -107,7 +95,6 @@
   {
    "doc": 9,
    "kind": "doi",
-   "photo_ref": "9c07191cbbbd",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -115,7 +102,6 @@
   {
    "doc": 10,
    "kind": "congo",
-   "photo_ref": "16b1c1326253",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -123,7 +109,6 @@
   {
    "doc": 11,
    "kind": "congo",
-   "photo_ref": "c9ea63c54d88",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": true,
    "best_candidate_class": "PROBABLE"
@@ -131,7 +116,6 @@
   {
    "doc": 12,
    "kind": "doi",
-   "photo_ref": "6becb4c1dc10",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -139,7 +123,6 @@
   {
    "doc": 13,
    "kind": "congo",
-   "photo_ref": "16e4f6ed5399",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -147,7 +130,6 @@
   {
    "doc": 14,
    "kind": "congo",
-   "photo_ref": "b5a002b8a0e4",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -155,7 +137,6 @@
   {
    "doc": 15,
    "kind": "congo",
-   "photo_ref": "2e42aefa5f16",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -163,7 +144,6 @@
   {
    "doc": 16,
    "kind": "doi",
-   "photo_ref": "6f1d00b74d31",
    "birth_date_printed": false,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NAME-ONLY"
@@ -171,7 +151,6 @@
   {
    "doc": 17,
    "kind": "congo",
-   "photo_ref": "20f0d17f5657",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -179,7 +158,6 @@
   {
    "doc": 18,
    "kind": "congo",
-   "photo_ref": "fc96c230dcf6",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -187,7 +165,6 @@
   {
    "doc": 19,
    "kind": "congo",
-   "photo_ref": "69d1ec2a67e8",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -195,7 +172,6 @@
   {
    "doc": 20,
    "kind": "doi",
-   "photo_ref": "e9450f25800c",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -203,7 +179,6 @@
   {
    "doc": 21,
    "kind": "congo",
-   "photo_ref": "d2bc0250d836",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -211,7 +186,6 @@
   {
    "doc": 22,
    "kind": "doi",
-   "photo_ref": "1c3bba23b4ec",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -219,7 +193,6 @@
   {
    "doc": 23,
    "kind": "doi",
-   "photo_ref": "cbeefc33a70d",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -227,7 +200,6 @@
   {
    "doc": 24,
    "kind": "doi",
-   "photo_ref": "2a29da1d42ec",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -235,7 +207,6 @@
   {
    "doc": 25,
    "kind": "congo",
-   "photo_ref": "2a8bdb3f9386",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -243,7 +214,6 @@
   {
    "doc": 26,
    "kind": "congo",
-   "photo_ref": "7a92d574d633",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -251,7 +221,6 @@
   {
    "doc": 27,
    "kind": "congo",
-   "photo_ref": "0c2af8b391db",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -259,7 +228,6 @@
   {
    "doc": 28,
    "kind": "doi",
-   "photo_ref": "f657eec33030",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
@@ -267,7 +235,6 @@
   {
    "doc": 29,
    "kind": "congo",
-   "photo_ref": "fbdacf84165e",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -275,7 +242,6 @@
   {
    "doc": 30,
    "kind": "congo",
-   "photo_ref": "f1814a99e0ba",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -283,7 +249,6 @@
   {
    "doc": 31,
    "kind": "doi",
-   "photo_ref": "3174fd528c4d",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -291,7 +256,6 @@
   {
    "doc": 32,
    "kind": "doi",
-   "photo_ref": "c50a878b0235",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "NONE"
@@ -299,7 +263,6 @@
   {
    "doc": 33,
    "kind": "congo",
-   "photo_ref": "580733a64b37",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "PROBABLE"
@@ -307,7 +270,6 @@
   {
    "doc": 34,
    "kind": "gravestone",
-   "photo_ref": "49e64b5e3d62",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "CONFLICT"
@@ -315,10 +277,10 @@
   {
    "doc": 35,
    "kind": "doi",
-   "photo_ref": "7955f5f88cff",
    "birth_date_printed": true,
    "anchored_to_confirmed_identity": false,
    "best_candidate_class": "STRONG"
   }
- ]
+ ],
+ "photos_note": "36 photos (two carry two entries each)"
 }

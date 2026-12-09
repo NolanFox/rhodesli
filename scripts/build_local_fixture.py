@@ -124,7 +124,7 @@ def main(argv=None) -> int:
     if out == data or data in out.parents:
         print("refusing to write the fixture inside the snapshot directory", file=sys.stderr)
         return 2
-    canonical = ("photo_index.json", "identities.json", "embeddings.npy", "date_labels.json")
+    canonical = ("photo_index.json", "embeddings.npy", "file_hashes.json")  # never written by this builder
     if out.exists() and any((out / name).exists() for name in canonical):
         print(f"refusing to write into {out}: it holds canonical data files", file=sys.stderr)
         return 2

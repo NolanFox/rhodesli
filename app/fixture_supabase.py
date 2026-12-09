@@ -10,8 +10,8 @@ Safety:
 - Refuses to activate when ``SUPABASE_URL`` is also set (never shadows a real DB) or on Railway.
 - Point ``DATA_DIR`` at a COPY of the snapshot: app save paths still write JSON backups there.
 
-Semantics: a subset of PostgREST (projection, eq/neq with SQL NULL rules, in_, comparisons,
-like/ilike, order, range, limit, exact count). Unknown tables and RPCs return no rows, unknown
+Semantics: a subset of PostgREST (projection, loose eq, neq that excludes NULLs as SQL does, in_,
+comparisons, like/ilike as substring matches with % stripped, order, range, limit, exact count). Unknown tables and RPCs return no rows, unknown
 projected columns come back as None, and rows keep fixture-file order unless ordered, so a test
 that passes here can still depend on behavior the real database does not guarantee.
 - Writes (insert/upsert/update/delete) change only this process's memory; nothing is

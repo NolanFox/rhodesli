@@ -186,3 +186,20 @@ def test_partial_without_htmx_gets_full_page_and_pages_clamp(client):
     assert "<title>" in html.lower() and html.count('data-testid="collection-photo"') == 96
     last = _run_big(client, "/collection/big?page=99&partial=1", headers={"HX-Request": "true"}).text
     assert last.count('data-testid="collection-photo"') == 4  # clamped to the final batch (page 3)
+
+
+def test_registry_membership_excludes_hash_aliases(monkeypatch):
+    """Audit verification: authorization must use raw membership, not the alias-expanded set."""
+    from app import main
+
+    community = {"id": "c-raw", "slug": "x"}
+    monkeypatch.setattr(main, "_photo_id_aliases", {"inbox_member": "hash_shared"})
+    monkeypatch.setattr(main, "_build_caches", lambda: None)
+    import app.supabase_data as sd
+
+    monkeypatch.setattr(sd, "get_supabase_client", lambda: object())
+    monkeypatch.setattr(sd, "load_photos_for_community", lambda cid: ["inbox_member"])
+    main._community_photo_ids_cache.pop("c-raw", None)
+    expanded = main._get_community_photo_ids(community)
+    assert "hash_shared" in expanded  # display matching still gets aliases
+    assert main._get_community_registry_photo_ids(community) == {"inbox_member"}

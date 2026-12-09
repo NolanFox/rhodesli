@@ -102,6 +102,26 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
+def restore_database_env():
+    """Restore database-related environment variables after every test.
+
+    Some code under test calls load_dotenv() on the main checkout's .env (for example
+    scripts/backfill_gedcom_estimates.py survey()), which leaked SUPABASE_URL into the rest of the
+    worker process and made later tests see a "configured" database.
+    """
+    import os
+
+    keys = ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "RHODESLI_FIXTURE_DIR")
+    saved = {k: os.environ.get(k) for k in keys}
+    yield
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+@pytest.fixture(autouse=True)
 def disable_supabase_writes():
     """Disable all real Supabase writes during tests.
 
@@ -153,6 +173,7 @@ def reset_registry_cache():
 
     # Community caches
     main_mod._community_photo_ids_cache = {}
+    main_mod._community_registry_ids_cache = {}
     main_mod._community_identity_ids_cache = {}
     main_mod._community_ids_cache_ts = 0.0
 

@@ -278,7 +278,8 @@ class TestPhotosRouteCommunityScoping:
         import app.browse_routes as br
 
         source = inspect.getsource(br)
-        assert "_get_community_photo_ids" in source
+        # community photo filtering goes through the shared resolver (photo-intel phase 2)
+        assert "_get_community_photo_ids" in source or "_resolve_community_photo_scope" in source
 
     def test_browse_routes_has_request_param(self):
         """The /photos GET handler accepts request parameter."""

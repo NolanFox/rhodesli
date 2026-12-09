@@ -1,0 +1,54 @@
+{
+ "note": "Bare /api/photos/more (what the root and Rhodes photo grids lazy-load) on the local fixture environment; Fox photos identified by their scan-code filename marker. Before = code before the round-2 repair (same path as production); after = repaired.",
+ "before": {
+  "page_2": {
+   "photos": 24,
+   "fox": 0
+  },
+  "page_5": {
+   "photos": 24,
+   "fox": 0
+  },
+  "page_10": {
+   "photos": 24,
+   "fox": 0
+  },
+  "page_14": {
+   "photos": 24,
+   "fox": 24
+  },
+  "page_20": {
+   "photos": 24,
+   "fox": 24
+  },
+  "page_30": {
+   "photos": 24,
+   "fox": 24
+  }
+ },
+ "after": {
+  "page_2": {
+   "photos": 24,
+   "fox": 0
+  },
+  "page_13": {
+   "photos": 19,
+   "fox": 0
+  },
+  "page_14": {
+   "photos": 0,
+   "fox": 0
+  },
+  "page_20": {
+   "photos": 0,
+   "fox": 0
+  },
+  "page_30": {
+   "photos": 0,
+   "fox": 0
+  }
+ },
+ "fox_archive_page_2_after": {
+  "fox": 24
+ }
+}
