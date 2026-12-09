@@ -186,6 +186,17 @@ def _scope_is_configured() -> bool:
     return bool(os.environ.get("SUPABASE_URL") or os.environ.get("RHODESLI_FIXTURE_DIR"))
 
 
+def _resolve_community(request) -> dict | None:
+    """The request's community, resolving the default archive for root and bare /api/ requests."""
+    from app.supabase_data import get_community_by_slug
+
+    community = getattr(request.state, "community", None) if request is not None else None
+    slug = getattr(request.state, "community_slug", "rhodes") if request is not None else "rhodes"
+    if community is None and request is not None:
+        community = get_community_by_slug(slug or "rhodes")
+    return community
+
+
 def _resolve_community_photo_scope(request) -> tuple[set | None, bool]:
     """Community photo scope for a request: (registry photo IDs or None = unscoped, failed).
 
@@ -196,12 +207,9 @@ def _resolve_community_photo_scope(request) -> tuple[set | None, bool]:
     configured database cannot produce the scope: missing community row, client init failure or
     a query failure. Local dev and tests without any database stay unscoped.
     """
-    from app.supabase_data import get_community_by_slug, get_supabase_client
+    from app.supabase_data import get_supabase_client
 
-    community = getattr(request.state, "community", None) if request is not None else None
-    slug = getattr(request.state, "community_slug", "rhodes") if request is not None else "rhodes"
-    if community is None and request is not None:
-        community = get_community_by_slug(slug or "rhodes")
+    community = _resolve_community(request)
     database_expected = _scope_is_configured() or get_supabase_client() is not None
     if community is None:
         return None, database_expected

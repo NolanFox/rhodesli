@@ -114,6 +114,101 @@ def _timeline_eligible_photo_ids(
     return eligible_photo_ids
 
 
+def _timeline_person_photo_ids(ident: dict, community_scope: set | None, cache_rows: dict) -> set[str]:
+    """Displayed (cache) photo IDs for an identity's faces.
+
+    Face lookups can return registry IDs (inbox_*) while timeline documents use cache IDs, so IDs
+    are normalized through the alias map. When the view is community-scoped, only photos the
+    archive may show are kept (an identity with none is not shown at all).
+    """
+    out = set()
+    for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", []):
+        fid = f if isinstance(f, str) else f.get("face_id", "")
+        photo_id = _main_mod.get_photo_id_for_face(fid) if fid else None
+        if not photo_id:
+            continue
+        photo_id = _main_mod.canonical_photo_id(photo_id)
+        if community_scope is not None and not _main_mod._cache_photo_in_scope(photo_id, community_scope, cache_rows):
+            continue
+        out.add(photo_id)
+    return out
+
+
+def _timeline_life_event_entries(request, community_scope, scope_failed, start, end, era_start=None, era_end=None):
+    """Life-event timeline entries shared by /timeline and its lazy fragment (so both build the
+    same decade sequence). In a community-scoped view an event is kept only when one of its
+    participants belongs to that community; if membership or participants cannot be loaded, no
+    life events are shown (fail closed)."""
+    from app.event_routes import list_events as _list_life_events, EVENT_TYPE_ICONS
+
+    if scope_failed:
+        return []
+    life_events = _list_life_events()
+    if community_scope is not None and life_events:
+        from app.browse_routes import _resolve_community
+
+        allowed = _main_mod._get_community_identity_ids(_resolve_community(request))
+        participants = None
+        try:
+            from app.supabase_data import get_supabase_client
+
+            sb = get_supabase_client()
+            if sb is not None:
+                participants = sb.table("event_participants").select("event_id, identity_id").execute().data
+        except Exception:
+            logger.warning("timeline: event participants unavailable; hiding life events", exc_info=True)
+        if allowed is None or participants is None:
+            return []
+        by_event: dict = {}
+        for row in participants:
+            by_event.setdefault(row.get("event_id"), set()).add(row.get("identity_id"))
+        life_events = [le for le in life_events if by_event.get(le.get("id"), set()) & set(allowed)]
+    entries = []
+    for le in life_events:
+        year = le.get("event_year")
+        if not year or (start and year < start) or (end and year > end):
+            continue
+        if era_start is not None and (year < era_start or year > era_end):
+            continue
+        event_type = le.get("event_type", "other")
+        icon = EVENT_TYPE_ICONS.get(event_type, EVENT_TYPE_ICONS.get("other", ""))
+        le_title = le.get("title") or le.get("event_type", "Event").title()
+        entries.append(
+            {
+                "type": "life_event",
+                "year": year,
+                "decade": year // 10 * 10,
+                "title": f"{icon} {le_title}" if icon else le_title,
+                "description": le.get("description", ""),
+                "location": le.get("location", ""),
+                "event_type": event_type,
+                "event_id": le.get("id", ""),
+            }
+        )
+    return entries
+
+
+def _timeline_life_event_card(entry: dict):
+    """Card markup for a life event (shared by /timeline and its lazy fragment)."""
+    le_color = "border-indigo-600/50 bg-indigo-950/20"
+    return Div(
+        Div(
+            Div(
+                Span(entry.get("title", ""), cls="text-sm font-medium text-indigo-200 leading-snug"),
+                Span(str(entry["year"]), cls="text-sm sm:text-xs font-serif text-indigo-400 ml-2"),
+                cls="flex items-center gap-1",
+            ),
+            P(entry["description"], cls="text-sm sm:text-xs text-slate-400 leading-relaxed mt-1.5")
+            if entry.get("description")
+            else None,
+            P(entry.get("location", ""), cls="text-[10px] text-slate-500 mt-1 italic") if entry.get("location") else None,
+            cls=f"p-4 rounded-lg border-l-4 {le_color}",
+        ),
+        cls="ml-8 sm:ml-12 mb-4",
+        data_testid="timeline-life-event",
+    )
+
+
 def _build_timeline_person_filter_items(
     confirmed_identities: list[dict],
     photo_reg,
@@ -8662,17 +8757,14 @@ def get(
                 continue
             if not ident:
                 continue
+            ident_photos = _timeline_person_photo_ids(ident, community_scope, timeline_cache_rows)
+            if community_scope is not None and not ident_photos:
+                continue  # not in this archive: do not reveal its name, dates or photos
             person_identities.append(ident)
-            face_ids = [
-                f if isinstance(f, str) else f.get("face_id", "")
-                for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-            ]
             pname = ensure_utf8_display(ident.get("name", ""))
-            for fid in face_ids:
-                photo_id = _main_mod.get_photo_id_for_face(fid)
-                if photo_id:
-                    person_photo_ids.add(photo_id)
-                    photo_person_map.setdefault(photo_id, set()).add(pname)
+            for photo_id in ident_photos:
+                person_photo_ids.add(photo_id)
+                photo_person_map.setdefault(photo_id, set()).add(pname)
 
     # For backwards compat, keep person_identity for single-person features (age badge)
     person_identity = person_identities[0] if len(person_identities) == 1 else None
@@ -8767,39 +8859,13 @@ def get(
             }
         )
 
-    # Add life events from Supabase
+    # Add life events from Supabase (community-scoped; shared with the lazy fragment)
     try:
-        from app.event_routes import list_events as _list_life_events, EVENT_TYPE_ICONS
-
-        life_events = [] if scope_failed else _list_life_events()
-        for le in life_events:
-            year = le.get("event_year")
-            if not year:
-                continue
-            if start and year < start:
-                continue
-            if end and year > end:
-                continue
-            if person_era_start is not None:
-                if year < person_era_start or year > person_era_end:
-                    continue
-
-            event_type = le.get("event_type", "other")
-            icon = EVENT_TYPE_ICONS.get(event_type, EVENT_TYPE_ICONS.get("other", ""))
-            le_title = le.get("title") or le.get("event_type", "Event").title()
-
-            timeline_entries.append(
-                {
-                    "type": "life_event",
-                    "year": year,
-                    "decade": year // 10 * 10,
-                    "title": f"{icon} {le_title}" if icon else le_title,
-                    "description": le.get("description", ""),
-                    "location": le.get("location", ""),
-                    "event_type": event_type,
-                    "event_id": le.get("id", ""),
-                }
+        timeline_entries.extend(
+            _timeline_life_event_entries(
+                request, community_scope, scope_failed, start, end, person_era_start, person_era_end
             )
+        )
     except Exception:
         logger.warning("Failed to load life events for timeline", exc_info=True)
 
@@ -9064,29 +9130,7 @@ def get(
                 cards.append(Div(card, cls="ml-8 sm:ml-12 mb-4"))
 
             elif entry["type"] == "life_event":
-                # Life event from Supabase
-                le_type = entry.get("event_type", "other")
-                le_color = "border-indigo-600/50 bg-indigo-950/20"
-
-                card = Div(
-                    Div(
-                        Div(
-                            Span(entry.get("title", ""), cls="text-sm font-medium text-indigo-200 leading-snug"),
-                            Span(str(entry["year"]), cls="text-sm sm:text-xs font-serif text-indigo-400 ml-2"),
-                            cls="flex items-center gap-1",
-                        ),
-                        P(entry["description"], cls="text-sm sm:text-xs text-slate-400 leading-relaxed mt-1.5")
-                        if entry.get("description")
-                        else None,
-                        P(entry.get("location", ""), cls="text-[10px] text-slate-500 mt-1 italic")
-                        if entry.get("location")
-                        else None,
-                        cls=f"p-4 rounded-lg border-l-4 {le_color}",
-                    ),
-                    cls="ml-8 sm:ml-12 mb-4",
-                    data_testid="timeline-life-event",
-                )
-                cards.append(card)
+                cards.append(_timeline_life_event_card(entry))
 
             else:  # context event
                 cat = entry.get("category", "")
@@ -9375,19 +9419,16 @@ def get(
                 continue
             if not ident:
                 continue
-            face_ids = [
-                f if isinstance(f, str) else f.get("face_id", "")
-                for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-            ]
+            ident_photos = _timeline_person_photo_ids(ident, community_scope, lazy_cache_rows)
+            if community_scope is not None and not ident_photos:
+                continue
             pname = ensure_utf8_display(ident.get("name", ""))
-            for fid in face_ids:
-                photo_id = _main_mod.get_photo_id_for_face(fid)
-                if photo_id:
-                    person_photo_ids.add(photo_id)
-                    photo_person_map.setdefault(photo_id, set()).add(pname)
+            for photo_id in ident_photos:
+                person_photo_ids.add(photo_id)
+                photo_person_map.setdefault(photo_id, set()).add(pname)
 
     person_identity = None
-    if len(person_ids) == 1:
+    if len(person_ids) == 1 and (community_scope is None or person_photo_ids):
         try:
             person_identity = registry.get_identity(person_ids[0])
         except KeyError:
@@ -9478,6 +9519,17 @@ def get(
             }
         )
 
+    # Life events, built exactly as on /timeline so both produce the same decade sequence
+    # (otherwise the fragment's offset can skip or repeat a decade).
+    try:
+        timeline_entries.extend(
+            _timeline_life_event_entries(
+                request, community_scope, scope_failed, start, end, person_era_start, person_era_end
+            )
+        )
+    except Exception:
+        logger.warning("Failed to load life events for timeline fragment", exc_info=True)
+
     timeline_entries.sort(key=lambda e: e["year"])
 
     # Group by decade
@@ -9567,6 +9619,8 @@ def get(
                         data_testid="timeline-entry",
                     )
                 )
+            elif entry["type"] == "life_event":
+                cards.append(_timeline_life_event_card(entry))
             elif entry["type"] == "context":
                 cat = entry.get("category", "")
                 color_cls = category_colors.get(cat, "border-slate-600/50 bg-slate-800/30")
