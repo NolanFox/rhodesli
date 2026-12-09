@@ -174,3 +174,29 @@ def test_photo_page_control_renders(collision):
 def test_photo_download_is_archive_scoped(collision, path):
     r = collision.get(path)
     assert r.status_code == 404 and r.text == "Photo not found"  # refused before any file lookup
+
+
+def test_cache_rebuild_in_progress_denies(collision, monkeypatch):
+    """Requests can see the photo cache before its aliases exist; scoped checks must deny meanwhile."""
+    from app import main
+
+    monkeypatch.setattr(main, "_photo_cache_building", True)
+    assert main._cache_registry_rows() is None
+    monkeypatch.setattr(main, "_photo_cache_building", False)
+    monkeypatch.setattr(main, "_photo_id_aliases", None)
+    assert main._cache_registry_rows() is None
+
+
+def test_modal_never_links_another_archives_photo(collision):
+    html = collision.get("/c/rhodes/photo/a_only/partial?prev_id=b_only&next_id=hash_shared",
+                         headers={"HX-Request": "true"}).text
+    assert "b_only" not in html and "hash_shared" not in html
+
+
+def test_photo_page_collection_arrows_stay_in_archive(collision, monkeypatch):
+    from app import main
+
+    for pid in ("a_only", "b_only"):
+        main._photo_cache[pid]["collection"] = "Shared Album"
+    html = collision.get("/c/rhodes/photo/a_only").text
+    assert "/photo/b_only" not in html

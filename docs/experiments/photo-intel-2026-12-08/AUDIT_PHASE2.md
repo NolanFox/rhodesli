@@ -81,11 +81,37 @@ quote its findings. "Old-bad" = the new tests run against the previous commit's 
 
 | Item | Verifier finding | Repair | Old-bad / new-good |
 |---|---|---|---|
-| Alias collision | Fixed on all four grid/timeline surfaces; but a registry-load failure left a partial alias map and reopened the leak; photo and event detail pages unscoped | `_cache_registry_rows` returns None (deny) when the alias build failed or the registry is unavailable; one `photo_visible_to_request` check on photo page, modal and download (both route modules); event detail shows only this archive's participants and photos, 404 otherwise | 16 new tests fail on `e19b8ad1`, all pass now (controls render) |
+| Alias collision | Fixed on all four grid/timeline surfaces; but a registry-load failure left a partial alias map and reopened the leak; photo and event detail pages unscoped | `_cache_registry_rows` returns None (deny) when the alias build failed or the registry is unavailable; one check on photo page, modal and download (both route modules); event detail shows only this archive's participants and photos, 404 otherwise | 16 new tests fail on `e19b8ad1`, all pass on `c2309fc9` (controls render). Not covered by this round: read-only `/api/photo/...` endpoints, the `/events` list, navigation arrows (see section 5) |
 | Timeline person filter, life events | (audit items 6-7) | Person and events scoped; fragment builds the same decades (`e19b8ad1`) | 5 of 6 fail on `ebfce0b0` |
 | Dates | `2013.11.09` and tab-separated timestamps became a capture year; `before the 1930s` read as the 1930s; decade estimates dropped a supplied range; malformed estimate could raise; decade midpoints could become training `true_age` | Broader clock formats; qualifiers before decades; supplied ranges kept; malformed labels ignored; `age_year` (documented range of at most 4 years, or a best-year estimate) for age badges and the ground-truth writer | 10 new tests fail on `e19b8ad1` |
 | EXIF tag round trip | Kept at ingest, not in Postgres | Not fixed: the Postgres photo schema carries no date metadata at all; DATE-META-POSTGRES-001 (schema decision) | n/a |
 | Browser timestamp check | `--only-timestamp` without arguments reported success with zero runs; negative control too broad | All three timestamp arguments required; empty run list is a failure; negative checks the "Date:" row and capture-date elements only | 3 new tests fail on `e19b8ad1` |
-| Model-role gate | Near-miss role passed; hook exited 1 (fail open) in a read-only sandbox; payload in process arguments | Exact role line; stdin only, no temp files; any checker failure blocks (exit 2) | 5 of 13 new tests fail on the old hook |
+| Model-role gate | Near-miss role passed; hook exited 1 (fail open) in a read-only sandbox; payload in process arguments | Exact role line; stdin only, no temp files; a failing checker inside the script blocks (exit 2). The launcher itself could still fail open (section 5) | 5 of 13 new tests fail on the old hook |
 | Claims | Withdrawn miss rate, systematic-bias wording, live-behaviour wording, "rejected" on an interval reaching 0, five vs six call sites, joinable ledger rows | Reworded in place; ledger rows removed (aggregates only) | n/a |
+
+## 5. Second verification (Codex, on `c2309fc9`): REJECT, then repairs (round 3)
+
+Resolved by the verifier: registry-load failure, timeline person filter, supplied ranges, the CLI
+vacuity. Repairs below for its other findings; "old-bad" = these tests against `c2309fc9`
+(22 fail there, all pass on the next commit).
+
+| Finding | Repair |
+|---|---|
+| New: cache readable before its alias map (race) | Build-in-progress flag; scoped checks deny while it is set or the alias map is absent |
+| New regression: a just-created event (no participants) returned 404 to the admin | Admin setup path: an event with no participants stays reachable for admins; events with participants follow the archive rule |
+| New regression: prev/next arrows chose neighbours from unscoped lists | One visibility predicate per request filters person, collection and explicitly passed neighbours |
+| `/events` list showed every archive's events; participant query unpaginated | Shared `filter_events_for_request` with a paginated participant reader for the list and the timeline |
+| `11/09/2013`, `20131109`, `2013-11-09 151641` became documented 2013 | Untagged digits-only values whose first year is 1990 or later are unverified |
+| `before the 1930's` with a curly apostrophe | Apostrophes normalized |
+| Decade string in `best_year_estimate`, 100-year ranges fed training labels | Estimates feed ages only with a plain four-digit best year and a range of at most 10 years |
+| Renderer could raise on malformed ranges | Ranges validated before rendering |
+| Role line could be a quoted example or one of several | Exactly one declaration, and it must be the first non-blank line |
+| Launcher could exit non-blocking if the script cannot open | The configured command itself converts any failure to exit 2 (tested at the entry point) |
+| Negative browser control searched the whole page | Only capture-date fields (metadata Date row, date badges, overlay date, AI date estimate) |
+
+Still open (stated, not fixed): read-only `/api/photo/...` endpoints (PHOTO-API-SCOPE-001); public image
+URLs are unauthenticated by design (ASSET-ACCESS-POLICY-001); identity membership is derived from
+alias-expanded photo IDs, so an identity seen only in an ambiguous duplicate counts in both archives
+(IDENTITY-SCOPE-COLLISION-001); Postgres date round trip (DATE-META-POSTGRES-001); no rendered browser
+run of the round-3 negative control yet.
 

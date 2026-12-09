@@ -638,7 +638,12 @@ def _photo_metadata_display(photo: dict):
             continue  # a scan/file timestamp is not the photo's date; shown separately below
         if value:
             items.append(
-                P(Span(f"{label}: ", cls="text-slate-500"), Span(str(value), cls="text-slate-300"), cls="text-xs")
+                P(
+                    Span(f"{label}: ", cls="text-slate-500"),
+                    Span(str(value), cls="text-slate-300"),
+                    cls="text-xs",
+                    data_testid=f"photo-meta-{key.replace('_', '-')}",
+                )
             )
     if date_taken_kind(photo.get("date_taken"), photo) == "unverified":
         items.append(

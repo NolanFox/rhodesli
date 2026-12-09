@@ -144,25 +144,10 @@ def _timeline_life_event_entries(request, community_scope, scope_failed, start, 
     if scope_failed:
         return []
     life_events = _list_life_events()
-    if community_scope is not None and life_events:
-        from app.browse_routes import _resolve_community
+    if community_scope is not None:
+        from app.event_routes import filter_events_for_request
 
-        allowed = _main_mod._get_community_identity_ids(_resolve_community(request))
-        participants = None
-        try:
-            from app.supabase_data import get_supabase_client
-
-            sb = get_supabase_client()
-            if sb is not None:
-                participants = sb.table("event_participants").select("event_id, identity_id").execute().data
-        except Exception:
-            logger.warning("timeline: event participants unavailable; hiding life events", exc_info=True)
-        if allowed is None or participants is None:
-            return []
-        by_event: dict = {}
-        for row in participants:
-            by_event.setdefault(row.get("event_id"), set()).add(row.get("identity_id"))
-        life_events = [le for le in life_events if by_event.get(le.get("id"), set()) & set(allowed)]
+        life_events = filter_events_for_request(life_events, request)
     entries = []
     for le in life_events:
         year = le.get("event_year")
@@ -3850,6 +3835,7 @@ def photo_view_content(
     photo_id: str,
     selected_face_id: str = None,
     is_partial: bool = False,
+    visible_filter=None,
     prev_id: str = None,
     next_id: str = None,
     nav_idx: int = -1,
@@ -3894,6 +3880,10 @@ def photo_view_content(
     sort_by = _normalize_gallery_sort(sort_by)
     context_identity_id = identity_id
     context_photo_ids, context_person_name = _ordered_identity_photo_ids(registry, context_identity_id, sort_by)
+    if visible_filter is not None:  # neighbours only from photos this archive may show
+        context_photo_ids = [p for p in (context_photo_ids or []) if visible_filter(p)]
+        prev_id = prev_id if prev_id and visible_filter(prev_id) else None
+        next_id = next_id if next_id and visible_filter(next_id) else None
     # Normalize the incoming photo_id to canonical space so the membership check
     # below matches regardless of which entry link (faces gallery → canonical,
     # photos gallery → inbox_*) the viewer arrived from (Session 165, Lesson 25).
@@ -11613,6 +11603,7 @@ def public_photo_page(
     is_admin: bool = False,
     community_slug: str = "rhodes",
     visible: bool = True,
+    visible_filter=None,
 ) -> tuple:
     """
     Build the public shareable photo page.
@@ -11744,6 +11735,8 @@ def public_photo_page(
         # person-scoped navigation no longer leaks into the whole collection
         # (FB-004, Session 165, Lesson 25 / Lesson 63).
         identity_photo_ids, person_nav_name = _ordered_identity_photo_ids(registry, identity_id, sort_by)
+        if visible_filter is not None:  # neighbours only from photos this archive may show
+            identity_photo_ids = [p for p in identity_photo_ids if visible_filter(p)]
         if person_nav_name:
             context_person_name = person_nav_name
         if canonical_pid in identity_photo_ids:
@@ -11761,7 +11754,11 @@ def public_photo_page(
     # (FB-004 / Codex P1, Session 165). Off-person → no arrows (nav_total stays 0).
     if nav_total == 0 and not identity_id and collection_name and _main_mod._photo_cache:
         collection_photos = sorted(
-            [pid for pid, pdata in _main_mod._photo_cache.items() if pdata.get("collection", "") == collection_name],
+            [
+                pid
+                for pid, pdata in _main_mod._photo_cache.items()
+                if pdata.get("collection", "") == collection_name and (visible_filter is None or visible_filter(pid))
+            ],
             key=lambda pid: _main_mod._photo_cache[pid].get("filename", ""),
         )
         nav_total = len(collection_photos)
@@ -13328,9 +13325,11 @@ def get(
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     user_is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    can_view = _main_mod.photo_visibility_predicate(request)
     return _main_mod.public_photo_page(
         photo_id,
-        visible=_main_mod.photo_visible_to_request(photo_id, request),
+        visible=can_view(photo_id),
+        visible_filter=can_view,
         selected_face_id=face,
         identity_id=identity_id,
         sort_by=sort_by,
@@ -13373,10 +13372,12 @@ def get(
         else True
     )
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    if not _main_mod.photo_visible_to_request(photo_id, request):
+    can_view = _main_mod.photo_visibility_predicate(request)
+    if not can_view(photo_id):
         return Response("Photo not found", status_code=404)
     return _main_mod.photo_view_content(
         photo_id,
+        visible_filter=can_view,
         selected_face_id=face,
         is_partial=True,
         prev_id=prev_id,

@@ -111,24 +111,30 @@ def run_flow(ctx, base, label, shots, expect):
     return rec
 
 
+# Elements that present a photo's capture date (not file timestamps, captions or citations).
+CAPTURE_DATE_SELECTOR = ", ".join(
+    f'[data-testid="{t}"]'
+    for t in ("photo-meta-date-taken", "date-badge", "photo-date-badge", "photo-overlay-date", "ai-date-estimate")
+)
+
+
 def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
     """Positive + negative capture-date check on the photo viewer (the modal visitors open).
 
     Positive: the known scan/file timestamp is shown, labelled as a file timestamp.
-    Negative: the scan year is not shown as when the photograph was taken: no "Date: <year>" row and
-    no capture-date element (date badge, overlay date) containing it. Other text that merely contains
-    the year (a caption, a citation) is not a failure.
+    Negative: the scan year is not shown as when the photograph was taken. Only the capture-date
+    fields are checked: the metadata "Date" row, date badges, the overlay date and the AI date
+    estimate. Other text that merely contains the year (a caption, a citation) is not a failure.
     """
     page = ctx.new_page()
     resp = page.goto(base + f"photo/{photo_id}/partial", wait_until="networkidle")
-    body = page.inner_text("body")
     stamp = page.locator('[data-testid="photo-digitized-date"]')
     stamp_text = stamp.first.inner_text() if stamp.count() else ""
     year = expected[:4]
-    capture_els = page.locator('[data-testid="date-badge"], [data-testid="photo-overlay-date"]')
+    capture_els = page.locator(CAPTURE_DATE_SELECTOR)
     capture_texts = [capture_els.nth(i).inner_text() for i in range(capture_els.count())]
     positive = "File timestamp" in stamp_text and expected in stamp_text
-    negative = f"Date: {year}" not in body and not any(year in t for t in capture_texts)
+    negative = not any(year in t for t in capture_texts)
     if shots:
         page.screenshot(path=f"{shots}/{label}_timestamp_{photo_id}.png", full_page=True)
     page.close()

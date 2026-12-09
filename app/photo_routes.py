@@ -378,9 +378,11 @@ def get(
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     user_is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    can_view = _main_mod.photo_visibility_predicate(request)
     return _main_mod.public_photo_page(
         photo_id,
-        visible=_main_mod.photo_visible_to_request(photo_id, request),
+        visible=can_view(photo_id),
+        visible_filter=can_view,
         selected_face_id=face,
         identity_id=identity_id,
         sort_by=sort_by,
@@ -422,10 +424,12 @@ def get(
         else True
     )
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    if not _main_mod.photo_visible_to_request(photo_id, request):
+    can_view = _main_mod.photo_visibility_predicate(request)
+    if not can_view(photo_id):
         return Response("Photo not found", status_code=404)
     return _main_mod.photo_view_content(
         photo_id,
+        visible_filter=can_view,
         selected_face_id=face,
         is_partial=True,
         prev_id=prev_id,

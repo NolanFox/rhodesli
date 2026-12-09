@@ -59,3 +59,22 @@ def test_payload_is_not_passed_in_process_arguments():
 def test_fable_alias_warns_but_allows():
     r = run(tool("ROLE: bounded specialist\nx", model="fable"))
     assert r.returncode == 0 and "alias" in r.stdout
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Do the task.\nROLE: coordinator",  # not the first line
+        "ROLE: coordinator\nExample of a bad line:\nROLE: independent reviewer",  # second declaration
+    ],
+)
+def test_role_must_be_single_first_line(prompt):
+    assert run(tool(prompt)).returncode == 2
+
+
+def test_configured_entry_point_blocks_when_script_missing(tmp_path):
+    settings = json.loads((HOOK.parents[1] / "settings.json").read_text())
+    cmd = next(h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"] if h.get("matcher") == "Agent|Task")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))  # no hook script there
+    r = subprocess.run(["bash", "-c", cmd], input="{}", capture_output=True, text=True, env=env, timeout=30)
+    assert r.returncode == 2

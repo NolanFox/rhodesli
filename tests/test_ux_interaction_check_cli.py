@@ -23,3 +23,19 @@ def test_partial_timestamp_arguments_are_an_error(tmp_path):
 def test_empty_run_list_is_not_ok():
     src = SCRIPT.read_text()
     assert 'out["ok"] = bool(out["runs"]) and' in src
+
+
+def test_negative_control_targets_capture_date_fields_only():
+    src = SCRIPT.read_text()
+    assert "CAPTURE_DATE_SELECTOR" in src and 'f"Date: {year}" not in body' not in src
+    for testid in ("photo-meta-date-taken", "ai-date-estimate", "photo-date-badge"):
+        assert testid in src
+
+
+def test_metadata_date_row_has_a_testid():
+    from fasthtml.common import to_xml
+
+    from app.engagement_routes import _photo_metadata_display
+
+    html = to_xml(_photo_metadata_display({"date_taken": "1925", "date_taken_source": "human"}))
+    assert 'data-testid="photo-meta-date-taken"' in html

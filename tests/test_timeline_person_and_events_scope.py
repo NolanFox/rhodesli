@@ -33,6 +33,9 @@ class _Query:
     def select(self, *_a, **_k):
         return self
 
+    def range(self, *_a, **_k):
+        return self
+
     def execute(self):
         return type("R", (), {"data": list(self.rows)})()
 
@@ -172,3 +175,48 @@ def test_event_detail_shows_only_this_archives_participants_and_photos(events):
     assert r.status_code == 200
     assert "Alpha Person" in r.text and "Bravo Secretname" not in r.text
     assert "a_only" in r.text and "b_only" not in r.text
+
+
+def test_admin_can_open_a_new_event_without_participants(events, monkeypatch):
+    from app import event_routes
+
+    monkeypatch.setattr(event_routes, "get_event", lambda eid: {"id": eid, "title": "Fresh event", "event_type": "other"})
+    monkeypatch.setattr(event_routes, "get_event_participants", lambda eid: [])
+    monkeypatch.setattr(event_routes, "get_event_photos", lambda eid: [])
+    r = events.get("/c/rhodes/events/ev-new")  # auth disabled in tests = admin
+    assert r.status_code == 200 and "Fresh event" in r.text
+
+
+def test_events_list_is_archive_scoped(world):
+    client, _ = world
+    a = client.get("/c/rhodes/events").text
+    b = client.get("/c/fox-family/events").text
+    assert "Alpha wedding" in a and "Bravo private wedding" not in a
+    assert "Bravo private wedding" in b and "Alpha wedding" not in b
+
+
+def test_participant_reader_pages_past_the_row_cap(monkeypatch):
+    from app import event_routes
+
+    rows = [{"event_id": f"e{i}", "identity_id": "p"} for i in range(1005)]
+
+    class Q:
+        def __init__(self):
+            self.lo, self.hi = 0, None
+
+        def select(self, *_a, **_k):
+            return self
+
+        def range(self, lo, hi):
+            self.lo, self.hi = lo, hi
+            return self
+
+        def execute(self):
+            return type("R", (), {"data": rows[self.lo : self.hi + 1]})()
+
+    class C:
+        def table(self, _name):
+            return Q()
+
+    monkeypatch.setattr("app.supabase_data.get_supabase_client", lambda: C())
+    assert len(event_routes._event_participant_map(page_size=1000)) == 1005

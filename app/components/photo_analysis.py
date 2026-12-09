@@ -35,6 +35,15 @@ from app.components.layouts import _detective_evidence_section
 from core.ui_safety import ensure_utf8_display
 
 
+
+def _valid_range(rng) -> list:
+    """[low, high] as ints from a model label's probable_range, or [] when missing or malformed."""
+    try:
+        lo, hi = int(rng[0]), int(rng[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return []
+    return [min(lo, hi), max(lo, hi)]
+
 def _get_date_badge(photo_id: str) -> tuple:
     """Get date badge text, confidence, and tooltip for a photo.
 
@@ -54,7 +63,7 @@ def _get_date_badge(photo_id: str) -> tuple:
     badge_text = f"c. {decade}s"
     confidence = label.get("confidence", "medium")
     best_year = label.get("best_year_estimate", "")
-    prob_range = label.get("probable_range", [])
+    prob_range = _valid_range(label.get("probable_range"))
     range_str = f"{prob_range[0]}\u2013{prob_range[1]}" if len(prob_range) == 2 else ""
     tooltip = f"Best estimate: {best_year} (range: {range_str})" if best_year and range_str else f"Estimated: {decade}s"
 
@@ -76,10 +85,10 @@ def _build_photo_date_badge(photo_id: str):
     # Load full label for range info
     labels = _main_mod._load_date_labels()
     label = labels.get(photo_id, {})
-    prob_range = label.get("probable_range", [])
+    prob_range = _valid_range(label.get("probable_range"))
     best_year = label.get("best_year_estimate")
     range_str = ""
-    if best_year and len(prob_range) == 2:
+    if isinstance(best_year, int) and len(prob_range) == 2:
         margin = max(abs(prob_range[1] - best_year), abs(best_year - prob_range[0]))
         range_str = f" \u00b1 {margin} years"
 
@@ -237,7 +246,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     decade = label.get("estimated_decade")
     best_year = label.get("best_year_estimate")
     confidence = label.get("confidence", "medium")
-    prob_range = label.get("probable_range", [])
+    prob_range = _valid_range(label.get("probable_range"))
     if decade:
         range_str = f"{prob_range[0]}\u2013{prob_range[1]}" if len(prob_range) == 2 else ""
         conf_badge_cls = {
@@ -332,6 +341,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
                 P(
                     f"circa {best_year}" if best_year else f"{decade}s",
                     cls="text-xl sm:text-lg font-serif text-amber-200 mb-1 inline",
+                    data_testid="ai-date-estimate",
                 ),
                 pencil_btn,
                 cls="flex items-center",

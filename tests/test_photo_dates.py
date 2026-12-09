@@ -174,3 +174,27 @@ def test_malformed_estimate_never_hides_a_documented_date(bad):
 )
 def test_age_year_only_for_precise_enough_dates(meta, label, expected):
     assert age_year(meta, label) == expected
+
+
+@pytest.mark.parametrize("raw", ["11/09/2013", "20131109", "2013-11-09 151641", "2015"])
+def test_untagged_digits_only_digital_era_values_are_unverified(raw):
+    assert date_taken_kind(raw) == "unverified" and capture_year({"date_taken": raw}, None) is None
+
+
+def test_curly_apostrophe_decade_qualifier():
+    assert parse_documented_range("before the 1930’s") == (1929, None, 1929)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [{"best_year_estimate": "1920s"}, {"best_year_estimate": 1925, "probable_range": [1875, 1975]}],
+)
+def test_training_rule_rejects_decade_strings_and_wide_ranges(label):
+    assert age_year({}, label) is None
+
+
+@pytest.mark.parametrize("rng", [None, [1920], {"a": 1}, ["x", 1930]])
+def test_renderer_tolerates_malformed_ranges(rng):
+    from app.components.photo_analysis import _valid_range
+
+    assert _valid_range(rng) == []

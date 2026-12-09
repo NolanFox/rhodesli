@@ -973,7 +973,7 @@ def _cache_registry_rows() -> dict[str, set[str]] | None:
     is unavailable); callers must then deny community-scoped access.
     """
     _build_caches()
-    if _photo_alias_build_failed:
+    if _photo_alias_build_failed or _photo_cache_building or _photo_id_aliases is None:
         return None
     rows: dict[str, set[str]] = {}
     for registry_id, cache_id in (_photo_id_aliases or {}).items():
@@ -1003,21 +1003,27 @@ def _cache_photo_in_scope(cache_id: str, scope: set[str], rows: dict[str, set[st
     return mapped <= scope
 
 
-def photo_visible_to_request(photo_id: str, request) -> bool:
-    """Fail-closed archive check for one photo (photo page, modal, download, event thumbnails).
+def photo_visibility_predicate(request):
+    """Fail-closed archive check for single photos, resolved once per request.
 
     Same policy as the photo grid and timeline: the request's community (the default archive for
     root URLs) must own every registry row behind the displayed photo. Unscoped only when no
-    database is configured (credential-free local JSON mode).
+    database is configured (credential-free local JSON mode). Used for the photo page, modal,
+    download, event thumbnails and prev/next navigation.
     """
     from app.browse_routes import _resolve_community_photo_scope
 
     scope, failed = _resolve_community_photo_scope(request)
     if failed:
-        return False
+        return lambda _pid: False
     if scope is None:
-        return True
-    return _cache_photo_in_scope(canonical_photo_id(photo_id), scope, _cache_registry_rows())
+        return lambda _pid: True
+    rows = _cache_registry_rows()
+    return lambda pid: bool(pid) and _cache_photo_in_scope(canonical_photo_id(pid), scope, rows)
+
+
+def photo_visible_to_request(photo_id: str, request) -> bool:
+    return photo_visibility_predicate(request)(photo_id)
 
 
 def _get_community_identity_ids(community: dict | None) -> set[str] | None:
@@ -3678,6 +3684,7 @@ _photo_cache = None
 _face_to_photo_cache = None
 _photo_id_aliases = None  # Maps photo_index.json IDs → SHA256 cache IDs
 _photo_alias_build_failed = False  # True when the alias map may be partial (scoped views fail closed)
+_photo_cache_building = False  # True while _build_caches runs: the cache is readable before its aliases
 
 
 def _invalidate_all_caches():
@@ -3835,12 +3842,15 @@ def _build_caches():
     Thread-safe: uses _cache_lock to prevent concurrent builds during
     background prewarm and request handling.
     """
-    global _photo_cache, _face_to_photo_cache, _photo_id_aliases, _photo_alias_build_failed
+    global _photo_cache, _face_to_photo_cache, _photo_id_aliases, _photo_alias_build_failed, _photo_cache_building
     if _photo_cache is not None:
         return  # Fast path: already built
     with _cache_lock:
         if _photo_cache is not None:
             return  # Double-check after acquiring lock
+        # Other requests take the fast path as soon as _photo_cache is set, before the alias map
+        # below exists; scoped authorization denies until the build finishes (_cache_registry_rows).
+        _photo_cache_building = True
         _photo_cache = load_embeddings_for_photos()
 
         # Merge source data and filter faces using photo registry (Supabase-backed).
@@ -4059,6 +4069,7 @@ def _build_caches():
             # registry rows; community-scoped views treat it as unavailable (fail closed).
             _photo_alias_build_failed = True
             logging.warning("Photo alias map incomplete; community-scoped photo views will fail closed", exc_info=True)
+        _photo_cache_building = False
 
 
 def get_photo_metadata(photo_id: str) -> dict:

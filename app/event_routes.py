@@ -524,6 +524,7 @@ def get(
         year_to=year_to,
         identity_id=identity_id,
     )
+    events = filter_events_for_request(events, request, include_unassigned=user_is_admin)
 
     # Build filter bar
     type_options = [Option("All Types", value="")]
@@ -640,6 +641,52 @@ def _event_identity_scope(request):
     return set(allowed) if allowed is not None else set()
 
 
+def _event_participant_map(page_size: int = 1000):
+    """event_id -> identity IDs, read completely (paginated past the API row cap). None if unavailable."""
+    from app.supabase_data import get_supabase_client
+
+    client = get_supabase_client()
+    if client is None:
+        return None
+    out: dict = {}
+    start = 0
+    while True:
+        rows = (
+            client.table("event_participants")
+            .select("event_id, identity_id")
+            .range(start, start + page_size - 1)
+            .execute()
+            .data
+            or []
+        )
+        for row in rows:
+            out.setdefault(row.get("event_id"), set()).add(row.get("identity_id"))
+        if len(rows) < page_size:
+            return out
+        start += page_size
+
+
+def filter_events_for_request(events, request, include_unassigned: bool = False):
+    """Events this archive may show: at least one participant belongs to it. Fails closed (no
+    events) when membership or participants cannot be loaded. ``include_unassigned`` keeps events
+    with no participants yet (the admin setup path)."""
+    allowed = _event_identity_scope(request)
+    if allowed is None or not events:
+        return events
+    try:
+        pmap = _event_participant_map()
+    except Exception:
+        logger.warning("event participants unavailable; hiding events", exc_info=True)
+        return []
+    if pmap is None:
+        return []
+    return [
+        e
+        for e in events
+        if pmap.get(e.get("id"), set()) & allowed or (include_unassigned and not pmap.get(e.get("id")))
+    ]
+
+
 @rt("/events/{event_id}")
 def get(event_id: str, sess=None, request=None):
     """Event detail page."""
@@ -658,9 +705,12 @@ def get(event_id: str, sess=None, request=None):
     # archive's participants and photos, and nothing at all for another archive's event.
     allowed = _event_identity_scope(request)
     if allowed is not None:
-        participants = [p for p in participants if p.get("identity_id") in allowed]
-        if not participants:
+        scoped = [p for p in participants if p.get("identity_id") in allowed]
+        # Admin setup path: a just-created event has no participants yet and must stay reachable
+        # so participants can be added; any event with participants follows the archive rule.
+        if not scoped and not (user_is_admin and not participants):
             return Response("Event not found", status_code=404)
+        participants = scoped
         photos = [ep for ep in photos if _main_mod.photo_visible_to_request(ep.get("photo_id", ""), request)]
 
     # Resolve participant names

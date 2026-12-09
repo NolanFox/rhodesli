@@ -52,6 +52,11 @@ def date_taken_kind(value, photo_meta: dict | None = None) -> str | None:
     iso = _ISO_DATE_ONLY.match(text)
     if iso and int(iso.group(1)) >= DIGITAL_ERA:
         return "unverified"  # untagged digital-era date: could be a device date-only value
+    years = _years(text)
+    if years and years[0] >= DIGITAL_ERA and not re.search(r"[a-z]", text.lower()):
+        # Untagged digits-only digital-era value ("11/09/2013", "20131109", "2013-11-09 151641"):
+        # could be any device clock format, so never trusted as a documented capture date.
+        return "unverified"
     return DOCUMENTED
 
 
@@ -63,7 +68,7 @@ def parse_documented_range(raw) -> tuple[int | None, int | None, int | None]:
     """(year, low, high) for a person-entered date. Approximate forms widen the range:
     "c. 1920" / "ca 1920" / "about 1920" -> 1918-1922; "1920s" -> 1920-1929;
     "1920-1925" -> range; "before 1930" -> (None, 1930); "after 1930" -> (1930, None)."""
-    text = str(raw or "").strip().lower()
+    text = str(raw or "").strip().lower().replace("\u2019", "'").replace("\u2018", "'")
     years = _years(text)
     if not years:
         return None, None, None
@@ -176,7 +181,8 @@ def capture_year(photo_meta: dict | None, date_label: dict | None) -> int | None
     return resolve_photo_date(photo_meta, date_label).year
 
 
-AGE_MAX_SPAN = 4  # widest range (years) an age label or a training label may rest on
+AGE_MAX_SPAN = 4  # widest documented range (years) an age label or a training label may rest on
+ESTIMATE_MAX_SPAN = 10  # widest model-estimate range that may still feed an age or training label
 
 
 def age_year(photo_meta: dict | None, date_label: dict | None) -> int | None:
@@ -190,7 +196,12 @@ def age_year(photo_meta: dict | None, date_label: dict | None) -> int | None:
     if d.year is None:
         return None
     if d.kind == ESTIMATED:
-        return None if "decade" in d.label else d.year
+        best = str((date_label or {}).get("best_year_estimate") or "").strip() if isinstance(date_label, dict) else ""
+        if "decade" in d.label or not re.fullmatch(r"\d{4}", best):
+            return None  # decade-only, or a best "year" that is really a decade or free text
+        if d.low is not None and d.high is not None and d.high - d.low > ESTIMATE_MAX_SPAN:
+            return None
+        return d.year
     if d.low is None or d.high is None or d.high - d.low > AGE_MAX_SPAN:
         return None
     return d.year

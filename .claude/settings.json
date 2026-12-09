@@ -54,7 +54,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-role-gate.sh\""
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-role-gate.sh\" || { echo \"Dispatch blocked: the model-role gate could not run.\" >&2; exit 2; }"
           }
         ]
       }

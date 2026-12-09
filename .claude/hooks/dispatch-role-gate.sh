@@ -13,11 +13,14 @@ try:
 except Exception:
     print("Dispatch blocked by the model-role gate: unreadable hook input.", file=sys.stderr)
     sys.exit(2)
-pattern = r"^[ \t]*ROLE:[ \t]*(" + "|".join(ROLES) + r")[ \t]*[.;]?[ \t]*$"
-if not re.search(pattern, prompt, re.I | re.M):
+lines = [ln.strip() for ln in prompt.splitlines() if ln.strip()]
+declared = [ln for ln in lines if re.match(r"(?i)^ROLE\s*:", ln)]
+exact = r"(?i)^ROLE:\s*(" + "|".join(ROLES) + r")\s*[.;]?$"
+# Exactly one declaration, and it is the first non-blank line (not an example quoted later).
+if len(declared) != 1 or not lines or lines[0] != declared[0] or not re.match(exact, lines[0]):
     print("Dispatch blocked by the model-role gate (.claude/rules/model-role-gate.md): add a line "
           "\"ROLE: autonomous research lead | coordinator | bounded specialist | independent reviewer\" "
-          "(exactly one of the four) to the prompt, and record the response-side model afterwards.",
+          "(exactly one, as the first line of the prompt, and record the response-side model afterwards.",
           file=sys.stderr)
     sys.exit(2)
 if model == "fable":
