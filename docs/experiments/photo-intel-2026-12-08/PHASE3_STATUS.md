@@ -67,7 +67,10 @@ introduced by the previous round's repairs), so the candidate has not been accep
   archive-scoped.
 - IDENTITY-SCOPE-COLLISION-001 (release blocker per the verifier): identity membership comes from
   alias-expanded photo IDs, so an identity seen only in an ambiguous duplicate counts in both archives.
-- No rendered browser run of the timestamp negative control on the exact candidate.
+- Rendered browser check: DONE on `1258c936` plus the check-script change in the next commit (local JSON
+  mode, iPhone 13 and 1440x900, photo with a known 2013 scan timestamp): positive (timestamp labelled as a
+  file timestamp) and negative (no capture-date field and no "Date:" row shows 2013) both pass; the same
+  check on `bbcb9ff8` fails both halves on both viewports. Screenshots kept outside the repository.
 - Per-request authorization snapshot can race a cache invalidation; single-event reads not paginated.
 - DATE-META-POSTGRES-001: Postgres mode carries no date metadata at all; documented dates and the EXIF tag do
   not round-trip. Needs an owner-gated schema decision.

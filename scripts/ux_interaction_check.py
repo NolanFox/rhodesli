@@ -137,6 +137,9 @@ def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
     year = found.group(1)
     capture_els = page.locator(CAPTURE_DATE_SELECTOR)
     capture_texts = [capture_els.nth(i).inner_text() for i in range(capture_els.count())]
+    # Markup-independent: a paragraph labelled "Date:" (the metadata row, with or without test ids).
+    date_rows = page.locator("p", has_text=re.compile(r"^\s*Date:\s"))
+    capture_texts += [date_rows.nth(i).inner_text() for i in range(date_rows.count())]
     positive = "File timestamp" in stamp_text and expected in stamp_text
     negative = not any(year in t for t in capture_texts)
     if shots:
