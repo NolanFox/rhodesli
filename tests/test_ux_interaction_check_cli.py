@@ -28,7 +28,7 @@ def test_empty_run_list_is_not_ok():
 def test_negative_control_targets_capture_date_fields_only():
     src = SCRIPT.read_text()
     assert "CAPTURE_DATE_SELECTOR" in src and 'f"Date: {year}" not in body' not in src
-    assert "contains no four-digit year" in src  # expected timestamp must carry a year, any order
+    assert "must be an ISO date YYYY-MM-DD" in src  # expected timestamp format is explicit
     for testid in ("photo-meta-date-taken", "ai-date-field", "photo-date-badge"):
         assert testid in src
 
@@ -40,3 +40,8 @@ def test_metadata_date_row_has_a_testid():
 
     html = to_xml(_photo_metadata_display({"date_taken": "1925", "date_taken_source": "human"}))
     assert 'data-testid="photo-meta-date-taken"' in html
+
+
+def test_both_ai_date_renders_are_marked():
+    src = (SCRIPT.parents[1] / "app" / "components" / "photo_analysis.py").read_text()
+    assert src.count('data_testid="ai-date-field"') >= 2

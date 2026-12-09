@@ -131,10 +131,10 @@ def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
     resp = page.goto(base + f"photo/{photo_id}/partial", wait_until="networkidle")
     stamp = page.locator('[data-testid="photo-digitized-date"]')
     stamp_text = stamp.first.inner_text() if stamp.count() else ""
-    found = re.search(r"(19|20)\d\d", expected)
+    found = re.fullmatch(r"((19|20)\d\d)-\d\d-\d\d", expected)
     if not found:
-        raise SystemExit(f"--expect-timestamp {expected!r} contains no four-digit year")
-    year = found.group(0)
+        raise SystemExit(f"--expect-timestamp {expected!r} must be an ISO date YYYY-MM-DD")
+    year = found.group(1)
     capture_els = page.locator(CAPTURE_DATE_SELECTOR)
     capture_texts = [capture_els.nth(i).inner_text() for i in range(capture_els.count())]
     positive = "File timestamp" in stamp_text and expected in stamp_text

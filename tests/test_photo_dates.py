@@ -221,3 +221,21 @@ def test_strict_range_rejects_strings_infinities_and_bools(rng):
     from app.components.photo_analysis import _valid_range
 
     assert _valid_range(rng) == []
+
+
+@pytest.mark.parametrize("raw", ["2013-1109", "2013-11-09 151641 UTC", "2001-1999", "2015"])
+def test_ambiguous_digital_era_values_are_never_documented(raw):
+    assert date_taken_kind(raw) in ("unverified", "device_timestamp")
+    assert age_year({"date_taken": raw}, None) is None
+
+
+@pytest.mark.parametrize("raw", ["c. 2015", "circa 2015", "before 2001", "1990s", "1999-2001"])
+def test_person_entered_digital_era_forms_stay_documented(raw):
+    assert date_taken_kind(raw) == "documented"
+
+
+def test_fractional_range_bounds_are_rejected():
+    from core.photo_dates import parse_range
+
+    assert parse_range([1920.1, 1930.9]) is None and parse_range([1920.0, 1930.0]) == (1920, 1930)
+    assert age_year({}, {"best_year_estimate": 1925, "probable_range": [1920.1, 1930.9]}) is None

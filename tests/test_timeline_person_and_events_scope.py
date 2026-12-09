@@ -40,7 +40,7 @@ class _Query:
         return self
 
     def execute(self):
-        return type("R", (), {"data": list(self.rows)})()
+        return type("R", (), {"data": list(self.rows), "count": len(self.rows)})()
 
 
 EVENT_PHOTOS = [{"event_id": "ev-photo", "photo_id": "a_only"}, {"event_id": "ev-foreign-photo", "photo_id": "b_only"}]
@@ -268,3 +268,41 @@ def test_admin_setup_path_denied_when_links_cannot_be_read(events, world, monkey
 def test_events_filter_form_keeps_the_archive(world):
     html = world[0].get("/c/fox-family/events").text
     assert 'action="/c/fox-family/events"' in html
+
+
+def test_admin_setup_path_needs_a_count_confirmed_read(events, monkeypatch):
+    """A short page without a server count cannot prove the event has no links: no setup access."""
+    from app import event_routes
+
+    class NoCountQuery(_Query):
+        def execute(self):
+            return type("R", (), {"data": []})()
+
+    class NoCountClient:
+        def table(self, _name):
+            return NoCountQuery([])
+
+    monkeypatch.setattr("app.supabase_data.get_supabase_client", lambda: NoCountClient())
+    monkeypatch.setattr(event_routes, "get_event", lambda eid: {"id": eid, "title": "Fresh event"})
+    monkeypatch.setattr(event_routes, "get_event_participants", lambda eid: [])
+    monkeypatch.setattr(event_routes, "get_event_photos", lambda eid: [])
+    assert events.get("/c/rhodes/events/ev-new").status_code == 404
+
+
+def test_photo_link_failure_keeps_participant_owned_events(world, monkeypatch):
+    client, state = world
+
+    class Failing(_Client):
+        def table(self, name):
+            if name == "event_photos":
+                raise RuntimeError("photo links unavailable")
+            return super().table(name)
+
+    monkeypatch.setattr("app.supabase_data.get_supabase_client", lambda: Failing(state["participants"]))
+    html = client.get("/c/rhodes/events").text
+    assert "Alpha wedding" in html and "Bravo private wedding" not in html
+
+
+def test_event_form_posts_within_the_archive(world):
+    html = world[0].get("/c/fox-family/events").text
+    assert 'hx-post="/c/fox-family/api/events"' in html

@@ -3680,7 +3680,7 @@ def get_first_anchor_face_id(identity_id: str, registry) -> str | None:
 import threading as _threading
 
 # Photo metadata cache (rebuilt on each request for simplicity)
-_cache_lock = _threading.Lock()  # Guards _build_caches() for background prewarm
+_cache_lock = _threading.RLock()  # Guards _build_caches() (re-entrant: held across build and failure reset)
 _photo_cache = None
 _face_to_photo_cache = None
 _photo_id_aliases = None  # Maps photo_index.json IDs → SHA256 cache IDs
@@ -3840,13 +3840,19 @@ def _build_caches():
     global _photo_cache, _photo_cache_building
     if _photo_cache is not None and not _photo_cache_building:
         return
-    try:
-        _build_caches_impl()
-    except Exception:
-        with _cache_lock:
+    # Hold the lock across the build and its failure reset, so a failed build cannot erase a
+    # concurrent successful retry and no request sees a half-reset state.
+    with _cache_lock:
+        if _photo_cache is not None and not _photo_cache_building:
+            return
+        if _photo_cache_building:  # leftover of a failed build in this thread: start clean
+            _photo_cache = None
+        try:
+            _build_caches_impl()
+        except Exception:
             _photo_cache = None
             _photo_cache_building = False
-        raise
+            raise
 
 
 def _build_caches_impl():

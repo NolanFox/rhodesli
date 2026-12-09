@@ -13,7 +13,10 @@ try:
 except Exception:
     print("Dispatch blocked by the model-role gate: unreadable hook input.", file=sys.stderr)
     sys.exit(2)
-raw = [ln.rstrip() for ln in prompt.splitlines() if ln.strip()]
+if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\x85\u2028\u2029]", prompt):
+    print("Dispatch blocked by the model-role gate: unexpected control characters in the prompt.", file=sys.stderr)
+    sys.exit(2)
+raw = [ln.rstrip() for ln in prompt.split("\n") if ln.strip()]
 declared = [ln for ln in raw if re.match(r"(?i)^\s*ROLE\s*:", ln)]
 exact = r"(?i)^ROLE:[ \t]*(" + "|".join(ROLES) + r")[ \t]*[.;]?$"
 # Exactly one declaration, and it is the first non-blank line as written, starting at column 0

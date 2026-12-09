@@ -34,7 +34,11 @@ _DEVICE_TIMESTAMP = re.compile(r"^\s*\d{4}[-:/.]\d{1,2}[-:/.]\d{1,2}[\sT_]+\d{1,
 # Date-only values in any of those separators ("2013-11-09", "2013.11.09", "2013:11:09").
 # A time of day anywhere in the value ("03:16 PM", "15.16", "T151641Z"): a device clock wrote it.
 _CLOCK = re.compile(r"(\d{1,2}[:.]\d{2}([:.]\d{2})?\s*([ap]\.?\s?m\.?)?\b|T\d{4,6}Z?\b)", re.I)
-_YEAR_RANGE = re.compile(r"^\s*\d{4}\s*(-|\u2013|to)\s*\d{4}\s*$", re.I)
+_YEAR_RANGE = re.compile(r"^\s*(1[6-9]\d\d|20\d\d)\s*(-|\u2013|to)\s*(1[6-9]\d\d|20\d\d)\s*$", re.I)
+# Person-entered approximate forms that may legitimately carry a digital-era year.
+_HUMAN_FORM = re.compile(
+    r"^\s*(c\.|ca\.?|circa|about|abt\.?|approx\w*\.?|before|bef\.?|after|aft\.?|by|since)(?=[\s\d]|$)|\d0'?s\b", re.I
+)
 _ISO_DATE_ONLY = re.compile(r"^\s*(\d{4})[-:/.](\d{1,2})[-:/.](\d{1,2})\s*$")
 _YEAR = re.compile(r"(1[6-9]\d\d|20\d\d)")
 DIGITAL_ERA = 1990  # earliest year a scanner/camera clock plausibly wrote a date_taken value
@@ -59,10 +63,14 @@ def date_taken_kind(value, photo_meta: dict | None = None) -> str | None:
     if iso and int(iso.group(1)) >= DIGITAL_ERA:
         return "unverified"  # untagged digital-era date: could be a device date-only value
     years = _years(text)
-    if years and years[0] >= DIGITAL_ERA and not re.search(r"[a-z]", text.lower()) and not _YEAR_RANGE.match(text):
-        # Untagged digits-only digital-era value ("11/09/2013", "20131109", "2013-11-09 151641"):
-        # could be any device clock format, so never trusted as a documented capture date.
-        return "unverified"
+    if years and years[0] >= DIGITAL_ERA:
+        m = _YEAR_RANGE.match(text)
+        valid_range = bool(m) and int(m.group(1)) <= int(m.group(3))
+        if not valid_range and not _HUMAN_FORM.search(text):
+            # Untagged digital-era value that is neither a year range nor a person-entered approximate
+            # form ("11/09/2013", "20131109", "2013-11-09 151641 UTC", "2013-1109"): could be any
+            # device clock format, so never a documented capture date or a training label.
+            return "unverified"
     return DOCUMENTED
 
 
@@ -129,9 +137,12 @@ def parse_range(rng) -> tuple[int, int] | None:
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             return None
         try:
-            vals.append(int(v))
+            iv = int(v)
         except (OverflowError, ValueError):
             return None
+        if iv != v:  # a fractional bound would be truncated and could shrink the span
+            return None
+        vals.append(iv)
     lo, hi = vals
     return (lo, hi) if lo <= hi else (hi, lo)
 

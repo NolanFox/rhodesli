@@ -306,7 +306,7 @@ def _event_card(event, show_photo_count=False, show_participant_count=False, nav
     )
 
 
-def _event_form(event=None):
+def _event_form(event=None, nav_prefix=""):
     """Render event creation/edit form."""
     event = event or {}
 
@@ -406,7 +406,7 @@ def _event_form(event=None):
             type="submit",
             cls="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded-lg transition-colors",
         ),
-        hx_post="/api/events",
+        hx_post=f"{nav_prefix}/api/events",  # keeps the archive, so the created event's link is right
         hx_target="#event-form-result",
         hx_swap="innerHTML",
         data_testid="event-form",
@@ -590,7 +590,7 @@ def get(
                     cls="text-indigo-400 hover:text-indigo-300 cursor-pointer text-sm font-medium",
                 ),
                 Div(
-                    _event_form(),
+                    _event_form(nav_prefix=_main_mod.community_url_prefix(community_slug)),
                     Div(id="event-form-result", cls="mt-3"),
                     cls="mt-4",
                 ),
@@ -641,7 +641,7 @@ def _event_identity_scope(request):
     return set(allowed) if allowed is not None else set()
 
 
-def _paged_rows(table: str, columns: str, page_size: int = 1000):
+def _paged_rows(table: str, columns: str, page_size: int = 1000, require_count: bool = False):
     """Every row of an event link table, in a stable order. None if no client.
 
     Uses the server's exact count when available (so a server page shorter than requested does not
@@ -659,6 +659,7 @@ def _paged_rows(table: str, columns: str, page_size: int = 1000):
             client.table(table)
             .select(columns, count="exact")
             .order("event_id")
+            .order(columns.split(",")[-1].strip())  # unique (event, member) order: no ties across pages
             .range(start, start + page_size - 1)
             .execute()
         )
@@ -672,14 +673,16 @@ def _paged_rows(table: str, columns: str, page_size: int = 1000):
                 raise RuntimeError(f"{table}: read {len(rows)} of {total} rows")
             start += len(data)
         else:
+            if require_count:
+                raise RuntimeError(f"{table}: completeness cannot be confirmed without a row count")
             if len(data) < page_size:
                 return rows
             start += page_size
 
 
-def _event_participant_map(page_size: int = 1000):
+def _event_participant_map(page_size: int = 1000, require_count: bool = False):
     """event_id -> identity IDs (complete read). None if unavailable."""
-    rows = _paged_rows("event_participants", "event_id, identity_id", page_size)
+    rows = _paged_rows("event_participants", "event_id, identity_id", page_size, require_count)
     if rows is None:
         return None
     out: dict = {}
@@ -688,15 +691,24 @@ def _event_participant_map(page_size: int = 1000):
     return out
 
 
-def _event_ownership_maps():
-    """(participants, photos) per event, both complete, or None when either cannot be read."""
-    participants = _event_participant_map()
-    photo_rows = _paged_rows("event_photos", "event_id, photo_id")
-    if participants is None or photo_rows is None:
-        return None
-    photos: dict = {}
-    for row in photo_rows:
-        photos.setdefault(row.get("event_id"), set()).add(row.get("photo_id"))
+def _event_ownership_maps(require_count: bool = False):
+    """(participants, photos) per event. Each map is None when that table could not be read
+    completely; with ``require_count`` completeness must be confirmed by the server's row count."""
+
+    def read(fn):
+        try:
+            return fn()
+        except Exception:
+            logger.warning("event link read failed", exc_info=True)
+            return None
+
+    participants = read(lambda: _event_participant_map(require_count=require_count))
+    photo_rows = read(lambda: _paged_rows("event_photos", "event_id, photo_id", require_count=require_count))
+    photos = None
+    if photo_rows is not None:
+        photos = {}
+        for row in photo_rows:
+            photos.setdefault(row.get("event_id"), set()).add(row.get("photo_id"))
     return participants, photos
 
 
@@ -708,21 +720,20 @@ def filter_events_for_request(events, request, include_unassigned: bool = False)
     allowed = _event_identity_scope(request)
     if allowed is None or not events:
         return events
-    try:
-        maps = _event_ownership_maps()
-    except Exception:
-        logger.warning("event links unavailable; hiding events", exc_info=True)
-        return []
-    if maps is None:
-        return []
-    pmap, phmap = maps
+    pmap, phmap = _event_ownership_maps()
+    if pmap is None and phmap is None:
+        return []  # nothing establishes ownership: fail closed
     can_view = _main_mod.photo_visibility_predicate(request)
 
     def owned(eid):
-        return bool(pmap.get(eid, set()) & allowed) or any(can_view(p) for p in phmap.get(eid, ()))
+        # Ownership established by whichever complete read succeeded (a failed photo-link read must
+        # not hide an event a participant read already proves belongs here, and vice versa).
+        by_people = pmap is not None and bool(pmap.get(eid, set()) & allowed)
+        by_photo = phmap is not None and any(can_view(p) for p in phmap.get(eid, ()))
+        return by_people or by_photo
 
-    def unassigned(eid):
-        return not pmap.get(eid) and not phmap.get(eid)
+    def unassigned(eid):  # only when both reads succeeded and both are empty
+        return pmap is not None and phmap is not None and not pmap.get(eid) and not phmap.get(eid)
 
     return [e for e in events if owned(e.get("id")) or (include_unassigned and unassigned(e.get("id")))]
 
@@ -753,11 +764,8 @@ def get(event_id: str, sess=None, request=None):
             # by a successful complete read (a failed lookup also returns [] and must not count).
             fresh = False
             if user_is_admin and not participants and not photos:
-                try:
-                    maps = _event_ownership_maps()
-                except Exception:
-                    maps = None
-                fresh = maps is not None and not maps[0].get(event_id) and not maps[1].get(event_id)
+                pmap, phmap = _event_ownership_maps(require_count=True)  # completeness confirmed by count
+                fresh = pmap is not None and phmap is not None and not pmap.get(event_id) and not phmap.get(event_id)
             if not fresh:
                 return Response("Event not found", status_code=404)
         participants, photos = scoped_participants, scoped_photos

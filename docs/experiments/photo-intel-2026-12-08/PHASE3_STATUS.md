@@ -9,7 +9,10 @@ Production stays on `7c466f1`.
 |---|---|---|
 | `ebfce0b0` | P1 alias collision on grid and timeline, date provenance, positive and negative timestamp check, model-role gate, claims corrections | Codex `gpt-6.2-sol` high: REJECT (every item PARTLY); findings in `AUDIT_PHASE2.md` section 4 |
 | `e19b8ad1` | Timeline person filter and life events scoped per archive; lazy fragment builds the same decades | Included in the next check |
-| `c2309fc9` | Repairs for every `ebfce0b0` finding except the Postgres date round trip | VERDICT_PENDING |
+| `c2309fc9` | Repairs for every `ebfce0b0` finding except the Postgres date round trip | REJECT (two regressions it introduced, a cache race, more surface); `AUDIT_PHASE2.md` section 5 |
+| `e1fae4e1` | Race deny, scoped navigation and event list, admin event setup path, more date formats, role position, fail-closed launcher | REJECT (edge cases and new defects); section 6 |
+| `fb4d0b79` | Failed-build discard, one event ownership rule, strict ranges and clock formats, column-0 role line | REJECT (narrower edge cases, one date regression, Fox event-creation link); section 7 |
+| next commit | Final bounded round (section 7) | FINAL_VERDICT_PENDING |
 
 Old-bad/new-good evidence for each repair is in `AUDIT_PHASE2.md` section 4: the new tests run against the
 previous commit's code fail, and pass on the candidate, with each archive's own photo as a control.
@@ -57,7 +60,15 @@ for the first run; the resumed run used the same tools and allowlist).
 
 ## 4. Remaining blockers before any release decision
 
-- Independent acceptance of `c2309fc9` (pending above).
+Release stays on hold. Four rounds of independent verification each found real defects (several
+introduced by the previous round's repairs), so the candidate has not been accepted.
+
+- PHOTO-API-SCOPE-001 (release blocker per the verifier): read-only `/api/photo/...` GET endpoints are not
+  archive-scoped.
+- IDENTITY-SCOPE-COLLISION-001 (release blocker per the verifier): identity membership comes from
+  alias-expanded photo IDs, so an identity seen only in an ambiguous duplicate counts in both archives.
+- No rendered browser run of the timestamp negative control on the exact candidate.
+- Per-request authorization snapshot can race a cache invalidation; single-event reads not paginated.
 - DATE-META-POSTGRES-001: Postgres mode carries no date metadata at all; documented dates and the EXIF tag do
   not round-trip. Needs an owner-gated schema decision.
 - PHOTO-API-SCOPE-001: read-only `/api/photo/{id}/*` endpoints on bare `/api/` paths are not archive-scoped.

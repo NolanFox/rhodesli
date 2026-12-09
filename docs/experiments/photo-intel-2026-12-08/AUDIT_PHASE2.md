@@ -138,3 +138,24 @@ Release blockers per the verifier (not fixed tonight): public read-only `/api/ph
 (PHOTO-API-SCOPE-001) and alias-derived identity membership (IDENTITY-SCOPE-COLLISION-001); the Postgres
 date round trip blocks shipping production date persistence as working; no rendered browser run of the
 negative control on the exact candidate yet. Public-by-link images remain a policy item.
+
+## 7. Fourth verification (Codex, on `fb4d0b79`): REJECT, then a final bounded round (round 5)
+
+Resolved by the verifier: prev/next including admin `seq=1` (its old/new probe with a person context
+showed the foreign neighbour on the old commit and the next Rhodes photo on this one), the launcher,
+renderer ranges and apostrophes. Old-bad: 14 new tests fail on `fb4d0b79` and pass here.
+
+| Finding | Repair |
+|---|---|
+| A failed build could erase a concurrent successful retry | The re-entrant build lock is held across the build and its failure reset; leftover failed state is rebuilt |
+| Admin setup granted on an incomplete read (short page, no count) | Setup access requires both link tables read completely with the server's row count |
+| Paging ties; a photo-link read failure hid participant-owned events | Order by event and member; ownership established by whichever complete read succeeded |
+| Event created from the Fox archive got a Rhodes link | The creation form posts within the archive |
+| `2013-1109` became documented (regression); `151641 UTC` reached training | A digital-era untagged value is documented only as a valid year range or a person-entered approximate form |
+| Fractional bounds truncated to a 10-year span | Range bounds must be whole years |
+| Form feed before a role line passed | Control characters in a dispatch prompt block it |
+| Expected timestamp parsing; refreshed AI markup unselectable | ISO `YYYY-MM-DD` required; both AI date renders carry the test id |
+
+Residual (stated, not fixed): authorization uses one per-request snapshot, so a cache invalidation
+racing a request can use the previous generation; single-event detail reads are not paginated beyond
+the API row cap. Release remains on hold; see PHASE3_STATUS.md section 4.

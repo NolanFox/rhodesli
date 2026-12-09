@@ -777,6 +777,7 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
         date_content = Div(
             P(date_text, cls="text-xl sm:text-lg font-serif text-amber-200 mb-1"),
             Span(confidence.capitalize(), cls=f"text-[10px] px-2 py-0.5 rounded-full {conf_badge_cls}"),
+            data_testid="ai-date-field",
         )
         sections.append(_field("Date Estimate", date_content, field_key="date", expanded=True))
 

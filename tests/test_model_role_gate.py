@@ -83,3 +83,8 @@ def test_configured_entry_point_blocks_when_script_missing(tmp_path):
 
 def test_indented_first_line_is_an_example_not_a_declaration():
     assert run(tool("    ROLE: coordinator\nDo it.")).returncode == 2
+
+
+@pytest.mark.parametrize("sep", ["\f", "\x0b", " ", "\x85"])
+def test_control_characters_are_rejected(sep):
+    assert run(tool(f"{sep}ROLE: coordinator\nDo it.")).returncode == 2  # control char then a role line

@@ -227,3 +227,21 @@ def test_admin_sequence_page_arrows_stay_in_archive(collision):
         main._photo_cache[pid]["collection"] = "Shared Album"
     html = collision.get("/c/rhodes/photo/a_only?seq=1").text
     assert "/photo/b_only" not in html
+
+
+def test_build_lock_is_reentrant_and_leftover_failed_state_is_rebuilt(monkeypatch):
+    from app import main
+
+    assert type(main._cache_lock).__name__ == "RLock"
+    calls = []
+
+    def ok_build():
+        calls.append(1)
+        main._photo_cache = {"fresh": {}}
+        main._photo_cache_building = False
+
+    monkeypatch.setattr(main, "_photo_cache", {"half": {}})
+    monkeypatch.setattr(main, "_photo_cache_building", True)  # leftover of a failed build
+    monkeypatch.setattr(main, "_build_caches_impl", ok_build)
+    main._build_caches()
+    assert calls and main._photo_cache == {"fresh": {}}
