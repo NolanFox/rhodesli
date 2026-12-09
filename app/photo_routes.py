@@ -380,6 +380,7 @@ def get(
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     return _main_mod.public_photo_page(
         photo_id,
+        visible=_main_mod.photo_visible_to_request(photo_id, request),
         selected_face_id=face,
         identity_id=identity_id,
         sort_by=sort_by,
@@ -421,6 +422,8 @@ def get(
         else True
     )
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    if not _main_mod.photo_visible_to_request(photo_id, request):
+        return Response("Photo not found", status_code=404)
     return _main_mod.photo_view_content(
         photo_id,
         selected_face_id=face,
@@ -439,7 +442,7 @@ def get(
 
 
 @rt("/photo/{photo_id}/download")
-def get(photo_id: str):
+def get(photo_id: str, request=None):
     """
     Download the original full-resolution photo.
 
@@ -447,7 +450,7 @@ def get(photo_id: str):
     Returns the photo file with Content-Disposition: attachment header.
     """
     photo = _main_mod.get_photo_metadata(photo_id)
-    if not photo:
+    if not photo or not _main_mod.photo_visible_to_request(photo_id, request):
         return Response("Photo not found", status_code=404)
 
     filename = photo["filename"]

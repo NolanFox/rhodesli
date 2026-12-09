@@ -75,8 +75,8 @@ relationship or ages; reading it as kin resemblance at matched ages is an unveri
 | Condition | All 561 | Low quality | >=20y holdout | >=30y holdout | Verdict |
 |---|---|---|---|---|---|
 | C1 flip-TTA (re-embedded r50 + mirror) | +0.2 [0, +0.3] | +0.5 | +0.4 [0, +1.1] | +1.7 [0, +2.9] | inconclusive, small |
-| C2 S-norm (inbox cohort) | +0.4 [0, +0.6] | +1.1 | +0.4 [0, +1.1] | **-1.7 [-4.0, -0.5]** | rejected: hurts at large gaps |
-| C3 quality-weighted prototype | **-5.5** [-11.5, 0] | -1.6 | n/a | n/a | rejected: child queries -16.7 |
+| C2 S-norm (inbox cohort) | +0.4 [0, +0.6] | +1.1 | +0.4 [0, +1.1] | **-1.7 [-4.0, -0.5]** | not adopted: hurts at large gaps |
+| C3 quality-weighted prototype | **-5.5** [-11.5, 0] | -1.6 | n/a | n/a | not adopted (interval reaches 0; child queries -16.7) |
 | C4 k-reciprocal (k1=20, k2=6, lambda=0.3; shared graph) | +0.4 [-0.8, +1.0] | +1.1 | +4.8 [-3.3, +8.8] | +7.6 [-7.0, +14.3] | inconclusive; see section 4 |
 | C5 AdaFace IR-101 WebFace4M (flip) | -0.4 [-0.6, 0] | -0.5 | +0.6 [0, +2.2] | 0.0 [-1.5, +0.5] | no gain; do not swap |
 | C5 + S-norm (pre-registered) | -0.2 | 0.0 | +0.8 [-0.6, +3.3] | -0.3 | no gain |

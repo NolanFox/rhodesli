@@ -3061,7 +3061,7 @@ LoRA/fine-tuning (no GPU, 92 labeled identities, skewed), InsightFace genderage 
 
 ## AD-256: Capture dates carry provenance; scan timestamps are never photo dates; documented claims outrank estimates (photo-intel phase 2, 2026-12-08)
 
-**Date:** 2026-12-08 · **Affects:** `core/photo_dates.py` (new), five year-for-sorting/age call sites
+**Date:** 2026-12-08 · **Affects:** `core/photo_dates.py` (new), six year-for-sorting/age call sites
 (`app/person_routes.py` x2, `app/page_routes.py` x3, `app/main.py`), `app/engagement_routes.py` photo
 metadata display, `core/ingest_inbox.py` (EXIF now `exif_datetime`), `rhodesli_ml/chronology.py`.
 **Evidence:** `docs/experiments/photo-intel-2026-12-08/PHASE2_RESULTS.md`, `PHASE2_HISTORICAL_FINDINGS.md`,

@@ -109,7 +109,8 @@ setting (det_size 640) re-finds 504 of 505 stored faces under 96 px (a consisten
 detector, not true recall, which needs hand-annotated photos including ones with no stored face); 1024 px or 640 plus a 2x2 tiled pass
 re-find nothing more but add 17-21 new detections at score 0.6 or higher. Of the 17 tiled ones, an eye
 check found about 6 clear faces (two in newspaper halftones), about 7 blurred or partial faces, 3
-non-faces, 1 uncertain: roughly one missed face per 23 photos, mostly small background faces. Large faces
+non-faces, 1 uncertain. That one-reader check does not establish a miss rate (withdrawn; the blind
+double-annotation measurement is phase 3, E1). Large faces
 first appeared to re-find at only 87%; a follow-up geometry audit found no coordinate bug: the
 "misses" were 110 duplicate stored copies in the sample (176 duplicate face entries in 15 photos across
 the archive, mostly three copies each), and with copies collapsed large faces re-find 727/727. The
@@ -123,7 +124,8 @@ in the script's receipt).** These are threshold crossings, not measured dating e
 with a CORAL estimate, 34 are dated before 1955 and 22 before 1950; CORAL's median year for color prints
 (1962) is barely later than for monochrome prints (1952). Slides are excluded (early color slides are
 plausible). With the sitting-group review (CORAL 15-50 years early on 1970s-1990s color prints, 15-20
-years late on a 1917-1923 print), this is evidence of a systematic bias toward the 1940s-1950s. The
+years late on a 1917-1923 print), this is consistent with, but does not establish, a bias toward the
+1940s-1950s. The
 pixel test is an unvalidated heuristic (21 photos Gemini calls color it calls monochrome; toning and
 scanner casts can inflate it), and the sitting groups were selected because CORAL disagreed and were
 reviewed by one reader who saw the CORAL years. Honest claim: if the color flag is precise, 17-26% of
@@ -151,8 +153,9 @@ Ready for a production release after the owner's review and the repo's productio
   archives under different IDs can still cross through the photo grid and timeline alias path.
 - Gate still open: that blocker, the fast suite's 5 pre-existing upload-pause failures, the repo's
   production browser check, and the owner's review of AUDIT_PHASE2.md.
-- **Urgent for production regardless of this branch:** `origin/main` serves the other archive's photos
-  from the root/Rhodes photo grid's later pages (bare `/api/photos/more`); the fix is on this branch.
+- **Urgent for production regardless of this branch (read from code, not observed on the live site):**
+  the code on `origin/main` would serve the other archive's photos from the root/Rhodes photo grid's
+  later pages (bare `/api/photos/more`); the fix is on this branch.
 
 Ready, offline only (no production surface yet): fixture environment and both browser harnesses;
 chronology repairs; detection-recall and color-check scripts.

@@ -28,9 +28,11 @@ import re
 from dataclasses import dataclass, field
 
 # EXIF/file timestamps carry a time of day, in several separator styles seen in this archive:
-# "2013-11-16 16:40:11", "2013:11:16 16:40", "2013-11-16T16:40:11", "2013/09/28 17-17-35".
-_DEVICE_TIMESTAMP = re.compile(r"^\s*\d{4}[-:/.]\d{1,2}[-:/.]\d{1,2}[ T_]\d{1,2}[:.\-]\d{2}([:.\-]\d{2})?")
-_ISO_DATE_ONLY = re.compile(r"^\s*(\d{4})[-:/](\d{1,2})[-:/](\d{1,2})\s*$")
+# "2013-11-16 16:40:11", "2013:11:16 16:40", "2013-11-16T16:40:11", "2013/09/28 17-17-35",
+# and tab- or multi-space-separated variants.
+_DEVICE_TIMESTAMP = re.compile(r"^\s*\d{4}[-:/.]\d{1,2}[-:/.]\d{1,2}[\sT_]+\d{1,2}[:.\-]\d{2}([:.\-]\d{2})?")
+# Date-only values in any of those separators ("2013-11-09", "2013.11.09", "2013:11:09").
+_ISO_DATE_ONLY = re.compile(r"^\s*(\d{4})[-:/.](\d{1,2})[-:/.](\d{1,2})\s*$")
 _YEAR = re.compile(r"(1[6-9]\d\d|20\d\d)")
 DIGITAL_ERA = 1990  # earliest year a scanner/camera clock plausibly wrote a date_taken value
 
@@ -67,16 +69,25 @@ def parse_documented_range(raw) -> tuple[int | None, int | None, int | None]:
         return None, None, None
     first = years[0]
     decade = re.search(r"\b(1[6-9]\d0|20\d0)'?s\b", text)
+    # Qualifiers first, so "before the 1930s" is not read as the 1930s.
+    if re.match(r"^(before|bef\.?)\b", text):
+        hi = int(decade.group(1)) - 1 if decade else first
+        return hi, None, hi
+    if re.match(r"^by\b", text):
+        hi = int(decade.group(1)) + 9 if decade else first
+        return hi, None, hi
+    if re.match(r"^(after|aft\.?)\b", text):
+        lo = int(decade.group(1)) + 10 if decade else first
+        return lo, lo, None
+    if re.match(r"^since\b", text):
+        lo = int(decade.group(1)) if decade else first
+        return lo, lo, None
     if decade:
         lo = int(decade.group(1))
         return lo + 5, lo, lo + 9
     if len(years) >= 2 and re.search(r"\d{4}\s*(-|–|to|and)\s*\d{4}", text):
         lo, hi = min(years[:2]), max(years[:2])
         return (lo + hi) // 2, lo, hi
-    if re.match(r"^(before|bef\.?|by)\b", text):
-        return first, None, first
-    if re.match(r"^(after|aft\.?|since)\b", text):
-        return first, first, None
     if re.match(r"^(c\.|ca\.?|circa|about|abt\.?|approx)", text) or text.endswith("?"):
         return first, first - 2, first + 2
     return first, first, first
@@ -97,22 +108,32 @@ class PhotoDate:
         return self.kind == ESTIMATED
 
 
-def _estimate(label: dict) -> tuple[int, int | None, int | None, str] | None:
-    """(year, low, high, label_text) from a model date label, or None."""
+def _range(rng) -> tuple[int, int] | None:
+    try:
+        lo, hi = int(rng[0]), int(rng[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    return (lo, hi) if lo <= hi else (hi, lo)
+
+
+def _estimate(label) -> tuple[int, int | None, int | None, str] | None:
+    """(year, low, high, label_text) from a model date label, or None. Malformed labels give None."""
+    if not isinstance(label, dict):
+        return None
     est = _years(str(label.get("best_year_estimate") or ""))
     decade = _years(str(label.get("estimated_decade") or ""))
+    rng = _range(label.get("probable_range"))
     if est:
         year = est[0]
-        rng = label.get("probable_range")
-        try:
-            lo, hi = int(rng[0]), int(rng[1])
-            lo, hi = min(lo, year), max(hi, year)
-        except (TypeError, ValueError, IndexError):
+        if rng is None:
             return year, None, None, f"c. {year} (estimated, range not given)"
+        lo, hi = min(rng[0], year), max(rng[1], year)
         span = f", likely {lo}-{hi}" if lo != hi else ""
         return year, lo, hi, f"c. {year} (estimated{span})"
     if decade:
         lo = decade[0] // 10 * 10
+        if rng is not None:  # a supplied range is kept, never replaced by the decade
+            return (rng[0] + rng[1]) // 2, rng[0], rng[1], f"{lo}s (estimated decade, likely {rng[0]}-{rng[1]})"
         return lo + 5, lo, lo + 9, f"{lo}s (estimated decade)"
     return None
 
@@ -120,10 +141,13 @@ def _estimate(label: dict) -> tuple[int, int | None, int | None, str] | None:
 def resolve_photo_date(photo_meta: dict | None, date_label: dict | None) -> PhotoDate:
     """Best available capture date with provenance and uncertainty. Never returns a scan/file date."""
     photo_meta = photo_meta or {}
-    label = date_label or {}
+    label = date_label if isinstance(date_label, dict) else {}
     raw = photo_meta.get("date_taken")
     kind = date_taken_kind(raw, photo_meta)
-    est = _estimate(label)
+    try:
+        est = _estimate(label)
+    except Exception:  # a malformed estimate must never hide a documented date
+        est = None
     reviewed = str(label.get("source", "")).lower() == "human"
     est_source = "AI date estimate, reviewed by a person" if reviewed else "AI date estimate"
 
@@ -150,6 +174,26 @@ def resolve_photo_date(photo_meta: dict | None, date_label: dict | None) -> Phot
 def capture_year(photo_meta: dict | None, date_label: dict | None) -> int | None:
     """Year to sort or compute ages by: documented first, then estimate, never a scan date."""
     return resolve_photo_date(photo_meta, date_label).year
+
+
+AGE_MAX_SPAN = 4  # widest range (years) an age label or a training label may rest on
+
+
+def age_year(photo_meta: dict | None, date_label: dict | None) -> int | None:
+    """Year to compute an age from, or None when the date is too uncertain for one.
+
+    Documented dates need both bounds within AGE_MAX_SPAN years ("c. 1920" is fine; "1920s",
+    "before 1930" are not). Estimates need a best-year estimate (a decade-only label or a
+    wide supplied range gives no age). Used by age badges and the ground-truth writer.
+    """
+    d = resolve_photo_date(photo_meta, date_label)
+    if d.year is None:
+        return None
+    if d.kind == ESTIMATED:
+        return None if "decade" in d.label else d.year
+    if d.low is None or d.high is None or d.high - d.low > AGE_MAX_SPAN:
+        return None
+    return d.year
 
 
 def device_timestamp(photo_meta: dict | None) -> str | None:

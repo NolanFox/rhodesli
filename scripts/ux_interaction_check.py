@@ -115,8 +115,9 @@ def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
     """Positive + negative capture-date check on the photo viewer (the modal visitors open).
 
     Positive: the known scan/file timestamp is shown, labelled as a file timestamp.
-    Negative: the scan year appears nowhere else on the viewer (in particular never as "Date: <year>"),
-    so a 2010s scan is not presented as when the photograph was taken.
+    Negative: the scan year is not shown as when the photograph was taken: no "Date: <year>" row and
+    no capture-date element (date badge, overlay date) containing it. Other text that merely contains
+    the year (a caption, a citation) is not a failure.
     """
     page = ctx.new_page()
     resp = page.goto(base + f"photo/{photo_id}/partial", wait_until="networkidle")
@@ -124,9 +125,10 @@ def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
     stamp = page.locator('[data-testid="photo-digitized-date"]')
     stamp_text = stamp.first.inner_text() if stamp.count() else ""
     year = expected[:4]
-    outside = body.replace(stamp_text, "") if stamp_text else body
+    capture_els = page.locator('[data-testid="date-badge"], [data-testid="photo-overlay-date"]')
+    capture_texts = [capture_els.nth(i).inner_text() for i in range(capture_els.count())]
     positive = "File timestamp" in stamp_text and expected in stamp_text
-    negative = f"Date: {year}" not in body and year not in outside
+    negative = f"Date: {year}" not in body and not any(year in t for t in capture_texts)
     if shots:
         page.screenshot(path=f"{shots}/{label}_timestamp_{photo_id}.png", full_page=True)
     page.close()
@@ -154,6 +156,9 @@ def main() -> None:
     for b in (base, args.timestamp_base or base):
         if (urlparse(b).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
             raise SystemExit("loopback bases only")
+    ts_args = (args.timestamp_base, args.timestamp_photo, args.expect_timestamp)
+    if (args.only_timestamp or any(ts_args)) and not all(ts_args):
+        raise SystemExit("--timestamp-base, --timestamp-photo and --expect-timestamp are all required")
     if not args.only_timestamp and not (args.fox_collections and args.big_collection):
         raise SystemExit("--fox-collections and --big-collection are required for the browsing flow")
     if os.path.exists(args.out) and not args.out.endswith(".json"):
@@ -206,7 +211,8 @@ def main() -> None:
                     out["runs"].append({"viewport": label, "check": "timestamp", "ok": False, "error": str(exc)[:300]})
                 tctx.close()
         browser.close()
-    out["ok"] = all(r.get("ok") for r in out["runs"])
+    # A run with no checks executed is a failure, never a vacuous pass.
+    out["ok"] = bool(out["runs"]) and all(r.get("ok") for r in out["runs"])
     open(args.out, "w").write(json.dumps(out, indent=2))
     print(json.dumps(out, indent=1)[:3000])
     if not out["ok"]:

@@ -121,3 +121,56 @@ def test_every_snapshot_timestamp_style_is_a_device_timestamp():
     for v in ("2013/09/28 17-17-35", "2013:11:16 16:40:11", "2013-11-16T16:40", "2013.11.16 16.40.11"):
         assert date_taken_kind(v) == "device_timestamp", v
     assert capture_year({"date_taken": "2013/09/28 17-17-35"}, None) is None
+
+
+# --- Verifier findings on ebfce0b0 (photo-intel phase 3) ---------------------------------------
+import pytest  # noqa: E402
+
+from core.photo_dates import age_year, capture_year, date_taken_kind, parse_documented_range, resolve_photo_date  # noqa: E402
+
+
+@pytest.mark.parametrize("raw", ["2013.11.09", "2013-11-09\t15:16:41", "2013-11-09   15:16", "2013:11:09"])
+def test_digital_era_clock_formats_never_become_a_capture_year(raw):
+    assert date_taken_kind(raw) in ("device_timestamp", "unverified")
+    assert capture_year({"date_taken": raw}, None) is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("before the 1930s", (1929, None, 1929)),
+        ("after the 1930s", (1940, 1940, None)),
+        ("by the 1930s", (1939, None, 1939)),
+        ("since the 1930s", (1930, 1930, None)),
+        ("the 1930s", (1935, 1930, 1939)),
+    ],
+)
+def test_decade_with_qualifier_keeps_its_direction(raw, expected):
+    assert parse_documented_range(raw) == expected
+
+
+def test_decade_estimate_keeps_supplied_range():
+    d = resolve_photo_date({}, {"estimated_decade": "1920s", "probable_range": [1918, 1931]})
+    assert (d.low, d.high) == (1918, 1931) and "1918-1931" in d.label
+
+
+@pytest.mark.parametrize("bad", [{"probable_range": {"a": 1}, "best_year_estimate": 1930}, "not a dict", {"probable_range": [1, "x"]}])
+def test_malformed_estimate_never_hides_a_documented_date(bad):
+    d = resolve_photo_date({"date_taken": "1925", "date_taken_source": "human"}, bad)
+    assert d.kind == "documented" and d.year == 1925
+
+
+@pytest.mark.parametrize(
+    "meta,label,expected",
+    [
+        ({"date_taken": "1925", "date_taken_source": "human"}, None, 1925),
+        ({"date_taken": "c. 1920"}, None, 1920),
+        ({"date_taken": "1920s"}, None, None),  # decade: no exact age
+        ({"date_taken": "before 1930"}, None, None),  # open-ended: no age
+        ({}, {"estimated_decade": "1920s"}, None),  # decade-only estimate: no training label
+        ({}, {"best_year_estimate": 1925, "probable_range": [1920, 1930]}, 1925),
+        ({"date_taken": "2013-11-09 15:16:41"}, None, None),  # scan timestamp
+    ],
+)
+def test_age_year_only_for_precise_enough_dates(meta, label, expected):
+    assert age_year(meta, label) == expected

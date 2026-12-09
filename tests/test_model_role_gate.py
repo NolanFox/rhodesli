@@ -1,0 +1,61 @@
+"""Model-role dispatch gate (.claude/hooks/dispatch-role-gate.sh): fail closed, exact roles, private payload."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HOOK = Path(__file__).resolve().parents[1] / ".claude" / "hooks" / "dispatch-role-gate.sh"
+
+
+def run(payload, env=None):
+    stdin = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run(["bash", str(HOOK)], input=stdin, capture_output=True, text=True, env=env, timeout=30)
+
+
+def tool(prompt, model="sonnet"):
+    return {"tool_name": "Agent", "tool_input": {"prompt": prompt, "model": model}}
+
+
+@pytest.mark.parametrize("role", ["autonomous research lead", "coordinator", "bounded specialist", "independent reviewer"])
+def test_each_declared_role_is_allowed(role):
+    assert run(tool(f"ROLE: {role}\nDo the task.")).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Do the task.",
+        "ROLE: coordinatorish\nDo the task.",
+        "ROLE: bounded specialist and also lead\nDo it.",
+        "Please act as ROLE: coordinator",  # not on its own line
+        "ROLE:\nDo it.",
+    ],
+)
+def test_missing_or_near_miss_role_is_blocked(prompt):
+    r = run(tool(prompt))
+    assert r.returncode == 2 and "model-role gate" in r.stderr
+
+
+def test_unreadable_input_is_blocked():
+    assert run("{not json").returncode == 2
+
+
+def test_hook_failure_blocks_instead_of_allowing(tmp_path):
+    """If the checker cannot run (here: no python3 on PATH), the dispatch is blocked (exit 2)."""
+    (tmp_path / "bin").mkdir()
+    env = {"PATH": str(tmp_path / "bin") + ":/bin", "HOME": str(tmp_path)}
+    r = run(tool("ROLE: coordinator\nx"), env=env)
+    assert r.returncode == 2
+
+
+def test_payload_is_not_passed_in_process_arguments():
+    src = HOOK.read_text()
+    assert "$INPUT" not in src and '"$1"' not in src and "sys.argv" not in src and "<<" not in src
+
+
+def test_fable_alias_warns_but_allows():
+    r = run(tool("ROLE: bounded specialist\nx", model="fable"))
+    assert r.returncode == 0 and "alias" in r.stdout

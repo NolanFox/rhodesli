@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode
 from fasthtml.common import *
 from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
-from core.photo_dates import capture_year
+from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
 
 from app.main import rt
@@ -100,7 +100,7 @@ def _timeline_eligible_photo_ids(
             continue
         if community_scope is not None and (
             doc.get("photo_id") not in community_scope
-            or not _main_mod._cache_photo_in_scope(photo_id, community_scope, cache_rows or {})
+            or not _main_mod._cache_photo_in_scope(photo_id, community_scope, cache_rows)
         ):
             continue
         if start and year < start:
@@ -4059,8 +4059,9 @@ def photo_view_content(
                     # Get photo year from date labels or photo metadata
                     date_labels = _main_mod._load_date_labels()
                     date_label = date_labels.get(photo_id, {})
-                    # documented capture date, else model estimate; never the scan/EXIF timestamp
-                    photo_year = capture_year(photo, date_label)
+                    # documented date or best-year estimate precise enough for an age; never a
+                    # scan/EXIF timestamp, a decade-only estimate or an open/wide range
+                    photo_year = age_year(photo, date_label)
                     if photo_year:
                         age_at_photo = int(photo_year) - birth_year
 
@@ -11611,6 +11612,7 @@ def public_photo_page(
     user=None,
     is_admin: bool = False,
     community_slug: str = "rhodes",
+    visible: bool = True,
 ) -> tuple:
     """
     Build the public shareable photo page.
@@ -11621,7 +11623,7 @@ def public_photo_page(
     """
     nav_prefix = _main_mod.community_url_prefix(community_slug)
     photo = _main_mod.get_photo_metadata(photo_id)
-    if not photo:
+    if not photo or not visible:  # not found, or not in this archive (same 404, no hint)
         # Gentle 404 page with correct HTTP status
         style_404 = Style("html, body { margin: 0; } body { background-color: #0f172a; }")
         page_html = (
@@ -13328,6 +13330,7 @@ def get(
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     return _main_mod.public_photo_page(
         photo_id,
+        visible=_main_mod.photo_visible_to_request(photo_id, request),
         selected_face_id=face,
         identity_id=identity_id,
         sort_by=sort_by,
@@ -13370,6 +13373,8 @@ def get(
         else True
     )
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    if not _main_mod.photo_visible_to_request(photo_id, request):
+        return Response("Photo not found", status_code=404)
     return _main_mod.photo_view_content(
         photo_id,
         selected_face_id=face,
@@ -13388,7 +13393,7 @@ def get(
 
 
 @rt("/photo/{photo_id}/download")
-def get(photo_id: str):
+def get(photo_id: str, request=None):
     """
     Download the original full-resolution photo.
 
@@ -13396,7 +13401,7 @@ def get(photo_id: str):
     Returns the photo file with Content-Disposition: attachment header.
     """
     photo = _main_mod.get_photo_metadata(photo_id)
-    if not photo:
+    if not photo or not _main_mod.photo_visible_to_request(photo_id, request):
         return Response("Photo not found", status_code=404)
 
     filename = photo["filename"]

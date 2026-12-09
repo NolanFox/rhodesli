@@ -118,3 +118,59 @@ def test_helper_requires_every_row_in_scope():
     assert _cache_photo_in_scope("hash_shared", {"hash_shared", "inbox_shared"}, rows)
     assert _cache_photo_in_scope("c1", {"inbox_1"}, rows)
     assert _cache_photo_in_scope("x", {"x"}, rows) and not _cache_photo_in_scope("x", {"y"}, rows)
+
+
+@pytest.mark.parametrize("path", ["/c/rhodes/photos", "/c/rhodes/api/photos/more?page=1", "/api/photos/more?page=1", "/photos"])
+def test_registry_failure_fails_closed(collision, monkeypatch, path):
+    """If the photo registry cannot be loaded, the alias map is partial: deny, do not leak."""
+    from app import main
+
+    def broken():
+        raise RuntimeError("registry unavailable")
+
+    monkeypatch.setattr(main, "load_photo_registry", broken)
+    html = collision.get(path, headers={"HX-Request": "true"}).text
+    assert "hash_shared" not in html and "B Secret Album" not in html
+
+
+def test_alias_build_failure_flag_denies(collision, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "_photo_alias_build_failed", True)
+    assert main._cache_registry_rows() is None
+    assert not main._cache_photo_in_scope("a_only", {"a_only"}, None)
+
+
+@pytest.mark.parametrize(
+    "path,visible",
+    [
+        ("/c/rhodes/photo/a_only/partial", True),  # control: own photo
+        ("/c/fox-family/photo/b_only/partial", True),  # control: own photo
+        ("/c/rhodes/photo/b_only/partial", False),  # other archive's photo
+        ("/photo/b_only/partial", False),  # root URL = default archive
+        ("/c/rhodes/photo/inbox_shared/partial", False),  # ambiguous duplicate registration
+        ("/c/fox-family/photo/hash_shared/partial", False),
+    ],
+)
+def test_photo_modal_is_archive_scoped(collision, path, visible):
+    r = collision.get(path, headers={"HX-Request": "true"})
+    if visible:
+        assert r.status_code == 200
+    else:
+        assert r.status_code == 404 and "B Secret Album" not in r.text
+
+
+@pytest.mark.parametrize("path", ["/c/rhodes/photo/b_only", "/c/rhodes/photo/inbox_shared", "/photo/b_only"])
+def test_photo_page_is_archive_scoped(collision, path):
+    r = collision.get(path)
+    assert r.status_code == 404 and "B Secret Album" not in r.text
+
+
+def test_photo_page_control_renders(collision):
+    assert collision.get("/c/rhodes/photo/a_only").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/c/rhodes/photo/b_only/download", "/c/rhodes/photo/inbox_shared/download"])
+def test_photo_download_is_archive_scoped(collision, path):
+    r = collision.get(path)
+    assert r.status_code == 404 and r.text == "Photo not found"  # refused before any file lookup

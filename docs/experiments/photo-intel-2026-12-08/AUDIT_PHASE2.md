@@ -66,9 +66,26 @@ folder, so the two rows point to one file, and the snapshot has no duplicate bas
 authorizes each photo-cache entry through all registry rows that map to it (refactor of the photo-grid
 ID handling), with a collision test on all four surfaces.
 
-**Residual privacy items handled after the check:** ledger ordinals removed (rows sorted, not joinable to
-the earlier version); the death-date wording removed; the phase-1 UX receipt now uses route patterns.
+**Residual privacy items handled after the check:** ledger ordinals removed (phase-3 correction: the sorted
+rows were still joinable, 4 of 38 unique on their retained fields; the rows are now removed and only
+aggregate counts remain; earlier commits still hold the fuller versions); the death-date wording removed; the phase-1 UX receipt now uses route patterns.
 Earlier commits on this branch still contain the earlier versions; history was not rewritten.
 
 Also noted: the structural route test can pass on the resolver's definition alone (weak test); the
 browser check's photo-rendered and no-match conditions are coarse.
+
+## 4. Phase-3 verification (Codex `gpt-6.2-sol` high, read-only, on `ebfce0b0`): REJECT, then repairs
+
+Verdict on `ebfce0b0`: REJECT (each item PARTLY). Full report kept outside the repo; the rows below
+quote its findings. "Old-bad" = the new tests run against the previous commit's code extracted to scratch.
+
+| Item | Verifier finding | Repair | Old-bad / new-good |
+|---|---|---|---|
+| Alias collision | Fixed on all four grid/timeline surfaces; but a registry-load failure left a partial alias map and reopened the leak; photo and event detail pages unscoped | `_cache_registry_rows` returns None (deny) when the alias build failed or the registry is unavailable; one `photo_visible_to_request` check on photo page, modal and download (both route modules); event detail shows only this archive's participants and photos, 404 otherwise | 16 new tests fail on `e19b8ad1`, all pass now (controls render) |
+| Timeline person filter, life events | (audit items 6-7) | Person and events scoped; fragment builds the same decades (`e19b8ad1`) | 5 of 6 fail on `ebfce0b0` |
+| Dates | `2013.11.09` and tab-separated timestamps became a capture year; `before the 1930s` read as the 1930s; decade estimates dropped a supplied range; malformed estimate could raise; decade midpoints could become training `true_age` | Broader clock formats; qualifiers before decades; supplied ranges kept; malformed labels ignored; `age_year` (documented range of at most 4 years, or a best-year estimate) for age badges and the ground-truth writer | 10 new tests fail on `e19b8ad1` |
+| EXIF tag round trip | Kept at ingest, not in Postgres | Not fixed: the Postgres photo schema carries no date metadata at all; DATE-META-POSTGRES-001 (schema decision) | n/a |
+| Browser timestamp check | `--only-timestamp` without arguments reported success with zero runs; negative control too broad | All three timestamp arguments required; empty run list is a failure; negative checks the "Date:" row and capture-date elements only | 3 new tests fail on `e19b8ad1` |
+| Model-role gate | Near-miss role passed; hook exited 1 (fail open) in a read-only sandbox; payload in process arguments | Exact role line; stdin only, no temp files; any checker failure blocks (exit 2) | 5 of 13 new tests fail on the old hook |
+| Claims | Withdrawn miss rate, systematic-bias wording, live-behaviour wording, "rejected" on an interval reaching 0, five vs six call sites, joinable ledger rows | Reworded in place; ledger rows removed (aggregates only) | n/a |
+

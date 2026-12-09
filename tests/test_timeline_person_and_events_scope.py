@@ -143,3 +143,32 @@ def test_person_filter_matches_inbox_photos_through_alias(world):
     client, _ = world
     html = _page(client, "fox-family", "&person=person-b")
     assert "hash_b" in html and "b_only" in html
+
+
+@pytest.fixture
+def events(world, monkeypatch):
+    from app import event_routes
+
+    client, state = world
+    parts = {"ev-a": [{"identity_id": "person-a"}], "ev-b": [{"identity_id": "person-b"}],
+             "ev-mixed": [{"identity_id": "person-a"}, {"identity_id": "person-b"}]}
+    photos = {"ev-a": [{"photo_id": "a_only"}], "ev-b": [{"photo_id": "b_only"}],
+              "ev-mixed": [{"photo_id": "a_only"}, {"photo_id": "b_only"}]}
+    monkeypatch.setattr(event_routes, "get_event", lambda eid: {"id": eid, "title": f"Title {eid}", "event_type": "other",
+                                                               "event_year": 1930} if eid in parts else None)
+    monkeypatch.setattr(event_routes, "get_event_participants", lambda eid: list(parts.get(eid, [])))
+    monkeypatch.setattr(event_routes, "get_event_photos", lambda eid: list(photos.get(eid, [])))
+    return client
+
+
+def test_event_detail_hides_other_archives_event(events):
+    assert events.get("/c/rhodes/events/ev-b").status_code == 404
+    r = events.get("/c/fox-family/events/ev-b")
+    assert r.status_code == 200 and "Title ev-b" in r.text and "Bravo Secretname" in r.text
+
+
+def test_event_detail_shows_only_this_archives_participants_and_photos(events):
+    r = events.get("/c/rhodes/events/ev-mixed")
+    assert r.status_code == 200
+    assert "Alpha Person" in r.text and "Bravo Secretname" not in r.text
+    assert "a_only" in r.text and "b_only" not in r.text

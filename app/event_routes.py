@@ -626,6 +626,20 @@ def get(
     )
 
 
+def _event_identity_scope(request):
+    """Identity IDs whose events this archive may show. None = unscoped (no database configured);
+    an empty set when membership cannot be loaded (fail closed)."""
+    from app.browse_routes import _resolve_community, _resolve_community_photo_scope
+
+    scope, failed = _resolve_community_photo_scope(request)
+    if failed:
+        return set()
+    if scope is None:
+        return None
+    allowed = _main_mod._get_community_identity_ids(_resolve_community(request))
+    return set(allowed) if allowed is not None else set()
+
+
 @rt("/events/{event_id}")
 def get(event_id: str, sess=None, request=None):
     """Event detail page."""
@@ -639,6 +653,15 @@ def get(event_id: str, sess=None, request=None):
 
     participants = get_event_participants(event_id)
     photos = get_event_photos(event_id)
+
+    # Archive isolation: an event belongs to the archives of its participants; show only this
+    # archive's participants and photos, and nothing at all for another archive's event.
+    allowed = _event_identity_scope(request)
+    if allowed is not None:
+        participants = [p for p in participants if p.get("identity_id") in allowed]
+        if not participants:
+            return Response("Event not found", status_code=404)
+        photos = [ep for ep in photos if _main_mod.photo_visible_to_request(ep.get("photo_id", ""), request)]
 
     # Resolve participant names
     registry = _main_mod.load_registry()

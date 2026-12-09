@@ -61,7 +61,7 @@ from starlette.responses import FileResponse, HTMLResponse
 project_root = Path(__file__).resolve().parent.parent
 # sys.path already inserted at line 25 — duplicate removed (Session 128)
 
-from core.photo_dates import capture_year
+from core.photo_dates import age_year, capture_year
 from core.registry import IdentityRegistry, IdentityState
 from core.config import (
     HOST,
@@ -962,14 +962,19 @@ def _get_community_registry_photo_ids(community: dict | None) -> set[str] | None
     return set(ids)
 
 
-def _cache_registry_rows() -> dict[str, set[str]]:
+def _cache_registry_rows() -> dict[str, set[str]] | None:
     """Displayed photo-cache ID -> every registry/photo_index row that resolves to it.
 
     A registry row whose ID is itself a cache ID maps to itself; other rows (inbox_* IDs) map
     through the filename-hash alias. Two rows behind one cache entry means the same file is
     registered twice (possibly in two archives), so the entry's metadata is ambiguous.
+
+    Returns None when the mapping cannot be trusted (alias build failed or the photo registry
+    is unavailable); callers must then deny community-scoped access.
     """
     _build_caches()
+    if _photo_alias_build_failed:
+        return None
     rows: dict[str, set[str]] = {}
     for registry_id, cache_id in (_photo_id_aliases or {}).items():
         rows.setdefault(cache_id, set()).add(registry_id)
@@ -977,22 +982,42 @@ def _cache_registry_rows() -> dict[str, set[str]]:
         registry_rows = getattr(load_photo_registry(), "_photos", None)
     except Exception:
         registry_rows = None
-    if isinstance(registry_rows, dict):
-        for cache_id in _photo_cache or {}:
-            if cache_id in registry_rows:
-                rows.setdefault(cache_id, set()).add(cache_id)
+    if not isinstance(registry_rows, dict):
+        return None
+    for cache_id in _photo_cache or {}:
+        if cache_id in registry_rows:
+            rows.setdefault(cache_id, set()).add(cache_id)
     return rows
 
 
-def _cache_photo_in_scope(cache_id: str, scope: set[str], rows: dict[str, set[str]]) -> bool:
+def _cache_photo_in_scope(cache_id: str, scope: set[str], rows: dict[str, set[str]] | None) -> bool:
     """A displayed photo is in a community scope only when EVERY registry row behind it is.
 
     Fails closed on an ambiguous duplicate registration, so one archive never shows a photo
     through another archive's row or metadata. An entry with no registry row is authorized by
-    its own ID only.
+    its own ID only. ``rows=None`` (untrusted mapping) denies.
     """
+    if rows is None:
+        return False
     mapped = rows.get(cache_id) or {cache_id}
     return mapped <= scope
+
+
+def photo_visible_to_request(photo_id: str, request) -> bool:
+    """Fail-closed archive check for one photo (photo page, modal, download, event thumbnails).
+
+    Same policy as the photo grid and timeline: the request's community (the default archive for
+    root URLs) must own every registry row behind the displayed photo. Unscoped only when no
+    database is configured (credential-free local JSON mode).
+    """
+    from app.browse_routes import _resolve_community_photo_scope
+
+    scope, failed = _resolve_community_photo_scope(request)
+    if failed:
+        return False
+    if scope is None:
+        return True
+    return _cache_photo_in_scope(canonical_photo_id(photo_id), scope, _cache_registry_rows())
 
 
 def _get_community_identity_ids(community: dict | None) -> set[str] | None:
@@ -2674,8 +2699,9 @@ def _save_ground_truth_birth_year(
         if not pm:
             continue
         label = labels.get(pid, {})
-        # documented capture date, else model estimate; never the scan/EXIF timestamp
-        photo_year = capture_year(pm, label)
+        # training label: documented date or best-year estimate precise enough for an age, never a
+        # scan timestamp, a decade-only estimate or an open/wide range (AD-256)
+        photo_year = age_year(pm, label)
         if photo_year:
             try:
                 py = int(str(photo_year)[:4])
@@ -3651,6 +3677,7 @@ _cache_lock = _threading.Lock()  # Guards _build_caches() for background prewarm
 _photo_cache = None
 _face_to_photo_cache = None
 _photo_id_aliases = None  # Maps photo_index.json IDs → SHA256 cache IDs
+_photo_alias_build_failed = False  # True when the alias map may be partial (scoped views fail closed)
 
 
 def _invalidate_all_caches():
@@ -3661,7 +3688,7 @@ def _invalidate_all_caches():
     Session 104b: _photo_registry_cache and community caches were missed,
     causing Robert Mattatia photos to show without metadata.
     """
-    global _photo_cache, _face_to_photo_cache, _photo_id_aliases
+    global _photo_cache, _face_to_photo_cache, _photo_id_aliases, _photo_alias_build_failed
     global _date_labels_cache, _photo_locations_cache
     global _registry_cache, _registry_cache_ts, _registry_cache_key, _photo_registry_cache
     global _community_photo_ids_cache, _community_identity_ids_cache, _community_ids_cache_ts
@@ -3808,7 +3835,7 @@ def _build_caches():
     Thread-safe: uses _cache_lock to prevent concurrent builds during
     background prewarm and request handling.
     """
-    global _photo_cache, _face_to_photo_cache, _photo_id_aliases
+    global _photo_cache, _face_to_photo_cache, _photo_id_aliases, _photo_alias_build_failed
     if _photo_cache is not None:
         return  # Fast path: already built
     with _cache_lock:
@@ -4012,6 +4039,7 @@ def _build_caches():
         # in the registry, but _photo_cache uses SHA256(filename)[:16].
         # PRD-051: uses already-loaded photo_registry (no second JSON load).
         _photo_id_aliases = {}
+        _photo_alias_build_failed = False
         try:
             filename_to_cache_id = {}
             for cache_id, pdata in _photo_cache.items():
@@ -4027,7 +4055,10 @@ def _build_caches():
                         if cache_id:
                             _photo_id_aliases[pid] = cache_id
         except Exception:
-            pass
+            # A partial alias map would let a photo be authorized through only some of its
+            # registry rows; community-scoped views treat it as unavailable (fail closed).
+            _photo_alias_build_failed = True
+            logging.warning("Photo alias map incomplete; community-scoped photo views will fail closed", exc_info=True)
 
 
 def get_photo_metadata(photo_id: str) -> dict:
