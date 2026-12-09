@@ -1,0 +1,7 @@
+PROTOCOL.md frozen
+date output:  2026-12-08 19:51:45 EST
+sha256:       0d2fc08cdd01ef4b7a877f569f9374df8f94a3805c4d897db7cc53332d377e30  (19619 bytes)
+state at freeze: no sample drawn, no detector or dating model run, no annotator/reader launched.
+Recon done before freeze (no outcomes): scripts 00_profile, 01_env, 02_frame (counts only),
+03_vision_probe (synthetic image), 04_label_fields (field coverage); one image opened (02165_p_...).
+Verify: work/scripts/05_freeze.py prints the hash of the current PROTOCOL.md.
