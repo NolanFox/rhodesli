@@ -111,6 +111,30 @@ def run_flow(ctx, base, label, shots, expect):
     return rec
 
 
+def run_timestamp_check(ctx, base, photo_id, expected, label, shots):
+    """Positive + negative capture-date check on the photo viewer (the modal visitors open).
+
+    Positive: the known scan/file timestamp is shown, labelled as a file timestamp.
+    Negative: the scan year appears nowhere else on the viewer (in particular never as "Date: <year>"),
+    so a 2010s scan is not presented as when the photograph was taken.
+    """
+    page = ctx.new_page()
+    resp = page.goto(base + f"photo/{photo_id}/partial", wait_until="networkidle")
+    body = page.inner_text("body")
+    stamp = page.locator('[data-testid="photo-digitized-date"]')
+    stamp_text = stamp.first.inner_text() if stamp.count() else ""
+    year = expected[:4]
+    outside = body.replace(stamp_text, "") if stamp_text else body
+    positive = "File timestamp" in stamp_text and expected in stamp_text
+    negative = f"Date: {year}" not in body and year not in outside
+    if shots:
+        page.screenshot(path=f"{shots}/{label}_timestamp_{photo_id}.png", full_page=True)
+    page.close()
+    return {"viewport": label, "photo": photo_id, "status": resp.status if resp else None,
+            "positive_timestamp_labelled": positive, "negative_no_scan_year_as_photo_date": negative,
+            "ok": bool(resp and resp.status == 200 and positive and negative)}
+
+
 def main() -> None:
     from playwright.sync_api import sync_playwright
 
@@ -118,17 +142,24 @@ def main() -> None:
     ap.add_argument("--base", default="http://127.0.0.1:5099")
     ap.add_argument("--out", required=True)
     ap.add_argument("--shots")
-    ap.add_argument("--fox-collections", required=True, help="comma-separated names the fox-family archive must list")
-    ap.add_argument("--big-collection", required=True, help="name of a fox-family collection with more than 96 photos")
+    ap.add_argument("--fox-collections", help="comma-separated names the fox-family archive must list")
+    ap.add_argument("--big-collection", help="name of a fox-family collection with more than 96 photos")
+    ap.add_argument("--timestamp-base", help="loopback base of an instance that loads photo metadata (JSON mode)")
+    ap.add_argument("--timestamp-photo", help="viewer photo ID whose date_taken is a known scan timestamp")
+    ap.add_argument("--expect-timestamp", help="the known scan date, e.g. 2013-11-09")
+    ap.add_argument("--only-timestamp", action="store_true", help="skip the community browsing flow")
     ap.add_argument("--other-archive-slug", default="vida-capeluto-nyc-collection")
     args = ap.parse_args()
     base = args.base.rstrip("/") + "/"
-    if (urlparse(base).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
-        raise SystemExit("loopback bases only")
+    for b in (base, args.timestamp_base or base):
+        if (urlparse(b).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+            raise SystemExit("loopback bases only")
+    if not args.only_timestamp and not (args.fox_collections and args.big_collection):
+        raise SystemExit("--fox-collections and --big-collection are required for the browsing flow")
     if os.path.exists(args.out) and not args.out.endswith(".json"):
         raise SystemExit("--out must be a .json receipt path")
     origin = f"{urlparse(base).scheme}://{urlparse(base).netloc}"
-    expect = {"fox_collections": args.fox_collections.split(","), "big_collection": args.big_collection,
+    expect = {"fox_collections": (args.fox_collections or "").split(","), "big_collection": args.big_collection,
               "other_archive_slug": args.other_archive_slug, "search_variants": ["Capeluto", "Capelluto", "Capelouto"]}
     out = {"base": base, "runs": []}
     with sync_playwright() as p:
@@ -147,11 +178,33 @@ def main() -> None:
                     route.abort()
 
             ctx.route("**/*", gate)
-            try:
-                out["runs"].append(run_flow(ctx, base, label, args.shots, expect))
-            except Exception as exc:  # noqa: BLE001
-                out["runs"].append({"viewport": label, "ok": False, "error": str(exc)[:300]})
+            if not args.only_timestamp:
+                try:
+                    out["runs"].append(run_flow(ctx, base, label, args.shots, expect))
+                except Exception as exc:  # noqa: BLE001
+                    out["runs"].append({"viewport": label, "ok": False, "error": str(exc)[:300]})
             ctx.close()
+            if args.timestamp_base and args.timestamp_photo and args.expect_timestamp:
+                ts_base = args.timestamp_base.rstrip("/") + "/"
+                ts_origin = f"{urlparse(ts_base).scheme}://{urlparse(ts_base).netloc}"
+                tctx = browser.new_context(**opts)
+
+                def make_gate(allowed_origin):
+                    # Playwright passes (route, request); bind the origin by closure, not a default arg
+                    def ts_gate(route, *_):
+                        parsed = urlparse(route.request.url)
+                        same = f"{parsed.scheme}://{parsed.netloc}" == allowed_origin
+                        cdn = route.request.method == "GET" and (parsed.hostname or "") in CDN_HOSTS
+                        route.continue_() if (same or cdn) else route.abort()
+
+                    return ts_gate
+
+                tctx.route("**/*", make_gate(ts_origin))
+                try:
+                    out["runs"].append(run_timestamp_check(tctx, ts_base, args.timestamp_photo, args.expect_timestamp, label, args.shots))
+                except Exception as exc:  # noqa: BLE001
+                    out["runs"].append({"viewport": label, "check": "timestamp", "ok": False, "error": str(exc)[:300]})
+                tctx.close()
         browser.close()
     out["ok"] = all(r.get("ok") for r in out["runs"])
     open(args.out, "w").write(json.dumps(out, indent=2))

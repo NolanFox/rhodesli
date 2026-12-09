@@ -40,12 +40,12 @@ low-resolution difficulty; challenger embeddings go to shadow files, never `embe
 
 ## Dating and transcription checks (photo-intel phase 2, AD-256)
 - Never use `photo_index.date_taken` with a time of day as a capture year; use `core/photo_dates.py`.
-- Treat CORAL and Gemini dates as estimates (E1/E2). CORAL probably dates color prints too early and
-  gives copies of one negative years up to 27 apart; Gemini dates made with GEDCOM context must not feed
+- Treat CORAL and Gemini dates as estimates (E1/E2). CORAL possibly dates color prints too early (rate and cause unknown) and
+  gives copies of one negative years up to 8 apart (27 within one sitting); Gemini dates made with GEDCOM context must not feed
   chronology checks (circular). Check estimates against print color (`scripts/run_dating_color_check.py`)
   and against on-object dates before trusting a rate.
-- Transcription: Gemini pooled CER 0.27 on 12 hand-read items, with fluent wrong names; Apple Vision
-  0.49; TrOCR 0.84-0.87 (rejected). Date digits and studio names need a person's check. Build gold
+- Transcription (exploratory: reference readings mostly made after seeing Gemini): Gemini pooled CER
+  0.27 on 12 items, with fluent wrong names; Apple Vision 0.49; TrOCR 0.84-0.87. Date digits and studio names need a person's check. Build gold
   readings blind to model output.
 - Detection: same-detector re-find rates are consistency checks, not recall; sample zero-face photos
   before claiming misses.

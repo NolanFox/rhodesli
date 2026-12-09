@@ -640,6 +640,16 @@ def _photo_metadata_display(photo: dict):
             items.append(
                 P(Span(f"{label}: ", cls="text-slate-500"), Span(str(value), cls="text-slate-300"), cls="text-xs")
             )
+    if date_taken_kind(photo.get("date_taken"), photo) == "unverified":
+        items.append(
+            P(
+                Span("Recorded date: ", cls="text-slate-500"),
+                Span(str(photo.get("date_taken")), cls="text-slate-400"),
+                Span(" (source not recorded; could be a scanner or camera date)", cls="text-slate-500"),
+                cls="text-xs",
+                data_testid="photo-unverified-date",
+            )
+        )
     scanned = device_timestamp(photo)
     if scanned:
         items.append(

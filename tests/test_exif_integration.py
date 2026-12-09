@@ -399,3 +399,19 @@ class TestGpsLocationFormatting:
         metadata = registry.get_metadata(photo_id)
 
         assert metadata["location"] == "-33.8688, 151.2093"
+
+
+def test_extract_exif_records_which_clock_supplied_the_date(tmp_path):
+    """photo-intel recovery: DateTimeOriginal (camera) vs DateTimeDigitized/DateTime (scanner) is kept."""
+    from PIL import Image
+
+    from core.exif import extract_exif
+
+    path = tmp_path / "scan.jpg"
+    img = Image.new("RGB", (8, 8))
+    exif = Image.Exif()
+    exif[306] = "2013:11:16 16:40:11"  # DateTime only, as many scanners write
+    img.save(path, exif=exif)
+    data = extract_exif(path)
+    assert data.get("date_taken") == "2013-11-16 16:40:11"
+    assert data.get("date_tag") == "DateTime"

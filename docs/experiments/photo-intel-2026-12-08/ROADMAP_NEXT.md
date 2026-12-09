@@ -5,8 +5,8 @@ AD-253 benchmark (age-gap holdout slices + open-set DIR at fixed FPIR), not by a
 
 ## A. Recognition (backend)
 
-1. **Generation-aware context prior (highest value; blocked on data linkage).** At >=20/30-year gaps,
-   86-89% of errors are one father/son pair confused at matched ages. Photo year (CORAL/Gemini) plus documented birth
+1. **Generation-aware context prior (untested idea; blocked on data linkage).** At >=20/30-year gaps,
+   most errors fall on one label pair (64 of 74 and 102 of 115); whether they are relatives at matched ages is not established. Photo year (CORAL/Gemini) plus documented birth
    years plus a per-face age estimate can rule out the wrong generation. Prerequisites: link GEDCOM
    birth years to the confirmed identities (only 31 identities, 110 anchors have one in the
    snapshot; the two dominant identities have none) and an apparent-age signal that works on
@@ -39,7 +39,7 @@ AD-253 benchmark (age-gap holdout slices + open-set DIR at fixed FPIR), not by a
    `date_taken` for human-entered capture dates only; backfill by provenance. App fallbacks at
    `app/person_routes.py:427`, `app/page_routes.py:3646`, `app/main.py:2621`.
 3. Exposure/sitting grouping as a stored, reviewable relation (97 multi-photo groups in the
-   snapshot). Date each sitting once; 10 groups carry estimates up to 27 years apart.
+   snapshot). Date each sitting once; 10 groups carry estimates up to 27 years apart (within one sitting of several exposures; copies of one negative differ by up to 8).
 4. Resolve the 9 self-contradictory birth records (`admin_review_49B` years vs GEDCOM full dates).
 5. Fable's ranked ideas not yet run (FABLE_RESEARCH.md): provenance-separated claims ledger lint,
    co-occurrence tie-breaker, offline studio-imprint clustering, offline TrOCR with a 20-caption

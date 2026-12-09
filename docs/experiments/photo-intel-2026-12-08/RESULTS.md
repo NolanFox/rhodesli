@@ -8,6 +8,27 @@ untouched (challengers live in shadow files). Numbers below are from the **repai
 (after the acceptance pass). Receipts: `receipts/` (identity ids salted per run). Inventory:
 `INVENTORY.md`. Literature: `FABLE_RESEARCH.md`.
 
+## Corrections (2026-12-08 recovery; independent claims audit in `receipts/claims_audit.md`)
+
+The numbers below are offline results on the 2026-03-31 snapshot; nothing here was measured on the
+deployed site, and no second team has reproduced them. Read them with these corrections:
+- "Production" in tables and receipts means the stored-vector offline baseline (C0), not the deployed system.
+- "Correct and under Tier 1" is 72.9% (409 of 561), not 73.3%.
+- The large-gap error concentration is a label-pair statistic: the most-confused pair accounted for 64 of
+  74 errors (20+ years) and 102 of 115 (30+). The runner does not establish their relationship or
+  matched ages; "a father/son pair" is an unverified interpretation.
+- Age gaps use estimated capture years (Gemini labels, CORAL fallback), and CORAL may date colour
+  prints too early (PHASE2_RESULTS); the 20+/30+ slices rest on 11 and 9 people.
+- Prototypes (-5.5 [-11.5, 0]) and AdaFace (no established gain) are "not adopted on this snapshot",
+  not general rejections; both intervals include zero. S-norm's loss applies to the tested cohort setup.
+- Bootstrap intervals resample identities but stay face-weighted; "P(<=0)" is the share of bootstrap
+  draws with a non-positive delta, not a p-value.
+- The acceptance pass was an independent code review of the first submission; the repaired run was
+  re-executed by the campaign, not independently reproduced.
+- "Untested" now excludes multiscale detection consistency, selected People search checks and a small
+  TrOCR test (phase 2); true detector recall, general search quality and the generation-aware prior
+  remain untested.
+
 ## 1. Benchmark protocol (AD-253)
 
 - Ground truth = human anchors of CONFIRMED identities only (635 faces, 92 identities). Model
@@ -31,23 +52,23 @@ untouched (challengers live in shadow files). Numbers below are from the **repai
   no exposure dedup 97.4%; legacy top-5 shortlist filter (also no dedup) 98.8%; gallery including
   model candidates 97.5% (+0.2, CI [0, +0.9]).
 
-## 2. Baseline (production: stored w600k_r50 embeddings, best-linkage Euclidean)
+## 2. Baseline (stored w600k_r50 embeddings, best-linkage Euclidean; offline, not the deployed system)
 
 | Measure | Value |
 |---|---|
 | Rank-1, 561 natural queries | 97.3% [94, 99] (identity-macro 86%) |
 | Rank-5 / MRR | 98.8% / 0.980 |
 | Low-quality tercile (feature norm) | 94.1% [84, 98] |
-| Correct and under Tier 1 (<0.85) | 73.3% |
+| Correct and under Tier 1 (<0.85) | 72.9% (409 of 561) |
 | Unknown probes given a Tier-2 suggestion (<1.30) | **100%** (63/63; median best distance 1.23) |
 | Open-set DIR at FPIR 5% | 96.8% at distance 1.14 (achieved FPIR 3/63) |
 | Verification TAR at FAR 1e-3 / 1e-2 | 5.2% / 34.6% (genuine median cosine 0.365) |
 | **Age-gap holdout rank-1** | **96.7% (>=10y; 516 q, 21 people), 84.6% [76, 99] (>=20y; 479 q, 11 people), 61.9% [47, 92] (>=30y; 302 q, 9 people)** |
 
 Natural labels look solved because almost every query has a near-age sitting of the same person.
-Withheld, performance falls steeply. One identity pair (a father and son) accounts for 86% of the
-74 errors at >=20y and 89% of the 115 errors at >=30y (computed by the runner, `confusions`):
-kin resemblance at matched ages, not random noise.
+Withheld, performance falls steeply. One label pair accounts for 64 of the 74 errors at >=20y and
+102 of the 115 at >=30y (computed by the runner, `confusions`). The runner does not record their
+relationship or ages; reading it as kin resemblance at matched ages is an unverified interpretation.
 
 ## 3. Experiments (same queries, paired deltas vs C0; percentage points)
 
@@ -95,7 +116,7 @@ AdaFace IR-101 with flip-TTA; identical aligned crops and degradations.
 | JPEG q10 | 95.5% | 97.3% | +1.8 [-0.4, +5.5], 0.09 |
 | fade + grain | 96.4% | 96.6% | +0.2 |
 
-Once a face is detected and aligned, production degrades modestly (-3.6 pt at 16 px). AdaFace's
+On already-aligned crops with synthetic degradation, the r50 recognizer with flips drops 3.6 pt at 16 px (real small-face accuracy unknown). AdaFace's
 advantage at extreme low resolution and heavy JPEG is suggestive but not established, and it costs
 0.5 pt on clean crops. Label selection bias matters: unlabeled faces are far smaller than labeled
 anchors (under 48 px: 12.4% vs 1.1%; under 32 px: 4.9% vs 0.5%), so discovery targets are harder than
@@ -117,7 +138,7 @@ strong < 0.85, plausible < 1.14 (the FPIR-5% point on only 63 probes; re-measure
 | Correct best matches that fall in "weak" | n/a | 3 of 546 |
 | INBOX-state faces (1,688) with a suggestion | 1,615 | 423 strong/plausible, 1,192 weak-only |
 
-Collapsing the weak band keeps production's correct-suggestion rate exactly while removing about
+In the offline replay, collapsing the weak band keeps the one-card baseline's correct count (546 of 561) while removing about
 three quarters of the suggestions an INBOX reviewer would see. A product decision for the owner;
 nothing changes in production.
 

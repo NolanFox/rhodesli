@@ -84,6 +84,7 @@ def _timeline_eligible_photo_ids(
     end: int | None = None,
     collection: str = "",
     community_scope: set[str] | None = None,
+    cache_rows: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Return photo IDs that can actually appear on the timeline for the current filters.
 
@@ -97,7 +98,10 @@ def _timeline_eligible_photo_ids(
         year = doc.get("best_year_estimate") or doc.get("estimated_decade")
         if not photo_id or not year:
             continue
-        if community_scope is not None and doc.get("photo_id") not in community_scope:
+        if community_scope is not None and (
+            doc.get("photo_id") not in community_scope
+            or not _main_mod._cache_photo_in_scope(photo_id, community_scope, cache_rows or {})
+        ):
             continue
         if start and year < start:
             continue
@@ -8610,6 +8614,7 @@ def get(
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
+    timeline_cache_rows = _main_mod._cache_registry_rows() if community_scope else {}
     photo_cache = _main_mod._photo_cache or {}
     registry = _main_mod.load_registry()
     photo_reg = _main_mod.load_photo_registry()
@@ -8626,6 +8631,7 @@ def get(
         end=end,
         collection=collection,
         community_scope=community_scope,
+        cache_rows=timeline_cache_rows,
     )
 
     # Build person lookup for filter
@@ -8850,7 +8856,7 @@ def get(
 
     # Build collection list for filter dropdown
     archive_photo_ids = (
-        _timeline_eligible_photo_ids(search_docs, photo_cache, community_scope=community_scope)
+        _timeline_eligible_photo_ids(search_docs, photo_cache, community_scope=community_scope, cache_rows=timeline_cache_rows)
         if community_scope is not None
         else None
     )  # options come from the archive, not from the current filters
@@ -9345,6 +9351,7 @@ def get(
         return ""
 
     _main_mod._build_caches()
+    lazy_cache_rows = _main_mod._cache_registry_rows() if community_scope else {}
     registry = _main_mod.load_registry()
     search_docs = _main_mod._load_search_index()
     date_labels = _main_mod._load_date_labels()
@@ -9403,7 +9410,10 @@ def get(
             continue
         if person_photo_ids is not None and photo_id not in person_photo_ids:
             continue
-        if community_scope is not None and doc.get("photo_id") not in community_scope:
+        if community_scope is not None and (
+            doc.get("photo_id") not in community_scope
+            or not _main_mod._cache_photo_in_scope(photo_id, community_scope, lazy_cache_rows)
+        ):
             continue
         photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
         filename = photo_data.get("filename", "")

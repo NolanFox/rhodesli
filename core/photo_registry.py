@@ -281,6 +281,7 @@ class PhotoRegistry:
             "date_taken",
             "date_taken_source",
             "exif_datetime",
+            "exif_datetime_tag",
             "date_estimate",
             "location",
             "caption",

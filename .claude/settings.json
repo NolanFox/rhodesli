@@ -1,7 +1,9 @@
 {
   "permissions": {
     "defaultMode": "bypassPermissions",
-    "additionalDirectories": ["/Users/nolanfox/rhodes-wiki"],
+    "additionalDirectories": [
+      "/Users/nolanfox/rhodes-wiki"
+    ],
     "allow": [
       "Read(/Users/nolanfox/rhodes-wiki/**)",
       "Bash(ls /Users/nolanfox/rhodes-wiki/inbox/**)"
@@ -46,6 +48,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-role-gate.sh\""
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -78,6 +89,16 @@
           {
             "type": "command",
             "command": "bash -c 'S=$(cat .claude/current_session.txt 2>/dev/null || echo \"?\"); osascript -e \"display notification \\\"Session ${S}: Awaiting input\\\" with title \\\"Claude Code\\\"\" 2>/dev/null; exit 0'"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start-model-gate.sh\""
           }
         ]
       }

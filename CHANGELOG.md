@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] — 2026-12-08 evening (photo-intel phase 2, same review branch; nothing deployed)
 ### Added
-- Credential-free local environment: in-memory Supabase stand-in (`RHODESLI_FIXTURE_DIR`) + fixture builder, both archives on the production code path
+- Credential-free local environment: in-memory Supabase stand-in (`RHODESLI_FIXTURE_DIR`) + fixture builder, both archives on the same `DATA_SOURCE=postgres` code path the deployed app uses
 - Interactive browser acceptance check (`scripts/ux_interaction_check.py`) and community routes + CDN allowlist in `scripts/ux_diagnostic.py`
 - Collection photo grids load 48 at a time with a "Show more" button (no-JS fallback link)
 - People search matches surname spelling variants (Capeluto/Capelluto/Capelouto/Capuano)

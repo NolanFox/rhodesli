@@ -2995,8 +2995,9 @@ protocol before it can be proposed for production:
    >=30y and the share of errors on the most-confused identity pair.
 5. Identity-level cluster bootstrap with paired deltas; a CI touching 0 is "inconclusive".
 
-**Evidence:** production rank-1 97.3% natural; 84.6% [76, 99] at >=20y; 61.9% [47, 92] at >=30y;
-one father/son pair holds 86-89% of large-gap errors. Legacy shortlist protocol: 98.8%. A per-face
+**Evidence (offline stored-vector baseline, snapshot, not the deployed site):** rank-1 97.3% natural;
+84.6% [76, 99] at >=20y; 61.9% [47, 92] at >=30y (estimated capture years); one label pair holds 64 of
+74 and 102 of 115 large-gap errors (relationship unverified). Legacy shortlist protocol: 98.8%. A per-face
 holdout (first version) overstated >=20y as 89.4% because mis-dated copies of near-age sittings
 leaked; caught by the independent acceptance pass.
 
@@ -3051,8 +3052,8 @@ Comparator for every delta below: stored production embeddings (C0), same querie
    collapsed, still 97.3% while unknown people given a confident suggestion fall from 100% to 4.8%
    and INBOX suggestions from 1,615 to 423. The 1.14 band edge rests on 63 probes.
 
-**Dominant remaining error:** a father/son pair confused at matched ages (86-89% of large-gap
-errors). Next lever: a generation-aware context prior (photo year + documented birth + per-face
+**Dominant remaining error:** one label pair accounts for most large-gap errors (64 of 74 at 20+
+years, 102 of 115 at 30+; relationship and matched ages not established by the runner). Next lever: a generation-aware context prior (photo year + documented birth + per-face
 age), blocked on linking GEDCOM birth years to confirmed identities.
 
 **Rejected today:** restoration before matching (AD-037 upheld by 2025-2026 literature), backbone
@@ -3080,7 +3081,13 @@ metadata display, `core/ingest_inbox.py` (EXIF now `exif_datetime`), `rhodesli_m
    > E1 > E2; documented intervals intersect and estimates never narrow them; in-class conflicts stay
    disputed until a human resolution cites its rule; the chronology checker reads D1-D3 only and rejects
    any claim derived from the fact under test. Source: Fable 5.2 synthesis, accepted by the coordinator.
-4. **Evidence that motivates it:** CORAL probably dates color prints too early (34 of 130 color prints
+4. **Evidence that motivates it:** CORAL possibly dates color prints too early (rate and cause unknown) (34 of 130 color prints
    before 1955, unvalidated pixel flag; seven Fox sitting groups 15-50 years off), copies of one
-   negative get CORAL years up to 8 years apart (27 within one sitting), and Gemini transcription errors include fluent wrong
+   negative get CORAL years up to 8 years apart (27 within one sitting of several exposures), and Gemini transcription errors include fluent wrong
    studio names. Estimates must never overwrite or narrow documented dates.
+
+**AD-253..256 corrections (2026-12-08 recovery, independent claims audit `docs/experiments/photo-intel-2026-12-08/receipts/claims_audit.md`):**
+"production" in AD-253/255 means the stored-vector offline baseline; Tier-1-correct is 72.9%; the large-gap
+error concentration is a label-pair share whose relationship is unverified; prototypes and AdaFace are
+"not adopted on this snapshot" (zero-inclusive intervals), not general rejections; the generation-aware
+prior is untested; no result here was independently reproduced or measured on the deployed site.

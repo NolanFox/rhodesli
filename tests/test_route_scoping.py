@@ -301,10 +301,11 @@ class TestPhotosRouteCommunityScoping:
         import app.browse_routes as br
 
         source = inspect.getsource(br)
-        # Session 96b: filter checks both cache ID and its alias (inbox_* ID)
+        # Session 96b checked the cache ID or its inbox alias; photo-intel phase 2 authorizes each
+        # displayed entry through ALL registry rows behind it (behaviour is covered by
+        # tests/test_scope_alias_collision.py, which fails on the old alias check).
         assert "community_photo_ids is not None" in source
-        assert "photo_id_val not in community_photo_ids" in source
-        assert "alias_id" in source
+        assert "_cache_photo_in_scope(" in source and "photo_id_val" in source
 
     def test_browse_routes_extracts_community_context(self):
         """browse_routes extracts community_slug and community from request.state."""

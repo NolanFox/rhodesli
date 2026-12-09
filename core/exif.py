@@ -47,12 +47,16 @@ def extract_exif(image_path: str | Path) -> dict:
         if not exif_data:
             return {}
 
-        # Extract date
+        # Extract date (the first available clock; the tag it came from is kept, because a
+        # camera's DateTimeOriginal and a scanner's DateTimeDigitized/DateTime mean different things)
+        tag_names = {EXIF_DATE_ORIGINAL: "DateTimeOriginal", EXIF_DATE_DIGITIZED: "DateTimeDigitized",
+                     EXIF_DATE_MODIFIED: "DateTime"}
         for tag_id in (EXIF_DATE_ORIGINAL, EXIF_DATE_DIGITIZED, EXIF_DATE_MODIFIED):
             if tag_id in exif_data and exif_data[tag_id]:
                 raw_date = str(exif_data[tag_id]).strip()
                 # Convert "2026:02:10 14:30:00" to "2026-02-10 14:30:00"
                 result["date_taken"] = raw_date.replace(":", "-", 2)
+                result["date_tag"] = tag_names[tag_id]
                 break
 
         # Extract camera

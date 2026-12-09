@@ -1,4 +1,4 @@
-"""Capture-date provenance for photos: documented vs estimated vs unknown.
+"""Capture-date provenance for photos: documented vs estimated vs unknown, with uncertainty.
 
 ``photo_index.date_taken`` historically held two different things:
 - an EXIF/file timestamp copied at ingest (for a scanned print this is the SCAN date,
@@ -6,79 +6,145 @@
 - a capture date typed in by the archive admin through the photo metadata form.
 
 Pages used it as a fallback "photo year", which put 2010s scan years on historical
-photos and computed impossible ages. This module keeps the original value untouched
-and classifies it, so callers can sort and display only real capture evidence:
+photos and computed impossible ages. This module never modifies stored values. It classifies
+them and returns the best capture date with its provenance and uncertainty:
 
-- documented: a date entered by a person (form entry, or a non-timestamp value)
-- estimated:  a model date estimate (``date_labels``), shown as an estimate
-- unknown:    neither; a device timestamp is reported separately as a scan/file date
+- documented: entered by a person. Explicitly tagged (``date_taken_source == "human"``), or an
+  untagged value that cannot be a device clock (free text such as "c. 1920" or "1920s", or a
+  date before 1990, when no scanner or digital camera wrote these records).
+- estimated:  a model date estimate (``date_labels``). A person confirming an estimate makes it
+  "reviewed", not documented, and its range is kept.
+- unknown:    neither. An untagged digital-era date (1990 or later, no time of day) could be a
+  device date, so it is reported as unverified rather than trusted or discarded.
+
+Ranges: ``low``/``high`` carry the uncertainty; either may be None for an open bound ("before
+1930"). ``conflicts`` lists disagreements that are preserved, never silently resolved (for
+example a documented year outside the model estimate's range).
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-# EXIF/file timestamps carry a time of day: "2013-11-16 16:40:11", "2013:11:16 16:40", "2013-11-16T16:40:11".
-_DEVICE_TIMESTAMP = re.compile(r"^\s*\d{4}[-:]\d{2}[-:]\d{2}[ T]\d{1,2}:\d{2}(:\d{2})?")
+# EXIF/file timestamps carry a time of day, in several separator styles seen in this archive:
+# "2013-11-16 16:40:11", "2013:11:16 16:40", "2013-11-16T16:40:11", "2013/09/28 17-17-35".
+_DEVICE_TIMESTAMP = re.compile(r"^\s*\d{4}[-:/.]\d{1,2}[-:/.]\d{1,2}[ T_]\d{1,2}[:.\-]\d{2}([:.\-]\d{2})?")
+_ISO_DATE_ONLY = re.compile(r"^\s*(\d{4})[-:/](\d{1,2})[-:/](\d{1,2})\s*$")
 _YEAR = re.compile(r"(1[6-9]\d\d|20\d\d)")
+DIGITAL_ERA = 1990  # earliest year a scanner/camera clock plausibly wrote a date_taken value
 
 DOCUMENTED, ESTIMATED, UNKNOWN = "documented", "estimated", "unknown"
 
 
 def date_taken_kind(value, photo_meta: dict | None = None) -> str | None:
-    """Classify a stored ``date_taken``: "documented", "device_timestamp" or None (empty)."""
+    """Classify a stored ``date_taken``: "documented", "device_timestamp", "unverified" or None."""
     if value is None or not str(value).strip():
         return None
+    text = str(value).strip()
     source = ((photo_meta or {}).get("date_taken_source") or "").lower()
     if source == "human":
         return DOCUMENTED
-    if source in ("exif", "device") or _DEVICE_TIMESTAMP.match(str(value)):
+    if source in ("exif", "device") or _DEVICE_TIMESTAMP.match(text):
         return "device_timestamp"
+    iso = _ISO_DATE_ONLY.match(text)
+    if iso and int(iso.group(1)) >= DIGITAL_ERA:
+        return "unverified"  # untagged digital-era date: could be a device date-only value
     return DOCUMENTED
 
 
-def _year(value) -> int | None:
-    m = _YEAR.search(str(value or ""))
-    return int(m.group(1)) if m else None
+def _years(text: str) -> list[int]:
+    return [int(y) for y in _YEAR.findall(text)]
+
+
+def parse_documented_range(raw) -> tuple[int | None, int | None, int | None]:
+    """(year, low, high) for a person-entered date. Approximate forms widen the range:
+    "c. 1920" / "ca 1920" / "about 1920" -> 1918-1922; "1920s" -> 1920-1929;
+    "1920-1925" -> range; "before 1930" -> (None, 1930); "after 1930" -> (1930, None)."""
+    text = str(raw or "").strip().lower()
+    years = _years(text)
+    if not years:
+        return None, None, None
+    first = years[0]
+    decade = re.search(r"\b(1[6-9]\d0|20\d0)'?s\b", text)
+    if decade:
+        lo = int(decade.group(1))
+        return lo + 5, lo, lo + 9
+    if len(years) >= 2 and re.search(r"\d{4}\s*(-|–|to|and)\s*\d{4}", text):
+        lo, hi = min(years[:2]), max(years[:2])
+        return (lo + hi) // 2, lo, hi
+    if re.match(r"^(before|bef\.?|by)\b", text):
+        return first, None, first
+    if re.match(r"^(after|aft\.?|since)\b", text):
+        return first, first, None
+    if re.match(r"^(c\.|ca\.?|circa|about|abt\.?|approx)", text) or text.endswith("?"):
+        return first, first - 2, first + 2
+    return first, first, first
 
 
 @dataclass(frozen=True)
 class PhotoDate:
     kind: str  # DOCUMENTED | ESTIMATED | UNKNOWN
-    year: int | None
-    low: int | None
-    high: int | None
+    year: int | None  # representative year for sorting (midpoint of a closed range)
+    low: int | None  # None = open lower bound
+    high: int | None  # None = open upper bound
     label: str
     source: str
+    conflicts: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def is_estimate(self) -> bool:
         return self.kind == ESTIMATED
 
 
-def resolve_photo_date(photo_meta: dict | None, date_label: dict | None) -> PhotoDate:
-    """Best available capture date with its provenance. Never returns a scan/file date."""
-    photo_meta = photo_meta or {}
-    raw = photo_meta.get("date_taken")
-    if date_taken_kind(raw, photo_meta) == DOCUMENTED and _year(raw) is not None:
-        y = _year(raw)
-        return PhotoDate(DOCUMENTED, y, y, y, str(raw).strip(), "entered by the archive")
-    label = date_label or {}
-    est = _year(label.get("best_year_estimate"))
-    if est is not None:
-        rng = label.get("probable_range") or [est, est]
+def _estimate(label: dict) -> tuple[int, int | None, int | None, str] | None:
+    """(year, low, high, label_text) from a model date label, or None."""
+    est = _years(str(label.get("best_year_estimate") or ""))
+    decade = _years(str(label.get("estimated_decade") or ""))
+    if est:
+        year = est[0]
+        rng = label.get("probable_range")
         try:
             lo, hi = int(rng[0]), int(rng[1])
+            lo, hi = min(lo, year), max(hi, year)
         except (TypeError, ValueError, IndexError):
-            lo = hi = est
-        lo, hi = min(lo, est), max(hi, est)
+            return year, None, None, f"c. {year} (estimated, range not given)"
         span = f", likely {lo}-{hi}" if lo != hi else ""
-        # A person confirming an estimate (label source "human") reviews it; it stays an estimate.
-        reviewed = str(label.get("source", "")).lower() == "human"
-        return PhotoDate(ESTIMATED, est, lo, hi, f"c. {est} (estimated{span})",
-                         "AI date estimate, reviewed by a person" if reviewed else "AI date estimate")
-    return PhotoDate(UNKNOWN, None, None, None, "Date unknown", "")
+        return year, lo, hi, f"c. {year} (estimated{span})"
+    if decade:
+        lo = decade[0] // 10 * 10
+        return lo + 5, lo, lo + 9, f"{lo}s (estimated decade)"
+    return None
+
+
+def resolve_photo_date(photo_meta: dict | None, date_label: dict | None) -> PhotoDate:
+    """Best available capture date with provenance and uncertainty. Never returns a scan/file date."""
+    photo_meta = photo_meta or {}
+    label = date_label or {}
+    raw = photo_meta.get("date_taken")
+    kind = date_taken_kind(raw, photo_meta)
+    est = _estimate(label)
+    reviewed = str(label.get("source", "")).lower() == "human"
+    est_source = "AI date estimate, reviewed by a person" if reviewed else "AI date estimate"
+
+    if kind == DOCUMENTED:
+        year, lo, hi = parse_documented_range(raw)
+        if year is not None:
+            conflicts = ()
+            if est is not None and est[1] is not None and est[2] is not None:
+                doc_lo = lo if lo is not None else -(10**6)
+                doc_hi = hi if hi is not None else 10**6
+                if doc_hi < est[1] or doc_lo > est[2]:
+                    conflicts = (f"{est_source} {est[1]}-{est[2]} disagrees with the documented date",)
+            return PhotoDate(DOCUMENTED, year, lo, hi, str(raw).strip(), "entered by the archive", conflicts)
+
+    notes = ()
+    if kind == "unverified":
+        notes = (f"unverified date_taken {str(raw).strip()!r} (no source; may be a device date)",)
+    if est is not None:
+        year, lo, hi, text = est
+        return PhotoDate(ESTIMATED, year, lo, hi, text, est_source, notes)
+    return PhotoDate(UNKNOWN, None, None, None, "Date unknown", "", notes)
 
 
 def capture_year(photo_meta: dict | None, date_label: dict | None) -> int | None:

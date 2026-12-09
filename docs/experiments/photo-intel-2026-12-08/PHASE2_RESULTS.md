@@ -7,6 +7,26 @@ Fable 5.2 high through the pinned runner (`scripts/model_guard/pinned_claude_run
 model `claude-fable-5-2`; synthesis in FABLE52_SYNTHESIS.md). Nothing deployed, merged or woken; no
 paid API; canonical data untouched. Historical findings: PHASE2_HISTORICAL_FINDINGS.md.
 
+## 0. Corrections (2026-12-08 recovery; `receipts/claims_audit.md`)
+
+- Everything here was observed locally (fixture or JSON mode) or read from code. The production
+  database and the deployed site were not read: statements about "production" describe the code path on
+  `origin/main`, not observed live behaviour.
+- The bare `/api/photos/more` leak was reproduced in the local fixture (other-archive photos from page
+  14); the same unscoped path exists on `origin/main` by code review.
+- Detection numbers are detector self-consistency on photos that already had stored faces; true recall
+  is unmeasured. The "one missed face per 23 photos" figure was one reader's judgement and is withdrawn
+  as a rate.
+- CORAL: 34 of 130 colour-flagged prints are estimated before 1955 (22 before 1950); this suggests a
+  possible early bias whose rate and cause are unknown. Copies of one negative differ by up to 8 CORAL
+  years; 27 years was within one sitting of several exposures.
+- OCR figures are exploratory: most reference readings were made after seeing Gemini's text.
+- The 36 documents are 38 entries on 36 photos; the 11 exact date agreements are leads and may share
+  sources with the tree.
+- The scan-timestamp guarantee was incomplete at 6e5e8649 (14 values like "2013/09/28 17-17-35" were
+  treated as documented); fixed in the recovery commit, with all 610 snapshot values now classified as
+  device timestamps.
+
 ## 1. Credential-free local environment (was the P0 blocker U1)
 
 `app/fixture_supabase.py` is an in-memory stand-in for the Supabase client, activated by

@@ -94,6 +94,16 @@ pytest tests/ -x -q && pytest rhodesli_ml/tests/ -x -q
 - Production-origin data (annotations.json) must NOT be in deploy sync lists
 - Always sync from production before modifying data pipelines
 
+## Model, role and autonomy gate
+
+Before delegating to another model or agent, and at startup or resume, follow
+`.claude/rules/model-role-gate.md`: verify the newest suitable model and effort from response-side
+evidence (no silent downgrade, standard included tier, no paid fallback), declare
+`ROLE: autonomous research lead | coordinator | bounded specialist | independent reviewer`, prove a
+lead's delegation on a useful task, and check receipts with
+`node scripts/model_role_preflight.mjs --self-test` and `node scripts/model_role_preflight.mjs <receipt.json>`
+(nonzero = HOLD).
+
 ## References
 
 - Full rules: `docs/AGENT_HARNESS.md`

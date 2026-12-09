@@ -64,3 +64,60 @@ def test_person_confirmed_estimate_stays_an_estimate_with_its_range():
     that is a review, not documentary evidence."""
     d = resolve_photo_date({}, {"best_year_estimate": 1931, "probable_range": [1928, 1934], "source": "human"})
     assert d.kind == ESTIMATED and (d.low, d.high) == (1928, 1934) and "reviewed" in d.source
+
+
+# --- phase-2 recovery: provenance and uncertainty semantics -------------------------
+
+from core.photo_dates import parse_documented_range  # noqa: E402
+
+
+def test_untagged_digital_era_date_is_unverified_not_documented():
+    assert date_taken_kind("2001-05-03") == "unverified"
+    d = resolve_photo_date({"date_taken": "2001-05-03"}, None)
+    assert d.kind == UNKNOWN and d.year is None and d.conflicts and "unverified" in d.conflicts[0]
+    e = resolve_photo_date({"date_taken": "2001-05-03"}, LABEL)
+    assert e.kind == ESTIMATED and e.year == 1978 and e.conflicts  # note preserved alongside the estimate
+    # pre-digital untagged dates and explicit person entries stay documented
+    assert date_taken_kind("1952-06-15") == DOCUMENTED
+    assert date_taken_kind("2001-05-03", {"date_taken_source": "human"}) == DOCUMENTED
+
+
+def test_documented_ranges_keep_their_uncertainty():
+    assert parse_documented_range("c. 1920") == (1920, 1918, 1922)
+    assert parse_documented_range("1920s") == (1925, 1920, 1929)
+    assert parse_documented_range("1920-1925") == (1922, 1920, 1925)
+    assert parse_documented_range("before 1930") == (1930, None, 1930)
+    assert parse_documented_range("after 1930") == (1930, 1930, None)
+    assert parse_documented_range("June 1924") == (1924, 1924, 1924)
+    d = resolve_photo_date({"date_taken": "1920s", "date_taken_source": "human"}, None)
+    assert (d.kind, d.year, d.low, d.high) == (DOCUMENTED, 1925, 1920, 1929)
+
+
+def test_decade_only_and_rangeless_estimates_are_not_dropped():
+    d = resolve_photo_date({}, {"estimated_decade": 1930})
+    assert (d.kind, d.low, d.high) == (ESTIMATED, 1930, 1939) and "decade" in d.label
+    r = resolve_photo_date({}, {"best_year_estimate": 1950})
+    assert r.kind == ESTIMATED and (r.low, r.high) == (None, None) and "range not given" in r.label
+
+
+def test_documented_estimate_conflict_is_preserved():
+    d = resolve_photo_date({"date_taken": "1924", "date_taken_source": "human"},
+                           {"best_year_estimate": 1955, "probable_range": [1950, 1960]})
+    assert d.kind == DOCUMENTED and d.year == 1924 and d.conflicts and "1950-1960" in d.conflicts[0]
+    ok = resolve_photo_date({"date_taken": "c. 1952", "date_taken_source": "human"},
+                            {"best_year_estimate": 1955, "probable_range": [1950, 1960]})
+    assert ok.conflicts == ()
+
+
+def test_unverified_value_is_displayed_as_recorded_not_as_the_photo_date():
+    from app.engagement_routes import _photo_metadata_display
+
+    html = repr(_photo_metadata_display({"date_taken": "2001-05-03"}))
+    assert "Recorded date" in html and "2001-05-03" in html and "Date: " not in html
+
+
+def test_every_snapshot_timestamp_style_is_a_device_timestamp():
+    """Audit regression: 14 snapshot values use "2013/09/28 17-17-35" and were treated as documented."""
+    for v in ("2013/09/28 17-17-35", "2013:11:16 16:40:11", "2013-11-16T16:40", "2013.11.16 16.40.11"):
+        assert date_taken_kind(v) == "device_timestamp", v
+    assert capture_year({"date_taken": "2013/09/28 17-17-35"}, None) is None

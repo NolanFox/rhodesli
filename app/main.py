@@ -962,6 +962,39 @@ def _get_community_registry_photo_ids(community: dict | None) -> set[str] | None
     return set(ids)
 
 
+def _cache_registry_rows() -> dict[str, set[str]]:
+    """Displayed photo-cache ID -> every registry/photo_index row that resolves to it.
+
+    A registry row whose ID is itself a cache ID maps to itself; other rows (inbox_* IDs) map
+    through the filename-hash alias. Two rows behind one cache entry means the same file is
+    registered twice (possibly in two archives), so the entry's metadata is ambiguous.
+    """
+    _build_caches()
+    rows: dict[str, set[str]] = {}
+    for registry_id, cache_id in (_photo_id_aliases or {}).items():
+        rows.setdefault(cache_id, set()).add(registry_id)
+    try:
+        registry_rows = getattr(load_photo_registry(), "_photos", None)
+    except Exception:
+        registry_rows = None
+    if isinstance(registry_rows, dict):
+        for cache_id in _photo_cache or {}:
+            if cache_id in registry_rows:
+                rows.setdefault(cache_id, set()).add(cache_id)
+    return rows
+
+
+def _cache_photo_in_scope(cache_id: str, scope: set[str], rows: dict[str, set[str]]) -> bool:
+    """A displayed photo is in a community scope only when EVERY registry row behind it is.
+
+    Fails closed on an ambiguous duplicate registration, so one archive never shows a photo
+    through another archive's row or metadata. An entry with no registry row is authorized by
+    its own ID only.
+    """
+    mapped = rows.get(cache_id) or {cache_id}
+    return mapped <= scope
+
+
 def _get_community_identity_ids(community: dict | None) -> set[str] | None:
     """Return identity IDs for a community, or None when scoping cannot be computed.
 

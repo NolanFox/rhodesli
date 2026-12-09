@@ -327,13 +327,10 @@ def get(
     photos = []
     collections_set = set()
 
-    # Build reverse alias map: SHA256 cache ID -> inbox_* photo_index ID
-    # Needed because community_photo_ids uses inbox_* IDs from Supabase,
-    # but _photo_cache keys are SHA256 IDs from embeddings.npy.
-    _reverse_aliases = {}
-    if community_photo_ids is not None and _main_mod._photo_id_aliases:
-        for inbox_id, cache_id in _main_mod._photo_id_aliases.items():
-            _reverse_aliases[cache_id] = inbox_id
+    # Community membership uses registry IDs, while _photo_cache keys are filename-hash cache IDs:
+    # authorize each displayed entry through ALL registry rows behind it (fails closed on an
+    # ambiguous duplicate registration; photo-intel phase-2 audit P1-3).
+    _cache_rows = _main_mod._cache_registry_rows() if community_photo_ids is not None else {}
 
     # Build face_id -> is_confirmed lookup ONCE to avoid N+1 get_identity_for_face calls (~2900 per page load)
     _face_id_confirmed = set()
@@ -352,11 +349,10 @@ def get(
         if _scope_failed:
             break  # fail closed — render empty grid, never leak cross-community photos
         # Apply community filter (PRD-035)
-        if community_photo_ids is not None:
-            # Check both the cache ID and its alias (inbox_* ID)
-            alias_id = _reverse_aliases.get(photo_id_val)
-            if photo_id_val not in community_photo_ids and (alias_id is None or alias_id not in community_photo_ids):
-                continue
+        if community_photo_ids is not None and not _main_mod._cache_photo_in_scope(
+            photo_id_val, community_photo_ids, _cache_rows
+        ):
+            continue
         collection = photo_data.get("collection", "")
         if collection:
             collections_set.add(collection)
@@ -730,10 +726,7 @@ def photos_more(
         search_photo_ids = {r.get("cache_photo_id", r["photo_id"]): r.get("match_reason") for r in search_results}
 
     photos = []
-    _reverse_aliases = {}
-    if community_photo_ids is not None and _main_mod._photo_id_aliases:
-        for inbox_id, cache_id in _main_mod._photo_id_aliases.items():
-            _reverse_aliases[cache_id] = inbox_id
+    _cache_rows = _main_mod._cache_registry_rows() if community_photo_ids is not None else {}
     # Build face_id -> is_confirmed lookup ONCE (same pattern as /photos route)
     _face_id_confirmed = set()
     for identity in registry.list_identities():
@@ -751,10 +744,10 @@ def photos_more(
     for photo_id_val, photo_data in (_main_mod._photo_cache or {}).items():
         if _scope_failed:
             break  # fail closed — render empty grid, never leak cross-community photos
-        if community_photo_ids is not None:
-            alias_id = _reverse_aliases.get(photo_id_val)
-            if photo_id_val not in community_photo_ids and (alias_id is None or alias_id not in community_photo_ids):
-                continue
+        if community_photo_ids is not None and not _main_mod._cache_photo_in_scope(
+            photo_id_val, community_photo_ids, _cache_rows
+        ):
+            continue
         collection = photo_data.get("collection", "")
         if filter_collection and collection != filter_collection:
             continue
