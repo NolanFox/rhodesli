@@ -15,7 +15,7 @@
             "Fox collection A",
             "Fox collection B"
           ],
-          "load_s": 1.33
+          "load_s": 1.39
         },
         {
           "step": "collection_first_batch",
@@ -23,7 +23,7 @@
           "photos": 48,
           "images": 48,
           "tap_targets": 100,
-          "load_s": 6.42
+          "load_s": 6.55
         },
         {
           "step": "show_more_appends_in_place",
@@ -37,7 +37,8 @@
         {
           "step": "photo_page_from_second_batch",
           "ok": true,
-          "url": "http://127.0.0.1:5099/c/fox-family/photo/<id>"
+          "url": "http://127.0.0.1:5099/c/fox-family/photo/<id>",
+          "photo_rendered": true
         },
         {
           "step": "people_search_variants_agree",
@@ -47,7 +48,9 @@
             "Capelluto": 35,
             "Capelouto": 35
           },
-          "identical_person_sets": true
+          "no_match_control": 0,
+          "identical_person_sets": true,
+          "queries_submitted": true
         },
         {
           "step": "other_archive_collection_not_found",
@@ -80,7 +83,7 @@
             "Fox collection A",
             "Fox collection B"
           ],
-          "load_s": 1.27
+          "load_s": 1.36
         },
         {
           "step": "collection_first_batch",
@@ -88,7 +91,7 @@
           "photos": 48,
           "images": 48,
           "tap_targets": 100,
-          "load_s": 2.85
+          "load_s": 2.98
         },
         {
           "step": "show_more_appends_in_place",
@@ -102,7 +105,8 @@
         {
           "step": "photo_page_from_second_batch",
           "ok": true,
-          "url": "http://127.0.0.1:5099/c/fox-family/photo/<id>"
+          "url": "http://127.0.0.1:5099/c/fox-family/photo/<id>",
+          "photo_rendered": true
         },
         {
           "step": "people_search_variants_agree",
@@ -112,7 +116,9 @@
             "Capelluto": 35,
             "Capelouto": 35
           },
-          "identical_person_sets": true
+          "no_match_control": 0,
+          "identical_person_sets": true,
+          "queries_submitted": true
         },
         {
           "step": "other_archive_collection_not_found",

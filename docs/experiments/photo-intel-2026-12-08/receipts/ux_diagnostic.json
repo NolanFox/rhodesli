@@ -325,7 +325,7 @@
   },
   {
    "viewport": "desktop",
-   "path": "/photo/895f3924485f42da",
+   "path": "/photo/<id>",
    "status": 200,
    "load_s": 1.9,
    "overflowX": false,
@@ -541,7 +541,7 @@
   },
   {
    "viewport": "iphone13",
-   "path": "/photo/895f3924485f42da",
+   "path": "/photo/<id>",
    "status": 200,
    "load_s": 1.21,
    "overflowX": false,

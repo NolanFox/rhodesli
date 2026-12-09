@@ -127,8 +127,12 @@ Ready for a production release after the owner's review and the repo's productio
 (none of it changes stored data):
 - collections, timeline and root photo-grid scoping; collection batching; People search variants; capture-date
   provenance at the six call sites and the photo page label; ingest `exif_datetime`.
-- Gate still open: the fast suite's 5 pre-existing upload-pause failures, the repo's production
-  browser check, and the owner's review of AUDIT_PHASE2.md.
+- **Release blocker (audit P1-3 edge, AUDIT_PHASE2 section 3):** the same image registered in two
+  archives under different IDs can still cross through the photo grid and timeline alias path.
+- Gate still open: that blocker, the fast suite's 5 pre-existing upload-pause failures, the repo's
+  production browser check, and the owner's review of AUDIT_PHASE2.md.
+- **Urgent for production regardless of this branch:** `origin/main` serves the other archive's photos
+  from the root/Rhodes photo grid's later pages (bare `/api/photos/more`); the fix is on this branch.
 
 Ready, offline only (no production surface yet): fixture environment and both browser harnesses;
 chronology repairs; detection-recall and color-check scripts.

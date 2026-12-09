@@ -39,7 +39,7 @@ resolves its finding (section 2).
 | 1 | Resolved | Sentinel carries `/c/rhodes`; bare endpoint scoped | Test now also requires the Rhodes result, not just absence |
 | 2 | Partly | Root `/photos` still unscoped when the default row is missing; a cold client failure gives 500 on `/timeline` | `/photos` and its bare `/api/photos/more` now use the same resolver (this also closes a pre-existing production leak: the root photo grid's later pages came from an unscoped bare endpoint); a 500 during a database outage is pre-existing behaviour of every page and does not leak data (left as is) |
 | 3 | Partly | The resolver still received alias-expanded membership from `_get_community_photo_ids` | New `_get_community_registry_photo_ids` returns raw membership (cached only alongside the same membership result); test proves the hash alias is excluded. Note: storage serves photos by basename from one flat folder, so two different photos cannot share a basename there |
-| 4 | Partly | ID prefix + exact dates joinable via tracked data; ledger hashes joinable; UX receipts kept person URLs; history keeps the name | Row and mention withheld entirely; ledger has no photo references; receipts use `/person/<id>`, `/photo/<id>`. The archive's own tracked `data/identities.json` on main records this person with a death date (14 Dec 2012), so she is documented as deceased and the facts were already public; pushed history was not rewritten |
+| 4 | Partly | ID prefix + exact dates joinable via tracked data; ledger hashes joinable; UX receipts kept person URLs; history keeps the name | Row and mention withheld entirely; ledger has no photo references; receipts use `/person/<id>`, `/photo/<id>`. The archive's own tracked data already records a death for this person, so the facts were already public; pushed history was not rewritten |
 | 8 | Partly | `HX-Request: false` still got a fragment; header counted path-less rows | Fragment only when the header equals `true`; header counts renderable photos |
 | 11 | Partly | Copied `DATA_DIR` only in prose | Unchanged; documented as an operator rule |
 | 12-15 | Docs needed one correction | Fixture docstring overstated NULL parity | Docstring now lists loose `eq`, NULL-excluding `neq`, substring `like` |
@@ -51,3 +51,24 @@ resolves its finding (section 2).
 | 21 | Resolved | | |
 | New | Regression | Timeline collection dropdown shrank with active filters | Options come from archive membership, independent of filters |
 | New | Regression | Confirming an unchanged estimate made it an exact "documented" year | Reverted: a person-confirmed estimate stays an estimate with its range, labelled "reviewed by a person" |
+
+## 3. Final narrow check (Codex, third pass on 6e5e8649): REJECT, one P1 edge remains
+
+Resolved: root `/photos` and bare `/api/photos/more` fail closed; batching; the timeline dropdown and
+confirmed-estimate regressions. Confirmed from code: the bare `/api/photos/more` leak exists at
+`bbcb9ff8` and on `origin/main` today (fixed on this branch).
+
+**Still open (blocks release):** P1-3 edge case. If the SAME image file is registered in two archives
+under different IDs (an inbox ID in one, its filename hash as the registry ID in the other), `/photos`,
+its lazy endpoint and the timeline can still admit it through the reverse alias and show the other row's
+metadata. Collections are fixed. Mitigation in practice: photos are stored by basename in one flat
+folder, so the two rows point to one file, and the snapshot has no duplicate basenames. A proper fix
+authorizes each photo-cache entry through all registry rows that map to it (refactor of the photo-grid
+ID handling), with a collision test on all four surfaces.
+
+**Residual privacy items handled after the check:** ledger ordinals removed (rows sorted, not joinable to
+the earlier version); the death-date wording removed; the phase-1 UX receipt now uses route patterns.
+Earlier commits on this branch still contain the earlier versions; history was not rewritten.
+
+Also noted: the structural route test can pass on the resolver's definition alone (weak test); the
+browser check's photo-rendered and no-match conditions are coarse.
