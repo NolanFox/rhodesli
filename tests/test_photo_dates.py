@@ -239,3 +239,17 @@ def test_fractional_range_bounds_are_rejected():
 
     assert parse_range([1920.1, 1930.9]) is None and parse_range([1920.0, 1930.0]) == (1920, 1930)
     assert age_year({}, {"best_year_estimate": 1925, "probable_range": [1920.1, 1930.9]}) is None
+
+
+@pytest.mark.parametrize(
+    "raw,low,high",
+    [("2010’s", 2010, 2019), ("2010s", 2010, 2019), ("between 1999 and 2001", 1999, 2001)],
+)
+def test_person_entered_digital_era_ranges_stay_documented(raw, low, high):
+    d = resolve_photo_date({"date_taken": raw}, None)
+    assert d.kind == "documented" and (d.low, d.high) == (low, high)
+
+
+def test_digits_ending_in_s_are_not_a_decade():
+    assert date_taken_kind("2013-11-09 151640s") != "documented"
+    assert age_year({"date_taken": "2013-11-09 151640s"}, None) is None

@@ -12,7 +12,8 @@ Production stays on `7c466f1`.
 | `c2309fc9` | Repairs for every `ebfce0b0` finding except the Postgres date round trip | REJECT (two regressions it introduced, a cache race, more surface); `AUDIT_PHASE2.md` section 5 |
 | `e1fae4e1` | Race deny, scoped navigation and event list, admin event setup path, more date formats, role position, fail-closed launcher | REJECT (edge cases and new defects); section 6 |
 | `fb4d0b79` | Failed-build discard, one event ownership rule, strict ranges and clock formats, column-0 role line | REJECT (narrower edge cases, one date regression, Fox event-creation link); section 7 |
-| next commit | Final bounded round (section 7) | FINAL_VERDICT_PENDING |
+| `1258c936` | Final bounded round (`AUDIT_PHASE2.md` section 7) | REJECT: resolved the cache retry race, Fox event creation, launcher, ranges and training precision; three regressions from that round plus new surfaces (section 4) |
+| next commit | Fixes the three regressions only (`2010's` and `between 1999 and 2001` dates, `151640s`, carriage-return role bypass); old-bad/new-good tests | Not independently re-verified; the verification loop was stopped here deliberately (section 4) |
 
 Old-bad/new-good evidence for each repair is in `AUDIT_PHASE2.md` section 4: the new tests run against the
 previous commit's code fail, and pass on the candidate, with each archive's own photo as a control.
@@ -60,24 +61,29 @@ for the first run; the resumed run used the same tools and allowlist).
 
 ## 4. Remaining blockers before any release decision
 
-Release stays on hold. Four rounds of independent verification each found real defects (several
-introduced by the previous round's repairs), so the candidate has not been accepted.
+Release stays on hold. Five rounds of scoped independent verification (Codex `gpt-6.2-sol` high,
+read-only) each returned REJECT. Every round confirmed real repairs and found real defects, several of
+them introduced by the previous round's repairs, and the findings moved to narrower edge cases and new
+surfaces. The loop was stopped before the weekly boundary rather than run as an open-ended tournament.
+Complete list of what the last verification left open:
 
-- PHOTO-API-SCOPE-001 (release blocker per the verifier): read-only `/api/photo/...` GET endpoints are not
-  archive-scoped.
-- IDENTITY-SCOPE-COLLISION-001 (release blocker per the verifier): identity membership comes from
-  alias-expanded photo IDs, so an identity seen only in an ambiguous duplicate counts in both archives.
-- Rendered browser check: DONE on `1258c936` plus the check-script change in the next commit (local JSON
-  mode, iPhone 13 and 1440x900, photo with a known 2013 scan timestamp): positive (timestamp labelled as a
-  file timestamp) and negative (no capture-date field and no "Date:" row shows 2013) both pass; the same
-  check on `bbcb9ff8` fails both halves on both viewports. Screenshots kept outside the repository.
-- Per-request authorization snapshot can race a cache invalidation; single-event reads not paginated.
-- DATE-META-POSTGRES-001: Postgres mode carries no date metadata at all; documented dates and the EXIF tag do
-  not round-trip. Needs an owner-gated schema decision.
-- PHOTO-API-SCOPE-001: read-only `/api/photo/{id}/*` endpoints on bare `/api/` paths are not archive-scoped.
-- Release note: a root-URL share link to a non-default archive's photo now returns 404.
-- Production (read from code on `origin/main`, not observed live): PHOTOS-LAZY-LEAK-PROD-001 and
-  PHOTO-DETAIL-SCOPE-PROD-001 are cross-archive exposures fixed only on this branch.
+| Item | Kind |
+|---|---|
+| PHOTO-API-SCOPE-001: read-only `/api/photo/...` GET endpoints are not archive-scoped | Release blocker (verifier) |
+| IDENTITY-SCOPE-COLLISION-001: identity membership comes from alias-expanded photo IDs, so an identity seen only in an ambiguous duplicate counts in both archives | Release blocker (verifier) |
+| DATE-META-POSTGRES-001: Postgres mode stores no date provenance or EXIF fields | Blocks claiming production date persistence; schema decision needed |
+| Admin Speed Loop can start from another archive's photo and land on a 404 (`person_routes.py` gallery launch target) | Defect, new surface |
+| Event list and identity filter cap `life_events` before archive filtering, so a valid own event can be cut off; single-event link reads not paginated | Defect |
+| Admin events list and detail disagree when a read has no row count (list shows "unassigned", detail 404) | Defect |
+| Authorization uses one per-request snapshot, so a cache invalidation racing a request can use the previous generation | Residual race |
+| Four tests need a writable temp directory and could not run in the verifier's sandbox (they pass locally) | Verification limit |
+
+The rendered browser timestamp check passes on the candidate (receipt below); the verifier asks that the release candidate itself also exercise the refreshed AI
+markup before any release.
+
+Rendered check receipt: local JSON mode, iPhone 13 and 1440x900, a photo with a known 2013 scan
+timestamp. Positive (timestamp labelled as a file timestamp) and negative (no capture-date field and no
+"Date:" row shows 2013) pass on the candidate; the same check fails both halves on `bbcb9ff8`.
 
 ## 5. Inputs for the strategic review (not decisions)
 

@@ -88,3 +88,11 @@ def test_indented_first_line_is_an_example_not_a_declaration():
 @pytest.mark.parametrize("sep", ["\f", "\x0b", " ", "\x85"])
 def test_control_characters_are_rejected(sep):
     assert run(tool(f"{sep}ROLE: coordinator\nDo it.")).returncode == 2  # control char then a role line
+
+
+def test_bare_carriage_return_cannot_hide_a_second_declaration():
+    assert run(tool("ROLE: coordinator\nDo it.\rROLE: independent reviewer")).returncode == 2
+
+
+def test_crlf_prompts_are_accepted():
+    assert run(tool("ROLE: coordinator\r\nDo it.\r\n")).returncode == 0

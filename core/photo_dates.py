@@ -37,7 +37,9 @@ _CLOCK = re.compile(r"(\d{1,2}[:.]\d{2}([:.]\d{2})?\s*([ap]\.?\s?m\.?)?\b|T\d{4,
 _YEAR_RANGE = re.compile(r"^\s*(1[6-9]\d\d|20\d\d)\s*(-|\u2013|to)\s*(1[6-9]\d\d|20\d\d)\s*$", re.I)
 # Person-entered approximate forms that may legitimately carry a digital-era year.
 _HUMAN_FORM = re.compile(
-    r"^\s*(c\.|ca\.?|circa|about|abt\.?|approx\w*\.?|before|bef\.?|after|aft\.?|by|since)(?=[\s\d]|$)|\d0'?s\b", re.I
+    r"^\s*(c\.|ca\.?|circa|about|abt\.?|approx\w*\.?|before|bef\.?|after|aft\.?|by|since|between)(?=[\s\d]|$)"
+    r"|(?<!\d)(1[6-9]|20)\d0'?s\b",
+    re.I
 )
 _ISO_DATE_ONLY = re.compile(r"^\s*(\d{4})[-:/.](\d{1,2})[-:/.](\d{1,2})\s*$")
 _YEAR = re.compile(r"(1[6-9]\d\d|20\d\d)")
@@ -50,7 +52,7 @@ def date_taken_kind(value, photo_meta: dict | None = None) -> str | None:
     """Classify a stored ``date_taken``: "documented", "device_timestamp", "unverified" or None."""
     if value is None or not str(value).strip():
         return None
-    text = str(value).strip()
+    text = str(value).strip().replace("\u2019", "'").replace("\u2018", "'")
     source = ((photo_meta or {}).get("date_taken_source") or "").lower()
     if source == "human":
         return DOCUMENTED

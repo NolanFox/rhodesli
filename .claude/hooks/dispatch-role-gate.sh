@@ -13,7 +13,8 @@ try:
 except Exception:
     print("Dispatch blocked by the model-role gate: unreadable hook input.", file=sys.stderr)
     sys.exit(2)
-if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\x85\u2028\u2029]", prompt):
+prompt = prompt.replace("\r\n", "\n")
+if re.search(r"[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f\x85\u2028\u2029]", prompt):  # incl. a bare carriage return
     print("Dispatch blocked by the model-role gate: unexpected control characters in the prompt.", file=sys.stderr)
     sys.exit(2)
 raw = [ln.rstrip() for ln in prompt.split("\n") if ln.strip()]
