@@ -1,0 +1,6 @@
+PROTOCOL_P4.md frozen
+date: Thu Dec 10 13:42:15 EST 2026
+sha256: 47b6597535a2150ed273771a539afacda9fc2eca03655d5df58daa7582abd78e
+bytes: 9417
+PROTOCOL.md sha256 at this time (unchanged): 0d2fc08cdd01ef4b7a877f569f9374df8f94a3805c4d897db7cc53332d377e30
+state at freeze: no phase-4 sample drawn; no held-out image viewed, annotated, rated or read by anyone.

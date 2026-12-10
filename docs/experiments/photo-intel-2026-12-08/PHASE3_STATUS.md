@@ -3,6 +3,8 @@
 Review branch only. Nothing merged, deployed or woken; no paid API, extra usage or reset redemption.
 Production stays on `7c466f1`.
 
+**Successor (2026-12-10):** [`phase4/CLOSEOUT_DEC10.md`](phase4/CLOSEOUT_DEC10.md) has the archive authorization contract, the independent route matrix, the volume reliability analysis and the partial phase-4 research.
+
 ## 1. Candidate state
 
 | Commit | What | Independent verification |
