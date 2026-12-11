@@ -540,11 +540,10 @@ def _load_annotations() -> dict:
                 _annotations_cache_ts = now
                 return _annotations_cache
             logging.warning("Postgres annotations: Supabase returned None, returning empty (no JSON fallback — AD-232)")
-        except Exception as e:
-            logging.error(f"Postgres annotations load failed, returning empty (no JSON fallback — AD-232): {e}")
-        _annotations_cache = default
-        _annotations_cache_ts = now
-        return _annotations_cache
+        except Exception:
+            logging.error("Postgres annotations load failed, returning empty (no JSON fallback — AD-232)")
+        # An unavailable snapshot cannot be used to decide whether to insert or confirm.
+        return {**default, "unavailable": True}
 
     # JSON mode (DATA_SOURCE=json) — rollback escape hatch only
     ann_path = _main_mod.data_path / "annotations.json"
@@ -563,28 +562,76 @@ def _load_annotations() -> dict:
     return _annotations_cache
 
 
-def _save_annotations(data: dict, *, changed_id=None):
-    """Save annotations atomically + sync to Supabase (AD-135)."""
-    global _annotations_cache
+def _write_annotations_json(data):
     ann_path = _main_mod.data_path / "annotations.json"
     import json as _json
     import tempfile
 
     tmp_fd, tmp_path = tempfile.mkstemp(dir=str(_main_mod.data_path), suffix=".json")
     try:
-        with os.fdopen(tmp_fd, "w") as f:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
             _json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp_path, str(ann_path))
-        _annotations_cache = data
     except Exception:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
+
+
+def _save_annotations(data: dict, *, changed_id=None, previous=None):
+    """Scoped proposals publish only their confirmed key into the current backup."""
+    global _annotations_cache
+    if changed_id is not None:
+        from app import supabase_data
+
+        ann = data["annotations"][changed_id]
+        if ann.get("annotation_id") != changed_id or ann.get("status") not in ("pending", "pending_unverified"):
+            return False
+        if _main_mod.DATA_SOURCE == "postgres":
+            try:
+                if supabase_data.save_pending_annotation(ann, previous) is not True:
+                    return False
+            finally:
+                # A failed transport may still have committed. Never serve a
+                # speculative confirmation or use the backup as a database cache.
+                _invalidate_annotations_cache()
+        elif _main_mod.DATA_SOURCE == "json":
+            if supabase_data.sync_annotations({changed_id: ann}) is False:
+                return False
+        else:
+            return False
+
+        path = _main_mod.data_path / "annotations.json"
+        try:
+            backup = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            backup = {"schema_version": 1, "annotations": {}}
+        if not isinstance(backup, dict) or backup.get("schema_version") != 1:
+            return False
+        if not isinstance(backup.get("annotations"), dict):
+            return False
+        rows = backup["annotations"]
+        if changed_id in rows:
+            existing = rows[changed_id]
+            if not isinstance(existing, dict) or any(
+                existing.get(k) != ann[k] for k in ("target_type", "target_id", "community_id", "community_slug")
+            ):
+                return False
+            if _main_mod.DATA_SOURCE == "json" and existing != previous:
+                return False
+        rows[changed_id] = ann
+        _write_annotations_json(backup)
+        if _main_mod.DATA_SOURCE == "json":
+            _annotations_cache = backup
+        return True
+
+    _write_annotations_json(data)
+    _annotations_cache = data
     # Sync annotations to Supabase (non-blocking on failure)
     try:
         from app.supabase_data import sync_annotations
 
-        sync_annotations({changed_id: data["annotations"][changed_id]} if changed_id else data.get("annotations", {}))
+        sync_annotations(data.get("annotations", {}))
     except Exception as e:
         logging.warning(f"Supabase annotation sync failed (degraded mode): {e}")
 
@@ -1174,10 +1221,13 @@ def _record_confirmation(rows, proposal):
             or row["value"].strip().lower() != proposal["value"].lower()
         ):
             continue
-        confirmations = row.setdefault("confirmations", [])
+        confirmations = row.get("confirmations", [])
+        if not isinstance(confirmations, list) or not all(isinstance(c, dict) for c in confirmations):
+            continue
         author = proposal["submitted_by"]
         if row.get("submitted_by") != author and not any(c.get("by") == author for c in confirmations):
-            confirmations.append({"by": author, "timestamp": proposal["submitted_at"]})
+            extra = {"by": author, "timestamp": proposal["submitted_at"]}
+            rows[key] = {**row, "confirmations": [*confirmations, extra]}
         return key
     return None
 
@@ -1185,10 +1235,18 @@ def _record_confirmation(rows, proposal):
 def _save_proposal(request, proposal, *, deduplicate=False, scope=None):
     """Recheck after the potentially slow read and before touching even a cached row."""
     scope = scope or archive_scope.current_scope()
-    annotations = _main_mod._load_annotations()
+    snapshot = _main_mod._load_annotations()
+    if not isinstance(snapshot, dict) or snapshot.get("unavailable"):
+        return False
+    if not isinstance(snapshot.get("annotations"), dict):
+        return False
+    if _main_mod.DATA_SOURCE == "postgres" and (scope is None or scope.mode != "scoped"):
+        return False
     with archive_scope.mutation_scope(request, target_scope=scope) as authorized:
-        if not authorized:
+        if not authorized or proposal.get("status") not in ("pending", "pending_unverified"):
             return False
+        # Confirmation edits replace their row and list in this private mapping.
+        annotations = {**snapshot, "annotations": snapshot["annotations"].copy()}
         if scope is not None and scope.mode != "open":
             if not _contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
                 return False
@@ -1198,7 +1256,16 @@ def _save_proposal(request, proposal, *, deduplicate=False, scope=None):
             ann_id = proposal["annotation_id"]
             rows[ann_id] = proposal
         if "community_id" in proposal:
-            _main_mod._save_annotations(annotations, changed_id=ann_id)
+            try:
+                if not _main_mod._save_annotations(
+                    annotations, changed_id=ann_id, previous=snapshot["annotations"].get(ann_id)
+                ):
+                    return False
+            except Exception:
+                logging.warning("Could not verify pending annotation persistence")
+                return False
+            if _main_mod.DATA_SOURCE == "json":
+                snapshot["annotations"][ann_id] = rows[ann_id]
         else:
             _main_mod._save_annotations(annotations)
         return True

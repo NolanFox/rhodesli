@@ -235,12 +235,15 @@ class FixtureQuery:
 class FixtureStore:
     def __init__(self, directory: Path):
         self.directory = Path(directory)
+        # A JSON backup created by an app write after connection is not a new
+        # database table. Keep the initial set of fixture inputs fixed.
+        self._inputs = frozenset(self.directory.glob("*.json"))
         self._tables: dict[str, list[dict]] = {}
 
     def rows(self, table: str) -> list[dict]:
         if table not in self._tables:
             path = self.directory / f"{table}.json"
-            self._tables[table] = json.loads(path.read_text()) if path.exists() else []
+            self._tables[table] = json.loads(path.read_text()) if path in self._inputs else []
         return self._tables[table]
 
 

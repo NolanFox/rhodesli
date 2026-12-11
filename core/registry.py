@@ -108,6 +108,70 @@ def _load_surname_variants() -> dict[str, list[str]]:
 
 SCHEMA_VERSION = 1
 
+IDENTITY_ROW_COLUMNS = (
+    "identity_id", "name", "display_name", "state", "anchor_ids", "candidate_ids",
+    "negative_ids", "version_id", "created_at", "updated_at", "merged_into", "metadata",
+    "primary_face_id",
+)
+
+# Only these editable fields can be promoted from the metadata column.
+# In particular, JSON keys cannot override state or ownership columns.
+IDENTITY_METADATA_FIELDS = frozenset({
+    "birth_year", "death_year", "birth_place", "death_place", "birth_date_full",
+    "death_date_full", "gender", "maiden_name", "generation_qualifier", "alternate_names",
+    "relationship_notes", "bio", "name_source", "first_name", "last_name",
+})
+
+
+def project_identity_metadata(identity):
+    """Expose the registry fields carried in JSONB. Keep legacy JSON top-level values."""
+    metadata = identity.get("metadata")
+    if isinstance(metadata, dict):
+        for key in IDENTITY_METADATA_FIELDS.intersection(metadata):
+            identity.setdefault(key, metadata[key])
+        if isinstance(metadata.get("notes"), list):
+            identity.setdefault("notes", metadata["notes"])
+
+
+class IdentityMetadataEdit:
+    """The editable difference between two request snapshots, independent of storage."""
+
+    def __init__(self, before, after):
+        self.fields = {
+            key: after[key] for key in IDENTITY_METADATA_FIELDS.intersection(after)
+            if key not in before or before[key] != after[key]
+        }
+        self.columns = {}
+        if after.get("name") != before.get("name"):
+            self.columns["name"] = after["name"]
+        old_notes, notes = before.get("notes", []), after.get("notes", [])
+        if notes[: len(old_notes)] != old_notes:
+            raise ValueError("Expected an append-only note edit")
+        self.notes = notes[len(old_notes) :]
+        self.updated_at = after.get("updated_at")
+
+    def changes(self, stored):
+        """Merge only this edit into a fresh row and advance its revision, including for notes."""
+        if stored.get("merged_into"):
+            raise ValueError("Identity no longer editable")
+        patch = dict(self.columns)
+        if self.fields or self.notes:
+            metadata = stored.get("metadata")
+            if metadata is not None and not isinstance(metadata, dict):
+                raise ValueError("Invalid stored identity metadata")
+            metadata = {**(metadata or {}), **self.fields}
+            if self.notes:
+                existing = stored.get("notes", metadata.get("notes", []))
+                if not isinstance(existing, list):
+                    raise ValueError("Invalid stored notes")
+                metadata["notes"] = existing + self.notes
+            patch["metadata"] = metadata
+        if patch:
+            patch["version_id"] = (stored.get("version_id") or 0) + 1
+            if self.updated_at:
+                patch["updated_at"] = self.updated_at
+        return patch
+
 
 class IdentityState(Enum):
     """Identity lifecycle states."""
@@ -153,6 +217,7 @@ class IdentityRegistry:
     def __init__(self):
         self._identities: dict[str, dict] = {}
         self._history: list[dict] = []
+        self._persisted_identity_ids: set[str] = set()
 
     def create_identity(
         self,
@@ -1185,6 +1250,17 @@ class IdentityRegistry:
         )
         return previous_state
 
+    def _begin_metadata_edit(self, identity_id):
+        """Remember the pre-edit row once per archive request, never on the shared cache."""
+        from copy import deepcopy
+        from app.archive_scope import current_scope
+
+        scope = current_scope()
+        if scope is not None and scope.mode == "scoped":
+            edits = vars(scope).setdefault("_identity_edits", {})
+            if identity_id not in edits:
+                edits[identity_id] = deepcopy(self._identities[identity_id]), len(self._history)
+
     def rename_identity(
         self,
         identity_id: str,
@@ -1224,6 +1300,7 @@ class IdentityRegistry:
                     f"Merge instead of renaming."
                 )
 
+        self._begin_metadata_edit(identity_id)
         # Auto-parse structured name fields (BE-010)
         parts = new_name.rsplit(" ", 1)
         if len(parts) == 2:
@@ -1285,25 +1362,9 @@ class IdentityRegistry:
             user_source: Who initiated this action
         """
         identity = self._identities[identity_id]
-        valid_keys = {
-            "birth_year",
-            "death_year",
-            "birth_place",
-            "death_place",
-            "birth_date_full",
-            "death_date_full",
-            "gender",
-            "maiden_name",
-            "generation_qualifier",
-            "alternate_names",
-            "relationship_notes",
-            "bio",
-            "name_source",
-            "first_name",
-            "last_name",
-        }
+        self._begin_metadata_edit(identity_id)
         for key, value in metadata.items():
-            if key in valid_keys:
+            if key in IDENTITY_METADATA_FIELDS:
                 identity[key] = value
 
         identity["version_id"] += 1
@@ -1958,11 +2019,7 @@ class IdentityRegistry:
             while True:
                 result = (
                     client.table("identities")
-                    .select(
-                        "identity_id, name, display_name, state, anchor_ids, candidate_ids, "
-                        "negative_ids, version_id, created_at, updated_at, merged_into, metadata, "
-                        "primary_face_id"
-                    )
+                    .select(", ".join(IDENTITY_ROW_COLUMNS))
                     .range(offset, offset + page_size - 1)
                     .execute()
                 )
@@ -2014,13 +2071,9 @@ class IdentityRegistry:
                 metadata = row.get("metadata")
                 if metadata and isinstance(metadata, dict):
                     identity["metadata"] = metadata
-                    # Round-trip notes through metadata.notes (Session 156: notes
-                    # are stored top-level in-memory but only persist via metadata
-                    # JSONB on Supabase since shadow_write doesn't include "notes"
-                    # at the row top-level).
-                    if "notes" in metadata and isinstance(metadata["notes"], list):
-                        identity["notes"] = metadata["notes"]
+                    project_identity_metadata(identity)
                 registry._identities[identity_id] = identity
+                registry._persisted_identity_ids.add(identity_id)
 
             # NOTE: Session 129 removed a legacy override layer here that
             # silently corrupted data by clobbering correct anchor_ids with
@@ -2058,6 +2111,8 @@ class IdentityRegistry:
             registry = cls()
             registry._identities = data["identities"]
             registry._history = data["history"]
+            for identity in registry._identities.values():
+                project_identity_metadata(identity)
         except KeyError as e:
             logger.error(f"IdentityRegistry: missing required key {e} in {path}")
             raise ValueError(f"IdentityRegistry file is missing required key {e} ({path})") from e
@@ -2299,6 +2354,7 @@ class IdentityRegistry:
         if identity_id not in self._identities:
             raise KeyError(f"Identity not found: {identity_id}")
         identity = self._identities[identity_id]
+        self._begin_metadata_edit(identity_id)
         if "notes" not in identity:
             identity["notes"] = []
 

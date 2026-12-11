@@ -265,8 +265,19 @@ async def lifespan(app):
     await shutdown_event()
 
 
+async def _archive_canonical(request):
+    """Keep a configured authority and the original archive on canonical links."""
+    from starlette.datastructures import URL
+
+    prefix = community_url_prefix(getattr(request.state, "community_slug", None))
+    request.canonical = URL(SITE_URL.rstrip("/") + prefix + quote(request.scope["path"])).replace(
+        query=request.scope.get("query_string", b"").decode("latin-1")
+    )
+
+
 app, rt = fast_app(
     pico=False,
+    before=(_archive_canonical,),
     lifespan=lifespan,
     secret_key=SESSION_SECRET,
     same_site="Strict",
@@ -807,15 +818,15 @@ class CommunityMiddleware(BaseHTTPMiddleware):
 
         community = get_community_by_slug(request.state.community_slug)
         request.state.community = community
+        from app import archive_scope
+
+        archive_scope.observe_visibility(request.state.community_slug, community)
 
         # If slug was explicit but community not found, return 404
         if match and community is None:
-            from starlette.responses import HTMLResponse
+            from app.archive_gate import denied
 
-            return HTMLResponse(
-                content=f"<h1>Community not found: {request.state.community_slug}</h1>",
-                status_code=404,
-            )
+            return denied()
 
         response = await call_next(request)
         return response
@@ -939,7 +950,11 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
         if now - _community_ids_cache_ts >= _COMMUNITY_IDS_CACHE_TTL:
             _community_membership_times.clear()
         age = now - _community_membership_times.get(community_id, 0)
-        if 0 <= age < _COMMUNITY_IDS_CACHE_TTL and community_id in _community_photo_ids_cache:
+        if (
+            not archive_scope.refreshing_owners.get()
+            and 0 <= age < _COMMUNITY_IDS_CACHE_TTL
+            and community_id in _community_photo_ids_cache
+        ):
             return _community_photo_ids_cache[community_id]
 
     if not get_supabase_client():
@@ -1772,6 +1787,83 @@ def load_registry():
     return IdentityRegistry()
 
 
+def _merge_identity_json(identity_id, edit, before, events, *, committed=None):
+    """Lock the entire read/merge/replace so unrelated offline edits survive."""
+    import tempfile
+
+    import portalocker
+
+    path = Path(REGISTRY_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with portalocker.Lock(str(path.with_suffix(".lock")), mode="a"):
+        data = {"schema_version": 1, "identities": {}, "history": []}
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != 1 or not isinstance(data.get("identities"), dict):
+            raise ValueError("Unexpected identity registry schema")
+        identities = data["identities"]
+        if identity_id not in identities and committed is not None:
+            # The database representation already includes this note or field edit.
+            row = committed
+        else:
+            row = identities[identity_id] if identity_id in identities else dict(before)
+            if row.get("identity_id", identity_id) != identity_id:
+                raise ValueError("Identity key mismatch")
+            patch = edit.changes(row)
+            if patch and committed is not None:
+                patch["version_id"] = max(patch["version_id"], committed["version_id"])
+            row.update(patch)
+            row.update(edit.fields)
+            if edit.notes:
+                row["notes"] = row["metadata"]["notes"]
+        identities[identity_id] = row
+        data.setdefault("history", []).extend(events)
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            tmp = Path(directory) / path.name
+            with tmp.open("w", encoding="utf-8") as out:
+                json.dump(data, out, ensure_ascii=False)
+                out.flush()
+                os.fsync(out.fileno())
+            tmp.replace(path)
+        return row
+
+
+def _save_scoped_identity(registry, scope, changed_ids):
+    """Called inside mutation_scope for a single notes, rename or metadata edit."""
+    from core.registry import IdentityMetadataEdit, project_identity_metadata
+
+    if not isinstance(changed_ids, (set, frozenset, tuple, list)) or len(changed_ids) != 1:
+        raise ValueError("Expected one identity edit")
+    identity_id = next(iter(changed_ids))
+    pending = getattr(scope, "_identity_edits", {}).pop(identity_id, None)
+    if pending is None:
+        raise RuntimeError("Missing identity edit snapshot")
+    before, start = pending
+    events = [e for e in registry._history[start:] if e.get("identity_id") == identity_id]
+    try:
+        edit = IdentityMetadataEdit(before, registry._identities[identity_id])
+        if DATA_SOURCE == "postgres":
+            from app.supabase_data import write_scoped_identity
+
+            initial = None if identity_id in registry._persisted_identity_ids else before
+            saved = write_scoped_identity(identity_id, edit, initial=initial)
+            registry._persisted_identity_ids.add(identity_id)
+            try:
+                _merge_identity_json(identity_id, edit, before, events, committed=saved)
+            except Exception:
+                logging.warning("Identity saved, but the local backup could not be updated")
+        elif DATA_SOURCE == "json":
+            saved = _merge_identity_json(identity_id, edit, before, events)
+            project_identity_metadata(saved)
+        else:
+            raise ValueError("Unknown identity storage mode")
+    except Exception:
+        registry._identities[identity_id] = before
+        registry._history[start:] = [e for e in registry._history[start:] if e.get("identity_id") != identity_id]
+        raise RuntimeError("Identity save failed. Reload and retry.") from None
+    registry._identities[identity_id] = saved
+
+
 def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
     """Save registry with atomic write + sync to Supabase (AD-135).
 
@@ -1789,12 +1881,27 @@ def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
         changed_ids: Optional set/list of identity IDs that were modified.
             When provided, only these identities are written to Supabase
             instead of the full batch (~3400 identities). FB-069 performance fix.
+            A scoped archive request must supply one ID. Its edit is committed
+            synchronously and a failed write raises before any backup or success response.
     """
     global _registry_cache, _registry_cache_key, _registry_cache_ts
-    # Repopulate cache with the registry we just saved (avoid redundant reload)
-    _registry_cache = registry
-    _registry_cache_ts = time.time()
-    # Keep cache_key — it will match on next load
+    from app.archive_scope import current_scope
+
+    scope = current_scope()
+    scoped = scope is not None and scope.mode == "scoped"
+    if scoped:
+        # Never publish a partial request snapshot as the whole registry.
+        try:
+            _save_scoped_identity(registry, scope, changed_ids)
+        finally:
+            _registry_cache = None
+            _registry_cache_key = None
+            _registry_cache_ts = 0.0
+    else:
+        # Repopulate cache with the registry we just saved (avoid redundant reload)
+        _registry_cache = registry
+        _registry_cache_ts = time.time()
+        # Keep cache_key — it will match on next load
 
     # Clear face-identity lookup cache so get_identity_for_face() rebuilds it
     # from the updated _identities dict. Without this, merges/tags appear to
@@ -1843,6 +1950,9 @@ def save_registry(registry, confirmed_identity_info=None, changed_ids=None):
     global _community_identity_ids_cache, _community_ids_cache_ts
     _community_identity_ids_cache = {}
     _community_ids_cache_ts = 0.0
+
+    if scoped:
+        return True
 
     # JSON backup in background thread (Postgres is source of truth — PRD-051).
     # Session 134 perf fix: serialize to JSON string synchronously (cheap) instead
@@ -3340,11 +3450,20 @@ def load_photo_registry():
 
 def _save_photo_metadata_json(changes):
     """Merge into the current local index without replaying cached photos or face links."""
+    import fcntl
+
+    path = data_path / "photo_index.json"
+    # Lock a stable sibling. Atomic replacement changes the index inode.
+    with path.with_suffix(".json.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        _merge_photo_metadata_json(path, changes)
+
+
+def _merge_photo_metadata_json(path, changes):
     import tempfile
 
     from core.photo_registry import validate_photo_entry
 
-    path = data_path / "photo_index.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("Unexpected photo index schema")
@@ -3365,29 +3484,42 @@ def save_photo_registry(registry, *, changed_ids=None):
     An empty selection does nothing. Omitting changed_ids retains the full
     registry save, including its JSON backup and face mappings.
     """
-    global _photo_registry_cache
+    global _photo_registry_cache, _photo_cache, _photo_id_aliases
     if changed_ids is not None:
         if not isinstance(changed_ids, (set, frozenset, list, tuple)):
             raise TypeError("Expected a collection of photo IDs")
-        changes = {}
-        for pid in changed_ids:
-            if not isinstance(pid, str) or not pid or pid not in registry._photos:
+        selected = {
+            pid for pid in changed_ids if isinstance(pid, str) and pid and pid in registry._photos
+        }
+        try:
+            if any(not isinstance(pid, str) or pid not in selected for pid in changed_ids):
                 raise ValueError("Unknown or invalid photo ID")
-            changes[pid] = {
-                key: value
-                for key, value in registry._photos[pid].items()
-                if key not in ("photo_id", "face_ids", "face_count")
-            }
-        if not changes:
-            return
-        if DATA_SOURCE == "postgres":
-            from app.supabase_data import write_photo_metadata_batch
+            changes = {pid: fields for pid in selected if (fields := registry.metadata_patch(pid))}
+            if not changes:
+                return
+            if DATA_SOURCE == "postgres":
+                from app.supabase_data import write_photo_metadata_batch
 
-            write_photo_metadata_batch(changes)
-        elif DATA_SOURCE == "json":
-            _save_photo_metadata_json(changes)
-        else:
-            raise ValueError("Unknown photo storage mode")
+                write_photo_metadata_batch(changes)
+            elif DATA_SOURCE == "json":
+                _save_photo_metadata_json(changes)
+            else:
+                raise ValueError("Unknown photo storage mode")
+        except Exception as exc:
+            registry.finish_metadata_edits(selected, committed=False)
+            if _photo_registry_cache is registry:
+                _photo_registry_cache = _photo_cache = _photo_id_aliases = None
+            from app.archive_scope import current_scope
+
+            if current_scope() is not None:
+                from starlette.exceptions import HTTPException
+
+                raise HTTPException(503, "Photo metadata could not be saved") from exc
+            raise
+
+        registry.finish_metadata_edits(changes, committed=True)
+        if _photo_registry_cache is registry:
+            _photo_cache = _photo_id_aliases = None
         return
 
     _photo_registry_cache = registry

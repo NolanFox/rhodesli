@@ -3,7 +3,7 @@ Storage abstraction for photos and face crops.
 
 Supports two modes:
 - Local mode (default): serves from filesystem via app routes
-- R2 mode: returns Cloudflare R2 public URLs
+- R2 mode: keeps restricted archive media on gated app routes
 
 Local development uses local mode by default. Production uses R2 mode
 when STORAGE_MODE=r2 and R2_PUBLIC_URL are set.
@@ -52,9 +52,23 @@ def media_scope(scope):
         _media_scope.reset(token)
 
 
-def _archive_path(key: str, local: str) -> str | None:
-    # Keep request-local links inside the originating archive. Never generate a direct
-    # object URL for an unpublished asset or for a different archive.
+def _anonymous_media(community: dict) -> bool:
+    """An object link can be reused without the current viewer's session."""
+    from app.archive_visibility import visible
+
+    if not community.get("slug"):
+        return False
+    if "privacy" not in community:
+        # Only the offline JSON archive can rely on the schema default.
+        from app.archive_scope import database_required
+
+        if database_required():
+            return False
+    return visible(community, None, "/photos/{filename:path}")
+
+
+def _archive_path(key: str | None, local: str) -> str | None:
+    """Return the gated path unless a direct object link is safe in this request."""
     import sys
 
     module = sys.modules.get("app.archive_scope")
@@ -63,12 +77,17 @@ def _archive_path(key: str, local: str) -> str | None:
         scope = _media_scope.get()
     if scope is None:  # Standalone storage callers have no HTTP request.
         return None
-    if is_r2_mode() and scope.media(key):
-        return None
-    if scope.mode == "open":
+    community = scope.community if isinstance(scope.community, dict) else {}
+    if is_r2_mode():
+        # Temporary uploads have no registered archive key. Their direct
+        # previews are available only to the unscoped local tools.
+        published = scope.mode == "open" if key is None else scope.media(key)
+        if published and _anonymous_media(community):
+            return None
+    slug = community.get("slug")
+    if scope.mode == "open" or not slug or slug == "rhodes":
         return local
-    slug = (scope.community or {}).get("slug", "rhodes")
-    return ("" if slug == "rhodes" else f"/c/{slug}") + local
+    return f"/c/{slug}{local}"
 
 
 def get_photo_url(photo_path: str) -> str:
@@ -226,7 +245,8 @@ def download_bytes_from_r2(key: str) -> bytes | None:
 
 
 def get_upload_url(upload_key: str) -> str:
-    """Get the public URL for an upload key."""
+    """Get an upload preview URL without bypassing archive restrictions."""
     if is_r2_mode() and R2_PUBLIC_URL:
-        return f"{R2_PUBLIC_URL}/{quote(upload_key)}"
+        local = f"/uploads/{quote(upload_key.removeprefix('uploads/'))}"
+        return _archive_path(None, local) or f"{R2_PUBLIC_URL}/{quote(upload_key)}"
     return f"/uploads/{quote(upload_key)}"

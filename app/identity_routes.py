@@ -3221,6 +3221,14 @@ def get(identity_id: str, request=None):
     return _main_mod.name_display(identity_id, identity.get("name"), nav_prefix=_nav_prefix_from_request(request))
 
 
+def _profile_edit_error(message: str, status_code: int) -> Response:
+    return Response(
+        to_xml(_main_mod.toast(message, "error")),
+        status_code=status_code,
+        headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
+    )
+
+
 @rt("/api/identity/{identity_id}/rename")
 def post(identity_id: str, name: str = "", sess=None, request=None):
     """Rename an identity. Requires admin."""
@@ -3268,8 +3276,13 @@ def post(identity_id: str, name: str = "", sess=None, request=None):
         with mutation_scope(identities=(identity_id,)) as permitted:
             if not permitted:
                 return Response(status_code=404)
-            previous_name = registry.rename_identity(identity_id, name, user_source="web")
-            _main_mod.save_registry(registry, changed_ids={identity_id})
+            try:
+                previous_name = registry.rename_identity(identity_id, name, user_source="web")
+            except ValueError:
+                # The registry's duplicate-name error includes another identity's ID.
+                return _profile_edit_error("That name is unavailable. Choose a different name.", 400)
+            if _main_mod.save_registry(registry, changed_ids={identity_id}) is False:
+                return _profile_edit_error("Could not save the profile. Please try again.", 503)
         user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
         _main_mod.log_user_action(
             "RENAME_IDENTITY",
@@ -3287,18 +3300,8 @@ def post(identity_id: str, name: str = "", sess=None, request=None):
             new_value={"name": name},
             metadata={"route": "rename"},
         )
-    except ValueError as e:
-        return Response(
-            to_xml(_main_mod.toast(str(e), "error")),
-            status_code=400,
-            headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
-        )
-    except Exception as e:
-        return Response(
-            to_xml(_main_mod.toast(f"Rename failed: {str(e)}", "error")),
-            status_code=500,
-            headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
-        )
+    except Exception:
+        return _profile_edit_error("Rename failed. Please try again.", 500)
 
     # Return updated name display + success toast
     return (
@@ -3312,27 +3315,55 @@ def post(identity_id: str, name: str = "", sess=None, request=None):
 # =============================================================================
 
 
-@rt("/api/identity/{identity_id}/notes")
-def get(identity_id: str, request=None):
-    """Get notes for an identity and show the notes panel."""
-    try:
-        registry = _main_mod.load_registry()
-        notes = registry.get_notes(identity_id)
-    except KeyError:
-        return P("Identity not found.", cls="text-red-400 text-sm")
+def _note_provenance(scope):
+    """Only a verified archive can label a note. Local JSON retains its original shape."""
+    if scope.mode == "open":
+        return {}
+    if scope.mode != "scoped" or not isinstance(scope.community, dict):
+        return None
+    cid, slug = scope.community.get("id"), scope.community.get("slug")
+    if not all(isinstance(value, str) and value.strip() for value in (cid, slug)):
+        return None
+    return {"community_id": cid, "community_slug": slug}
 
-    note_items = [
-        Div(
-            P(n["text"], cls="text-sm text-slate-200"),
+
+def _note_visible(note, provenance):
+    if not isinstance(note, dict) or not isinstance(note.get("text"), str):
+        return False
+    if not provenance:
+        return "community_id" not in note and "community_slug" not in note
+    # Sharing a person never establishes the origin of an untagged note.
+    return all(note.get(key) == value for key, value in provenance.items())
+
+
+def _notes_panel(identity_id, notes, provenance, request):
+    """Render the same public fields on initial load and after an admin adds a note."""
+    import re
+
+    note_items = []
+    for note in reversed(notes if isinstance(notes, list) else []):
+        if not _note_visible(note, provenance):
+            continue
+        # Login emails stay private. Preserve plain bylines on legacy local notes.
+        author = note.get("author")
+        if provenance or not isinstance(author, str) or "@" in author:
+            author = ""
+        text = re.sub(r"(?<!\S)\S+@\S+", "[email removed]", note["text"])
+        timestamp = note.get("timestamp")
+        date = timestamp[:10] if isinstance(timestamp, str) else ""
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            date = ""
+        note_items.append(
             Div(
-                Span(n.get("author", ""), cls="text-sm sm:text-xs text-slate-500"),
-                Span(n.get("timestamp", "")[:10], cls="text-sm sm:text-xs text-slate-500 ml-2"),
-                cls="flex items-center mt-1",
-            ),
-            cls="p-2 bg-slate-700 rounded mb-1",
+                P(text, cls="text-sm text-slate-200"),
+                Div(
+                    Span(author, cls="text-sm sm:text-xs text-slate-500") if author else None,
+                    Span(date, cls="text-sm sm:text-xs text-slate-500"),
+                    cls="flex items-center gap-2 mt-1",
+                ),
+                cls="p-2 bg-slate-700 rounded mb-1",
+            )
         )
-        for n in reversed(notes)  # Newest first
-    ]
 
     nav_prefix = _nav_prefix_from_request(request)
 
@@ -3364,6 +3395,22 @@ def get(identity_id: str, request=None):
 
 
 @rt("/api/identity/{identity_id}/notes")
+def get(identity_id: str, request=None):
+    """Get notes for an identity and show the notes panel."""
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
+    provenance = _note_provenance(scope)
+    if provenance is None or not scope.identity(identity_id):
+        return Response(status_code=404)
+    try:
+        notes = _main_mod.load_registry().get_notes(identity_id)
+    except KeyError:
+        return P("Identity not found.", cls="text-red-400 text-sm")
+    return _notes_panel(identity_id, notes, provenance, request)
+
+
+@rt("/api/identity/{identity_id}/notes")
 def post(identity_id: str, text: str = "", sess=None, request=None):
     """Add a note to an identity. Requires admin."""
     denied = _main_mod._check_admin(sess)
@@ -3380,61 +3427,36 @@ def post(identity_id: str, text: str = "", sess=None, request=None):
         if user:
             user_email = user.email
 
-    try:
-        registry = _main_mod.load_registry()
-        from app.archive_scope import mutation_scope
+    from app.archive_scope import mutation_scope, scope_for
 
-        with mutation_scope(identities=(identity_id,)) as permitted:
-            if not permitted:
+    scope = scope_for(request)
+    try:
+        with mutation_scope(target_scope=scope, identities=(identity_id,)) as permitted:
+            provenance = _note_provenance(scope)
+            if not permitted or provenance is None:
                 return Response(status_code=404)
-            registry.add_note(identity_id, text, author=user_email)
-            _main_mod.save_registry(registry, changed_ids={identity_id})
+            registry = _main_mod.load_registry()
+            # add_note returns the appended dict. Tag it before either store sees it.
+            note = registry.add_note(identity_id, text, author=user_email)
+            note.update(provenance)
+            saved = False
+            try:
+                # Local JSON saves have no return value.
+                saved = _main_mod.save_registry(registry, changed_ids={identity_id}) is not False
+            finally:
+                if not saved:
+                    # A failed write must not leave this append in the shared panel cache.
+                    notes = registry.get_notes(identity_id)
+                    if notes and notes[-1] is note:
+                        notes.pop()
+            if not saved:
+                return Response("Failed to add note.", status_code=503)
     except KeyError:
         return _main_mod.toast("Identity not found.", "error")
-    except Exception as e:
-        return _main_mod.toast(f"Failed to add note: {e}", "error")
+    except Exception:
+        return Response("Failed to add note.", status_code=503)
 
-    # Re-render the notes panel
-    notes = registry.get_notes(identity_id)
-    note_items = [
-        Div(
-            P(n["text"], cls="text-sm text-slate-200"),
-            Div(
-                Span(n.get("author", ""), cls="text-sm sm:text-xs text-slate-500"),
-                Span(n.get("timestamp", "")[:10], cls="text-sm sm:text-xs text-slate-500 ml-2"),
-                cls="flex items-center mt-1",
-            ),
-            cls="p-2 bg-slate-700 rounded mb-1",
-        )
-        for n in reversed(notes)
-    ]
-
-    nav_prefix = _nav_prefix_from_request(request)
-
-    return Div(
-        H5("Notes", cls="text-sm font-semibold text-slate-300 mb-2"),
-        Div(*note_items),
-        Form(
-            Input(
-                type="text",
-                name="text",
-                placeholder="Add a note...",
-                cls="w-full px-4 py-3 sm:px-2 sm:py-1.5 text-sm bg-slate-800 border border-slate-600 text-white rounded "
-                "focus:outline-none focus:ring-1 focus:ring-indigo-400 placeholder-slate-500",
-                required=True,
-            ),
-            Button(
-                "Add",
-                type="submit",
-                cls="mt-1 px-3 py-1 text-sm sm:text-xs bg-indigo-600 text-white rounded hover:bg-indigo-500",
-            ),
-            hx_post=f"{nav_prefix}/api/identity/{identity_id}/notes",
-            hx_target=f"#notes-{identity_id}",
-            hx_swap="innerHTML",
-            cls="mt-2",
-        ),
-        id=f"notes-{identity_id}",
-    )
+    return _notes_panel(identity_id, registry.get_notes(identity_id), provenance, request)
 
 
 @rt("/api/identity/{identity_id}/metadata-form")
@@ -3625,39 +3647,8 @@ def post(
     if denied:
         return denied
 
-    # Handle display name rename separately (it's stored as identity "name", not metadata)
-    renamed = False
-    if display_name.strip():
-        try:
-            registry = _main_mod.load_registry()
-            from app.archive_scope import mutation_scope
-
-            with mutation_scope(identities=(identity_id,)) as permitted:
-                if not permitted:
-                    return Response(status_code=404)
-                previous_name = registry.rename_identity(identity_id, display_name.strip(), user_source="admin_web")
-                _main_mod.save_registry(registry, changed_ids={identity_id})
-            user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-            _main_mod.log_user_action(
-                "RENAME_IDENTITY",
-                identity_id=identity_id,
-                previous_name=previous_name or "",
-                new_name=display_name.strip(),
-                admin=user.email if user else "admin",
-                source="admin_web",
-            )
-            _log_audit(
-                "rename",
-                entity_id=identity_id,
-                user_email=user.email if user else None,
-                old_value={"name": previous_name},
-                new_value={"name": display_name.strip()},
-                metadata={"route": "metadata"},
-            )
-            renamed = True
-        except KeyError:
-            return _main_mod.toast("Identity not found.", "error")
-
+    display_name = display_name.strip()
+    renamed = bool(display_name)
     metadata = {}
     if birth_year.strip():
         try:
@@ -3685,23 +3676,64 @@ def post(
     if not metadata and not renamed:
         return _main_mod.toast("No changes provided.", "warning")
 
-    try:
-        registry = _main_mod.load_registry() if not renamed else registry
-        if metadata:
-            from app.archive_scope import mutation_scope
+    from contextlib import ExitStack
+    from copy import copy
 
-            with mutation_scope(identities=(identity_id,)) as permitted:
-                if not permitted:
-                    return Response(status_code=404)
+    from app.archive_scope import mutation_scope
+
+    try:
+        # Rename publishes history immediately. Hold both requested permissions
+        # through the single save and check them before either mutator runs.
+        with ExitStack() as guards:
+            if renamed and not guards.enter_context(mutation_scope(identities=(identity_id,))):
+                return Response(status_code=404)
+            if metadata and not guards.enter_context(mutation_scope(identities=(identity_id,))):
+                return Response(status_code=404)
+
+            registry = _main_mod.load_registry()
+            if renamed and metadata:
+                # The loaded registry is shared. Stage the edited row and history
+                # so a rejected name cannot leave a bio in the live cache.
+                registry = copy(registry)
+                registry._identities = registry._identities.copy()
+                registry._identities[identity_id] = registry.get_identity(identity_id)
+                registry._history = registry._history.copy()
+            if metadata:
                 registry.set_metadata(identity_id, metadata, user_source="admin_web")
-                _main_mod.save_registry(registry, changed_ids={identity_id})
+            if renamed:
+                try:
+                    previous_name = registry.rename_identity(identity_id, display_name, user_source="admin_web")
+                except ValueError:
+                    return _profile_edit_error("That name is unavailable. Choose a different name.", 400)
+            if _main_mod.save_registry(registry, changed_ids={identity_id}) is False:
+                return _profile_edit_error("Could not save the profile. Please try again.", 503)
+
+        if renamed:
+            user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
+            _main_mod.log_user_action(
+                "RENAME_IDENTITY",
+                identity_id=identity_id,
+                previous_name=previous_name or "",
+                new_name=display_name,
+                admin=user.email if user else "admin",
+                source="admin_web",
+            )
+            _log_audit(
+                "rename",
+                entity_id=identity_id,
+                user_email=user.email if user else None,
+                old_value={"name": previous_name},
+                new_value={"name": display_name},
+                metadata={"route": "metadata"},
+            )
+
         # Return updated display with success toast
         identity = registry.get_identity(identity_id)
         display = _main_mod._identity_metadata_display(identity, is_admin=True)
         changes = len(metadata) + (1 if renamed else 0)
         msg = f"Updated ({changes} field{'s' if changes != 1 else ''})."
         if renamed:
-            msg = f'Name set to "{display_name.strip()}". ' + msg
+            msg = f'Name set to "{display_name}". ' + msg
         oob_toast = Div(
             _main_mod.toast(msg, "success"),
             hx_swap_oob="beforeend:#toast-container",
