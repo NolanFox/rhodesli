@@ -138,14 +138,44 @@ class TestSecondaryTableSyncWired:
     """Secondary Supabase tables must have their sync functions called (DATA-015)."""
 
     def test_person_comments_synced_to_supabase(self):
-        """Person comment save path must call sync_person_comment."""
+        """Direct comments require sync. A pending story must reach the annotated record instead."""
+        import ast
         import app.person_routes
 
-        source = inspect.getsource(app.person_routes)
-        assert "sync_person_comment" in source, (
-            "person_routes must call sync_person_comment when saving comments — "
-            "DATA-015: person_comments sync function was dead code"
-        )
+        tree = ast.parse(inspect.getsource(app.person_routes))
+
+        def calls(node):
+            return {
+                part.func.id if isinstance(part.func, ast.Name) else getattr(part.func, "attr", None)
+                for part in ast.walk(node)
+                if isinstance(part, ast.Call)
+            }
+
+        handlers = [
+            fn for fn in tree.body
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant)
+                    and d.args[0].value == "/api/person/{person_id}/comment" for d in fn.decorator_list)
+        ]
+        assert len(handlers) == 1
+        for fn in tree.body:
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            # The existing hide route only changes visibility. It cannot insert a new comment.
+            if any(isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant)
+                   and d.args[0].value == "/api/person/{person_id}/comment/{comment_id}/hide" for d in fn.decorator_list):
+                continue
+            if "_save_person_comments" in calls(fn):
+                assert "sync_person_comment" in calls(fn), (
+                    "person_routes must call sync_person_comment when saving comments — "
+                    "DATA-015: person_comments sync function was dead code"
+                )
+        assert "_save_pending_story" in calls(handlers[0])
+        pending = next(fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "_save_pending_story")
+        assert {"insert", "execute"} <= calls(pending)
+        assert any(isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "table"
+                   and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "annotations"
+                   for node in ast.walk(pending))
 
     def test_birth_year_estimate_synced_to_supabase(self):
         """Birth year accept path must call sync_birth_year_estimate."""

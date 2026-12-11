@@ -9,7 +9,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from fasthtml.common import *
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -2299,70 +2299,170 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
 
 # --- Person Comments API ---
 
-# Rate limit storage for person comments (IP -> list of timestamps)
+# Five submissions per client per hour. Keep one archive's quota private from the others.
 _comment_rate_limit: dict = {}
+
+
+async def valid_story_form(request, person_id):
+    """Validate the original form before FastHTML combines it with implicit inputs."""
+    from starlette.exceptions import HTTPException
+    from app.auth import _check_origin
+
+    fields = {"person_id", "author", "text"}
+    if request.query_params or _check_origin(request) is not None:
+        return False
+    if fields.intersection(request.cookies) or any(k.lower().replace("-", "_") in fields for k in request.headers):
+        return False
+    if request.headers.get("content-type", "").split(";")[0] not in {
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+    }:
+        return False
+    try:
+        await request.body()  # Preserve the body for the downstream request.
+        async with request.form() as form:
+            if not (
+                "text" in form
+                and set(form) <= fields
+                and len(form) == len(form.multi_items())
+                and all(isinstance(v, str) for v in form.values())
+                and form.get("person_id", person_id) == person_id
+                and form["text"].strip()
+                and len(form["text"]) <= 10000
+                and len(form.get("author", "")) <= 200
+            ):
+                return False
+            request.state.story_form = (person_id, form.get("author", ""), form["text"])
+            return True
+    except (HTTPException, ValueError, TypeError):
+        return False
+
+
+def _story_target(scope, person_id):
+    """A redirect, candidate alone or an unnamed profile cannot receive a story."""
+    from core.registry import IdentityState
+
+    registry = _main_mod.load_registry()
+    person = registry.get_identity(person_id)
+    name = person.get("name")
+    return (
+        person.get("identity_id") == person_id
+        and not person.get("merged_into")
+        and person.get("state") == IdentityState.CONFIRMED.value
+        and isinstance(name, str)
+        and bool(name.strip())
+        and not name.strip().startswith("Unidentified")
+        and any(scope.face(fid) for fid in registry.get_anchor_face_ids(person_id))
+    )
+
+
+def _save_pending_story(db, proposal):
+    """Insert one annotation. The general snapshot sync upserts and suppresses write failures."""
+    row = {
+        "annotation_id": proposal["annotation_id"],
+        "identity_id": proposal["target_id"],
+        "photo_id": None,
+        "type": proposal["type"],
+        "status": proposal["status"],
+        "data": proposal,
+        "updated_at": proposal["submitted_at"],
+    }
+    saved = db.table("annotations").insert(row).execute().data
+    _main_mod._invalidate_annotations_cache()
+    return len(saved) == 1 and all(
+        saved[0].get(key) == row[key] for key in ("annotation_id", "identity_id", "type", "status", "data")
+    )
+
+
+def _comment_limited(request, community_id):
+    import hashlib
+
+    host = request.client.host if request and request.client else ""
+    key = (community_id, hashlib.sha256(host.encode()).hexdigest()[:12])
+    now = datetime.now()
+    cutoff = now - timedelta(hours=1)
+    recent = [stamp for stamp in _comment_rate_limit.get(key, ()) if stamp > cutoff]
+    if len(recent) >= 5:
+        return True
+    _comment_rate_limit[key] = [*recent, now]
+    return False
 
 
 @rt("/api/person/{person_id}/comment")
 def post(person_id: str, author: str = "", text: str = "", sess=None, request=None):
-    """Submit a comment on a person page. No login required. Rate limited."""
-    if not text.strip():
-        return Div(P("Please enter a comment.", cls="text-amber-400 text-sm py-2"))
+    """Public submission for admin review. Never append to the visible person comments."""
+    from app import archive_contributions, archive_scope, supabase_data
+    from app.archive_account import has_account
+    from app.archive_gate import denied
 
-    # Rate limiting: max 5 comments per IP per hour
-    import hashlib as _rl_hashlib
+    scope = archive_scope.scope_for(request)
+    if scope.mode == "open" and _main_mod.DATA_SOURCE == "json":
+        # The offline form still targets this fragment. It has no archive or moderation store.
+        if not isinstance(text, str) or not text.strip():
+            return Div(P("Please enter a comment.", cls="text-amber-400 text-sm py-2"))
+        if _comment_limited(request, None):
+            return Div(P("Please wait before submitting another comment.", cls="text-amber-400 text-sm py-2"))
+        return Div(P("Stories require a connected archive. Nothing was saved.", cls="text-amber-400 text-sm py-2"))
 
-    client_ip = ""
-    if request:
-        client_ip = getattr(request.client, "host", "") if request.client else ""
-    ip_hash = _rl_hashlib.sha256(client_ip.encode()).hexdigest()[:12] if client_ip else "unknown"
-    now = datetime.now()
-    cutoff = now - timedelta(hours=1)
-    _comment_rate_limit[ip_hash] = [t for t in _comment_rate_limit.get(ip_hash, []) if t > cutoff]
-    if len(_comment_rate_limit.get(ip_hash, [])) >= 5:
-        return Div(P("Please wait before submitting another comment.", cls="text-amber-400 text-sm text-center py-4"))
-    _comment_rate_limit.setdefault(ip_hash, []).append(now)
+    if (
+        scope.mode != "scoped"
+        or scope is not archive_scope.current_scope()
+        or _main_mod.DATA_SOURCE != "postgres"
+        or getattr(request.state, "story_form", None) != (person_id, author, text)
+    ):
+        return denied()
+    community = scope.community or {}
+    cid, slug = community.get("id"), community.get("slug")
+    if not isinstance(cid, str) or not cid.strip() or not slug or slug != request.state.community_slug:
+        return denied()
 
-    comments_data = _main_mod._load_person_comments()
-    if person_id not in comments_data.get("comments", {}):
-        comments_data.setdefault("comments", {})[person_id] = []
-
-    comment = {
-        "id": str(uuid.uuid4())[:8],
+    user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
+    signed_in = has_account(user) and isinstance(user.email, str) and "@" in user.email
+    proposal = {
+        **archive_contributions.provenance(scope),
+        "annotation_id": str(uuid.uuid4()),
+        "target_type": "identity",
+        "target_id": person_id,
+        "type": "story",
+        "value": text.strip(),
         "author": author.strip() or "Anonymous",
-        "text": text.strip(),
-        "timestamp": datetime.now().isoformat(),
-        "status": "visible",
+        "submitted_by": user.email if signed_in else "anonymous",
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "status": "pending" if signed_in else "pending_unverified",
+        "reviewed_by": None,
+        "reviewed_at": None,
     }
-    comments_data["comments"][person_id].append(comment)
-    _main_mod._save_person_comments(comments_data)
+    if signed_in:
+        proposal["user_id"] = user.id
 
-    # Session 105b: Sync comment to Supabase (was DATA-015 dead code)
     try:
-        from app.supabase_data import sync_person_comment
-
-        sync_person_comment(person_id, text.strip(), author=author.strip() or "Anonymous")
-    except Exception as e:
-        logging.error(f"Supabase person comment sync failed for {person_id}: {e}")
-
-    # Re-render comments list
-    visible = [c for c in comments_data["comments"][person_id] if c.get("status") == "visible"]
-    items = []
-    for c in visible:
-        date_str = c.get("timestamp", "")[:10]
-        items.append(
-            Div(
-                Div(
-                    Span(c["author"], cls="text-sm font-medium text-slate-300"),
-                    Span(f" · {date_str}", cls="text-sm sm:text-xs text-slate-600") if date_str else None,
-                    cls="flex items-center mb-1",
-                ),
-                P(c["text"], cls="text-sm text-slate-400 leading-relaxed"),
-                cls="py-3 border-b border-slate-800/50 last:border-0",
-                id=f"comment-{c['id']}",
-            )
-        )
-    return Div(*items)
+        # A warm membership cache may predate a transfer. Require the durable owners
+        # to still agree, then exclude local invalidation through the insert.
+        db = supabase_data.get_supabase_client()
+        if db is None:
+            return denied()
+        owners = supabase_data.load_photos_for_community(cid)
+        with archive_scope.write_access() as permitted:
+            if not permitted:
+                return denied()
+            if owners is None or frozenset(owners) != scope.ids:
+                # Subsequent reads must not reuse the membership we just disproved.
+                _main_mod._community_membership_times.pop(cid, None)
+                archive_scope.invalidate()
+                return denied()
+            if not _story_target(scope, person_id):
+                return denied()
+            if not archive_contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
+                return denied()
+            if _comment_limited(request, cid):
+                return Response("Please wait before submitting another comment.", status_code=429)
+            if not _save_pending_story(db, proposal):
+                return denied()
+    except Exception:
+        # Never return or log unreviewed text or database diagnostics.
+        _main_mod.logging.warning("Could not verify pending story submission")
+        return denied()
+    return Response("Thank you. Your story is pending review.", media_type="text/html")
 
 
 @rt("/api/person/{person_id}/comment/{comment_id}/hide")

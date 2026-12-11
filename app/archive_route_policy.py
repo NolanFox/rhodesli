@@ -275,7 +275,6 @@ _allow(
 /api/ml-review/birth-year/{identity_id}/accept
 /api/ml-review/birth-year/{identity_id}/reject
 /api/notifications/create
-/api/person/{person_id}/comment
 /api/person/{person_id}/comment/{comment_id}/hide
 /api/photo/{photo_id}/anchor-compare
 /api/photo/{photo_id}/back-image
@@ -328,6 +327,7 @@ _allow("SCOPED_LIST", "GET", *GRAPH_PATHS)
 _allow("SCOPED_LIST", "GET", "/activity", "/api/onboarding/discover")
 PENDING_PATHS = frozenset(
     [
+        "/api/person/{person_id}/comment",
         "/api/annotations/submit",
         "/api/annotations/guest-submit",
         "/api/annotations/stash-and-login",

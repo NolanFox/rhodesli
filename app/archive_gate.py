@@ -151,7 +151,12 @@ class ArchiveGate(BaseHTTPMiddleware):
             auth = main.is_auth_enabled()
             user = main.get_current_user(request.scope.get("session", {})) if auth else None
             admin = bool(user and user.is_admin)
-            if path in PENDING_PATHS:
+            if path == "/api/person/{person_id}/comment":
+                from app.person_routes import valid_story_form
+
+                if not await valid_story_form(request, params["person_id"]):
+                    return denied()
+            elif path in PENDING_PATHS:
                 from app.archive_contributions import valid_submission
 
                 if not await valid_submission(request, scope, path):
