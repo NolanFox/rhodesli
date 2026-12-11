@@ -44,6 +44,15 @@ def mock_sb_client():
     client = MagicMock()
     # .table().upsert().execute()
     client.table.return_value.upsert.return_value.execute = MagicMock()
+    # Match the default returned representation. Preserve explicit execute errors.
+    upsert = client.table.return_value.upsert
+
+    def echo_upsert(payload, **kwargs):
+        rows = payload if isinstance(payload, list) else [payload]
+        upsert.return_value.execute.return_value.data = rows
+        return upsert.return_value
+
+    upsert.side_effect = echo_upsert
     # .table().insert().execute()
     client.table.return_value.insert.return_value.execute = MagicMock()
     # .table().select().order().limit().execute()
@@ -53,6 +62,7 @@ def mock_sb_client():
     selected = client.table.return_value.select.return_value
     selected.in_.return_value = selected
     selected.order.return_value.range = selected.range
+    selected.order.return_value.gt.return_value = selected.order.return_value
     client.table.return_value.select.return_value.order.return_value.limit.return_value.execute.return_value = (
         result_mock
     )
