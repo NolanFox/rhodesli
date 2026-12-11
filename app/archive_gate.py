@@ -1,0 +1,152 @@
+"""Request boundary for the proposed multi-archive ownership policy."""
+import json
+from urllib.parse import urlencode
+
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import RedirectResponse, Response
+from starlette.routing import Match, Mount
+
+from app import archive_scope, main
+from app.archive_route_policy import POLICY
+
+
+def denied():
+    return Response(status_code=404, headers={"Cache-Control": "private, no-store"})
+
+
+def _match(request):
+    # Use the router's order and parameter converters, including the mounted file server.
+    for route in request.app.routes:
+        match, child = route.matches(request.scope)
+        if match == Match.FULL:
+            method = "MOUNT" if isinstance(route, Mount) else request.method
+            return POLICY.get(("GET" if method == "HEAD" else method, route.path)), route.path, child["path_params"]
+    return None, None, {}
+
+
+def _media(scope, request, path, params):
+    if request.method not in {"GET", "HEAD"}:
+        return False
+    key = request.scope["path"].removeprefix("/").removeprefix("static/")
+    if path == "/photo/{photo_id}/download":
+        if not scope.photo(params["photo_id"]):
+            return False
+        photo = main.get_photo_metadata(params["photo_id"])
+        if not photo:
+            return False
+        key = "photos/" + photo["filename"].rsplit("/", 1)[-1]
+    if any(part in {"", ".", ".."} for part in key.split("/")) or "\\" in key:
+        return False
+    if key.startswith(("photos/", "crops/")):
+        return scope.media(key)
+    # Never fall through to an unrelated dotted image, user upload or data file.
+    return key.endswith((".css", ".js", ".woff", ".woff2", ".ico", ".svg"))
+
+
+def _permitted(scope, name, value, admin):
+    if name in {"photo_id", "prev_id", "next_id"}:
+        return scope.photo(value)
+    if name in {"face_id", "face"}:
+        return scope.face(value)
+    if name in {"identity_id", "context_identity_id", "person_id", "person_a", "person_b", "source_id", "target_id", "neighbor_id"}:
+        return scope.identity(value)
+    if name == "event_id":
+        return scope.event(value, admin=admin)
+    if name == "photo_ids":
+        try:
+            ids = json.loads(value) if isinstance(value, str) else value
+            return isinstance(ids, list) and bool(ids) and all(isinstance(p, str) and scope.photo(p) for p in ids)
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+async def _valid_write(request, scope, admin):
+    # Cache bytes for Starlette's downstream receive before inspecting the form.
+    content_type = request.headers.get("content-type", "").split(";")[0]
+    body = await request.body()
+    if not body:
+        return True
+    try:
+        if content_type == "application/json":
+            fields = (await request.json()).items()
+        elif content_type in {"application/x-www-form-urlencoded", "multipart/form-data"}:
+            fields = (await request.form()).multi_items()
+        else:
+            return False
+        return all(_permitted(scope, k, v, admin) for k, v in fields)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+class ArchiveGate(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        category, path, params = _match(request)
+        if path is None:
+            return await call_next(request)
+        if category is None:
+            return denied()
+        if category == "PUBLIC_NO_ARCHIVE_DATA":
+            return await call_next(request)
+        if category == "TOKEN":
+            if getattr(request.state, "community_prefixed", False):
+                return denied()
+            return await call_next(request)  # existing bearer check remains mandatory
+        scope = archive_scope.scope_for(request)
+        if category == "MEDIA":
+            if not _media(scope, request, path, params):
+                if path == "/photo/{photo_id}/download":
+                    return Response("Photo not found", status_code=404, headers={"Cache-Control": "no-store"})
+                return denied()
+        elif scope.mode == "open":
+            return await call_next(request)
+        elif scope.mode == "deny" and category == "SCOPED_LIST":
+            if path in {"/collections", "/collection/{slug}"} and scope.ids:
+                from app.browse_routes import _scope_is_configured
+                from app.supabase_data import get_supabase_client
+                if not _scope_is_configured() and get_supabase_client() is None:
+                    return await call_next(request)  # local index fallback still filters raw owners
+
+            return Response("<main><h1>Archive unavailable</h1></main>", media_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+        elif scope.mode == "deny" or category == "DENY":
+            return denied()
+        else:
+            auth = main.is_auth_enabled()
+            user = main.get_current_user(request.scope.get("session", {})) if auth else None
+            admin = bool(user and user.is_admin)
+            if category == "MUTATION" and not admin:
+                return Response(status_code=403 if user else 401)
+            # A login-free local preview may exercise the read-only setup view.
+            setup = admin or (not auth and category != "MUTATION" and not main.os.getenv("SUPABASE_URL"))
+            scope.event_setup = setup
+            for key, value in params.items():
+                if not _permitted(scope, key, value, setup):
+                    if admin and path == "/person/{person_id}" and not request.state.community_prefixed:
+                        from app.person_routes import _detect_person_community
+                        other = _detect_person_community(value)
+                        if other and other != "rhodes":
+                            qs = request.scope["query_string"].decode("latin-1")
+                            return RedirectResponse(f"/c/{other}/person/{value}" + ("?" + qs if qs else ""), 302)
+                    return denied()
+            query = request.query_params.multi_items()
+            if any(not _permitted(scope, k, v, setup) for k, v in query if v):
+                # A foreign navigation hint must not break an otherwise accessible photo.
+                if path not in {"/photo/{photo_id}", "/photo/{photo_id}/partial"}:
+                    return denied()
+                keep = {"sort_by", "seq", "from_compare"}
+                request.scope["query_string"] = urlencode([(k, v) for k, v in query if k in keep]).encode()
+            if category == "MUTATION" and not await _valid_write(request, scope, admin):
+                return denied()
+
+        token = archive_scope._active.set(scope)
+        try:
+            if scope.generation != archive_scope._generation:
+                return Response(status_code=503, headers={"Retry-After": "1"})
+            response = await call_next(request)
+            if request.method in {"GET", "HEAD"} and scope.generation != archive_scope._generation:
+                return Response(status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"})
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        finally:
+            archive_scope._active.reset(token)

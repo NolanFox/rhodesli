@@ -160,7 +160,7 @@ def _life_events_section(person_id: str, nav_prefix: str = ""):
     return person_events_section(person_id, nav_prefix=nav_prefix)
 
 
-def _person_comments_section(person_id: str, is_admin: bool = False):
+def _person_comments_section(person_id: str, is_admin: bool = False, nav_prefix: str = ""):
     """Build the comments section for person pages."""
     comments_data = _main_mod._load_person_comments()
     person_comments = comments_data.get("comments", {}).get(person_id, [])
@@ -177,7 +177,7 @@ def _person_comments_section(person_id: str, is_admin: bool = False):
         if is_admin:
             hide_btn = Button(
                 "Hide",
-                hx_post=f"/api/person/{person_id}/comment/{c.get('id', '')}/hide",
+                hx_post=f"{nav_prefix}/api/person/{person_id}/comment/{c.get('id', '')}/hide",
                 hx_target=f"#comment-{c.get('id', '')}",
                 hx_swap="outerHTML",
                 cls="text-sm sm:text-xs text-rose-400 hover:text-rose-300 ml-2",
@@ -223,7 +223,7 @@ def _person_comments_section(person_id: str, is_admin: bool = False):
             type="submit",
             cls="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded-lg transition-colors",
         ),
-        hx_post=f"/api/person/{person_id}/comment",
+        hx_post=f"{nav_prefix}/api/person/{person_id}/comment",
         hx_target="#person-comments-list",
         hx_swap="innerHTML",
     )
@@ -262,6 +262,11 @@ def public_person_page(
     (PRD-065): OG/title framing is photo-centric and og:url points at the
     /person/<id>/photos path. The gallery + viewer are otherwise identical.
     """
+    from app.archive_scope import scope_for
+    from app.browse_routes import visible_face_entries, visible_photo_for_face, visible_photos_for_faces
+
+    scope = scope_for(None)
+    unscoped = scope.mode == "open"
     registry = _main_mod.load_registry()
     nav_prefix = _main_mod.community_url_prefix(community_slug)
     try:
@@ -373,7 +378,7 @@ def public_person_page(
     state = identity.get("state", "INBOX")
     is_state_confirmed = state == "CONFIRMED"
     is_confirmed = is_state_confirmed and not display_name.startswith("Unidentified")
-    target_proposals = _main_mod._get_proposal_targets_for_identity(person_id) if is_admin else []
+    target_proposals = _main_mod._get_proposal_targets_for_identity(person_id) if is_admin and unscoped else []
     similar_container_id = f"person-similar-{person_id}"
 
     def _person_photo_href(photo_id: str) -> str:
@@ -381,15 +386,12 @@ def public_person_page(
             return "#"
         return f"{nav_prefix}/photo/{photo_id}?identity_id={person_id}&sort_by={sort_by}"
 
-    # Get all face IDs for this person
-    anchor_ids = identity.get("anchor_ids", [])
-    candidate_ids = identity.get("candidate_ids", [])
-    all_face_ids = anchor_ids + candidate_ids
+    # Only the current archive's evidence can affect the hero, share card, dates or gallery.
+    all_face_ids = visible_face_entries(identity, scope)
     face_id_strings = [f if isinstance(f, str) else f.get("face_id", "") for f in all_face_ids]
 
     # Get photos where this person appears
-    photo_reg = _main_mod.load_photo_registry()
-    photo_ids = photo_reg.get_photos_for_faces(face_id_strings)
+    photo_ids = visible_photos_for_faces(face_id_strings, scope)
     crop_files = _main_mod.get_crop_files()
 
     # Get best face crop for avatar
@@ -402,6 +404,8 @@ def public_person_page(
     date_labels = _main_mod._load_date_labels()
 
     def _is_unresolved_face(face_id: str) -> bool:
+        if not scope.face(face_id):
+            return False
         ident = _main_mod.get_identity_for_face(registry, face_id)
         ident_state = ident.get("state", "INBOX") if ident else None
         ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
@@ -464,7 +468,7 @@ def public_person_page(
         if not crop_url:
             continue
         # Find the photo for this face
-        face_photo_id = _main_mod.get_photo_id_for_face(fid)
+        face_photo_id = visible_photo_for_face(fid, scope)
         face_photo = _main_mod.get_photo_metadata(face_photo_id) if face_photo_id else None
         context_conflict = _photo_context_conflict(face_photo, registry, person_id)
         source_label = ""
@@ -587,16 +591,14 @@ def public_person_page(
             other_name = ensure_utf8_display(other_identity.get("name", ""))
             if other_state != "CONFIRMED" or other_name.startswith("Unidentified"):
                 continue
-            if other_id == person_id:
+            if other_id == person_id or not scope.identity(other_id):
                 continue
             if other_id in seen_in_photo:
                 continue
             seen_in_photo.add(other_id)
             companion_counts[other_id] = companion_counts.get(other_id, 0) + 1
             if other_id not in companion_info:
-                other_best_face = _main_mod.get_best_face_id(
-                    other_identity.get("anchor_ids", []) + other_identity.get("candidate_ids", [])
-                )
+                other_best_face = _main_mod.get_best_face_id(visible_face_entries(other_identity, scope))
                 other_crop = (
                     _main_mod.resolve_face_image_url(other_best_face, crop_files)
                     if other_best_face and crop_files
@@ -669,7 +671,8 @@ def public_person_page(
     # --- Family relationships (from GEDCOM import) ---
     family_section = None
     try:
-        rel_graph = _main_mod._load_relationship_graph()
+        # Family edges and global co-occurrence counts have no archive ownership proof.
+        rel_graph = _main_mod._load_relationship_graph() if unscoped else {}
         if rel_graph.get("relationships"):
             from rhodesli_ml.graph.relationship_graph import get_relationships_for_person
 
@@ -736,13 +739,15 @@ def public_person_page(
     try:
         from rhodesli_ml.graph.social_graph import build_social_graph, get_closest_connections
 
-        social = build_social_graph(
-            _main_mod._load_relationship_graph(),
-            json.loads((_main_mod.data_path / "co_occurrence_graph.json").read_text(encoding="utf-8"))
-            if (_main_mod.data_path / "co_occurrence_graph.json").exists()
-            else {"edges": []},
-        )
-        closest = get_closest_connections(social, person_id, n=5)
+        closest = []
+        if unscoped:
+            social = build_social_graph(
+                _main_mod._load_relationship_graph(),
+                json.loads((_main_mod.data_path / "co_occurrence_graph.json").read_text(encoding="utf-8"))
+                if (_main_mod.data_path / "co_occurrence_graph.json").exists()
+                else {"edges": []},
+            )
+            closest = get_closest_connections(social, person_id, n=5)
         if closest:
             conn_items = []
             for conn in closest:
@@ -809,7 +814,8 @@ def public_person_page(
     # --- Approved annotations (bio, story, etc.) ---
     annotations_section = None
     try:
-        annotations_data = _main_mod._load_annotations()
+        # The annotation store has no per-archive provenance for shared people.
+        annotations_data = _main_mod._load_annotations() if unscoped else {}
         approved_anns = [
             ann
             for ann in annotations_data.get("annotations", {}).values()
@@ -900,7 +906,9 @@ def public_person_page(
     nav_links = _main_mod._public_nav_links(active="people", user=user, community_slug=community_slug)
     workstation_prefix = _main_mod.community_url_prefix(community_slug)
     has_tree_link = (
-        bool(_main_mod._load_gedcom_face_links().get(person_id) or identity.get("gedcom_xref")) if is_admin else False
+        bool(_main_mod._load_gedcom_face_links().get(person_id) or identity.get("gedcom_xref"))
+        if is_admin and unscoped
+        else False
     )
 
     # --- View toggle (HTMX partial swap for fast switching) ---
@@ -987,7 +995,7 @@ def public_person_page(
 
     # Admin: also check for pending ML suggestion
     ml_suggestion_card = None
-    if is_admin and not person_birth_year:
+    if is_admin and unscoped and not person_birth_year:
         _admin_by, _admin_src, _admin_conf = _main_mod._get_birth_year(person_id, identity, include_unreviewed=True)
         if _admin_by and _admin_src == "ml_inferred":
             estimates = _main_mod._load_birth_year_estimates()
@@ -1024,7 +1032,7 @@ def public_person_page(
                     Button(
                         "Accept",
                         type="button",
-                        hx_post=f"/api/ml-review/birth-year/{person_id}/accept",
+                        hx_post=f"{nav_prefix}/api/ml-review/birth-year/{person_id}/accept",
                         hx_target=f"#ml-suggestion-{person_id}",
                         hx_swap="outerHTML",
                         hx_vals=json.dumps({"birth_year": _admin_by}),
@@ -1039,7 +1047,7 @@ def public_person_page(
                     Button(
                         "Reject",
                         type="button",
-                        hx_post=f"/api/ml-review/birth-year/{person_id}/reject",
+                        hx_post=f"{nav_prefix}/api/ml-review/birth-year/{person_id}/reject",
                         hx_target=f"#ml-suggestion-{person_id}",
                         hx_swap="outerHTML",
                         hx_confirm="Reject this ML birth year estimate?",
@@ -1076,7 +1084,7 @@ def public_person_page(
                             cls="mt-2 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-sm sm:text-xs rounded",
                             onclick="event.stopPropagation()",
                         ),
-                        hx_post=f"/api/ml-review/birth-year/{person_id}/accept",
+                        hx_post=f"{nav_prefix}/api/ml-review/birth-year/{person_id}/accept",
                         hx_target=f"#ml-suggestion-{person_id}",
                         hx_swap="outerHTML",
                     ),
@@ -1090,7 +1098,7 @@ def public_person_page(
 
     # --- Admin: Identity inference suggestion (PRD-059 Phase 4) ---
     identity_suggestion_panel = None
-    if is_admin:
+    if is_admin and unscoped:
         try:
             from app.supabase_data import get_supabase_client
 
@@ -1330,7 +1338,7 @@ def public_person_page(
                             cls="text-2xl sm:text-3xl md:text-4xl font-serif font-bold text-white mb-3 tracking-tight break-words",
                         ),
                         Div(badge, cls="flex justify-center mb-2"),
-                        _name_provenance_line(person_id, is_admin),
+                        _name_provenance_line(person_id, is_admin) if unscoped else None,
                         cls="text-center mb-3",
                     ),
                     # Contextual explanation for unidentified persons (Gap 1, Session 83a-cont)
@@ -1431,7 +1439,7 @@ def public_person_page(
                                 onclick="event.stopPropagation()",
                             ),
                             Div(id=f"metadata-status-{person_id}", cls="inline ml-2"),
-                            hx_post=f"/api/identity/{person_id}/metadata",
+                            hx_post=f"{nav_prefix}/api/identity/{person_id}/metadata",
                             hx_target=f"#metadata-status-{person_id}",
                             hx_swap="innerHTML",
                         ),
@@ -1467,7 +1475,9 @@ def public_person_page(
                                 href=f"{workstation_prefix}/?section={_section_for_state(state)}&view=focus&current={person_id}",
                                 cls="text-sm sm:text-xs text-indigo-400 hover:text-white",
                                 data_testid="edit-in-admin-link",
-                            ),
+                            )
+                            if unscoped
+                            else None,
                             Button(
                                 "Find Similar",
                                 hx_get=f"{nav_prefix}/api/identity/{person_id}/neighbors?container_id={similar_container_id}",
@@ -1478,12 +1488,8 @@ def public_person_page(
                                 type="button",
                                 **{"_": "on click put 'Searching...' into me"},
                             )
-                            if is_admin
-                            else A(
-                                "Find Similar",
-                                href=f"{nav_prefix}/people/{person_id}/similar",
-                                cls="text-sm sm:text-xs px-2.5 py-2 rounded-full bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 hover:text-white transition-colors",
-                            ),
+                            if unscoped
+                            else None,
                             A(
                                 "Tree Linked" if has_tree_link else "Needs Tree Link",
                                 href="#gedcom",
@@ -1494,7 +1500,7 @@ def public_person_page(
                                 ),
                                 data_testid="jump-to-gedcom-link",
                             )
-                            if is_confirmed
+                            if is_confirmed and unscoped
                             else None,
                             A(
                                 f"Review Proposals ({len(target_proposals)})",
@@ -1521,7 +1527,7 @@ def public_person_page(
                                 **{"_": "on click put 'Saving...' into me"},
                             ),
                             Span(id=f"rename-status-{person_id}", cls="text-sm sm:text-xs text-emerald-400 ml-1"),
-                            hx_post=f"/api/identity/{person_id}/rename",
+                            hx_post=f"{nav_prefix}/api/identity/{person_id}/rename",
                             hx_target=f"#rename-status-{person_id}",
                             hx_swap="innerHTML",
                             cls="flex items-center justify-center gap-2 mb-3",
@@ -1535,7 +1541,7 @@ def public_person_page(
                             Button(
                                 "\u2713 Confirm",
                                 cls="px-5 py-4 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-bold bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50",
-                                hx_post=f"/{'inbox/' + person_id + '/confirm' if state == 'INBOX' else 'confirm/' + person_id}?from_person_page=true",
+                                hx_post=f"{nav_prefix}/{'inbox/' + person_id + '/confirm' if state == 'INBOX' else 'confirm/' + person_id}?from_person_page=true",
                                 hx_target="#person-admin-actions",
                                 hx_swap="outerHTML",
                                 hx_disabled_elt="this",
@@ -1547,7 +1553,7 @@ def public_person_page(
                             Button(
                                 "\u23f8 Skip",
                                 cls="px-5 py-4 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-bold bg-amber-500 text-white rounded hover:bg-amber-600 disabled:opacity-50",
-                                hx_post=f"/identity/{person_id}/skip?from_person_page=true",
+                                hx_post=f"{nav_prefix}/identity/{person_id}/skip?from_person_page=true",
                                 hx_target="#person-admin-actions",
                                 hx_swap="outerHTML",
                                 hx_disabled_elt="this",
@@ -1559,7 +1565,7 @@ def public_person_page(
                             Button(
                                 "\u2717 Reject",
                                 cls="px-5 py-4 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-bold border border-red-500 text-red-500 rounded hover:bg-red-500/20 disabled:opacity-50",
-                                hx_post=f"/{'inbox/' + person_id + '/reject' if state == 'INBOX' else 'reject/' + person_id}?from_person_page=true",
+                                hx_post=f"{nav_prefix}/{'inbox/' + person_id + '/reject' if state == 'INBOX' else 'reject/' + person_id}?from_person_page=true",
                                 hx_target="#person-admin-actions",
                                 hx_swap="outerHTML",
                                 hx_disabled_elt="this",
@@ -1574,7 +1580,7 @@ def public_person_page(
                             Button(
                                 "\u21a9 Restore (was skipped)",
                                 cls="px-5 py-4 sm:px-3 sm:py-1.5 text-sm sm:text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded hover:bg-amber-500/30 disabled:opacity-50",
-                                hx_post=f"/api/identity/{person_id}/restore?from_person_page=true",
+                                hx_post=f"{nav_prefix}/api/identity/{person_id}/restore?from_person_page=true",
                                 hx_target="#person-admin-actions",
                                 hx_swap="outerHTML",
                                 hx_confirm="Restore this person to inbox? They will appear in review queues again.",
@@ -1589,7 +1595,7 @@ def public_person_page(
                             cls="flex items-center justify-center gap-2 mb-3",
                             data_testid="person-state-actions",
                         )
-                        if state in ("INBOX", "PROPOSED", "SKIPPED")
+                        if unscoped and state in ("INBOX", "PROPOSED", "SKIPPED")
                         # Restore button for REJECTED/CONTESTED identities
                         else (
                             Div(
@@ -1604,7 +1610,7 @@ def public_person_page(
                                 ),
                                 Button(
                                     "\u21a9 Restore to Inbox",
-                                    hx_post=f"/api/identity/{person_id}/restore?from_person_page=true",
+                                    hx_post=f"{nav_prefix}/api/identity/{person_id}/restore?from_person_page=true",
                                     hx_target="#person-admin-actions",
                                     hx_swap="outerHTML",
                                     hx_confirm="Restore this person to inbox for re-review?",
@@ -1617,7 +1623,7 @@ def public_person_page(
                                 cls="flex items-center justify-center gap-2 mb-3",
                                 data_testid="person-state-actions",
                             )
-                            if state in ("REJECTED", "CONTESTED") and is_admin
+                            if unscoped and state in ("REJECTED", "CONTESTED") and is_admin
                             else None
                         ),
                         # Merge search (with confirmation gate for CONFIRMED persons)
@@ -1626,7 +1632,7 @@ def public_person_page(
                                 name="q",
                                 placeholder="Search to merge...",
                                 autocomplete="off",
-                                hx_get=f"/api/identity/{person_id}/search-merge",
+                                hx_get=f"{nav_prefix}/api/identity/{person_id}/search-merge",
                                 hx_trigger="keyup changed delay:300ms",
                                 hx_target=f"#merge-search-results-{person_id}",
                                 cls="bg-slate-700 border border-slate-600 rounded px-4 py-3 sm:px-2 sm:py-1 text-sm text-white w-48 focus:ring-2 focus:ring-indigo-400 focus:outline-none",
@@ -1704,14 +1710,16 @@ def public_person_page(
                             else None,
                             cls="flex flex-col items-center gap-1 mb-3",
                             data_testid="merge-search",
-                        ),
+                        )
+                        if unscoped
+                        else None,
                         cls="bg-slate-800/50 rounded-lg p-4 border border-indigo-500/20 mb-4",
                         data_testid="admin-controls",
                     )
                     if is_admin
                     else None,
                     Div(id=similar_container_id, cls="mb-6", data_testid="person-similar-container")
-                    if is_admin
+                    if is_admin and unscoped
                     else None,
                     # Cross-feature action bar
                     Div(
@@ -1725,23 +1733,31 @@ def public_person_page(
                             href=f"{nav_prefix}/map?person={person_id}",
                             cls="px-3 py-2 min-h-[44px] inline-flex items-center text-sm rounded-full bg-slate-800/60 text-slate-300 hover:text-white border border-slate-700/50 hover:border-indigo-500/50 transition-colors",
                             data_testid="person-map-link",
-                        ),
+                        )
+                        if unscoped
+                        else None,
                         A(
                             "Family Tree",
                             href=f"{nav_prefix}/tree?person={person_id}",
                             cls="px-3 py-2 min-h-[44px] inline-flex items-center text-sm rounded-full bg-slate-800/60 text-slate-300 hover:text-white border border-slate-700/50 hover:border-indigo-500/50 transition-colors",
-                        ),
+                        )
+                        if unscoped
+                        else None,
                         A(
                             "Connections",
                             href=f"{nav_prefix}/connect?person_a={person_id}",
                             cls="px-3 py-2 min-h-[44px] inline-flex items-center text-sm rounded-full bg-slate-800/60 text-slate-300 hover:text-white border border-slate-700/50 hover:border-indigo-500/50 transition-colors",
-                        ),
+                        )
+                        if unscoped
+                        else None,
                         A(
                             "Compare with a photo",
                             href=f"{nav_prefix}/compare?person_id={person_id}",
                             cls="px-3 py-2 min-h-[44px] inline-flex items-center text-sm rounded-full bg-amber-500/10 text-amber-300 hover:text-white border border-amber-500/30 hover:border-amber-500/50 transition-colors",
                             data_testid="compare-cta",
-                        ),
+                        )
+                        if unscoped
+                        else None,
                         cls="flex flex-wrap justify-center gap-2 mb-8",
                         data_testid="person-action-bar",
                     ),
@@ -1785,7 +1801,7 @@ def public_person_page(
                     family_section if family_section else None,
                     # GEDCOM link management (admin only, AD-160)
                     _main_mod._person_gedcom_link_section(person_id, display_name, is_admin)
-                    if is_admin and is_state_confirmed
+                    if is_admin and is_state_confirmed and unscoped
                     else None,
                     # Closest connections (social graph)
                     connections_section if connections_section else None,
@@ -1796,7 +1812,7 @@ def public_person_page(
                     # Life events (PRD-011)
                     _life_events_section(person_id, nav_prefix=nav_prefix),
                     # Comments section
-                    _person_comments_section(person_id, is_admin),
+                    _person_comments_section(person_id, is_admin, nav_prefix) if unscoped else None,
                     cls="max-w-5xl mx-auto px-6 py-10",
                 ),
             ),
@@ -1903,7 +1919,9 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     # FB-063: If no explicit community prefix was used, auto-detect the person's
     # primary community and redirect so all links on the page get the right prefix.
     community_explicit = getattr(request.state, "community_explicit", False) if request else False
-    if not community_explicit and user_is_admin:
+    from app.archive_scope import scope_for
+
+    if not community_explicit and user_is_admin and scope_for(request).mode == "open":
         detected_slug = _detect_person_community(person_id)
         if detected_slug and detected_slug != "rhodes":
             from starlette.responses import RedirectResponse
@@ -1937,7 +1955,9 @@ def get(person_id: str, sort_by: str = "date_asc", sess=None, request=None):
     # FB-063: auto-detect the person's primary community when no explicit prefix
     # was used, so all on-page links get the right prefix (mirrors /person/{id}).
     community_explicit = getattr(request.state, "community_explicit", False) if request else False
-    if not community_explicit and user_is_admin:
+    from app.archive_scope import scope_for
+
+    if not community_explicit and user_is_admin and scope_for(request).mode == "open":
         detected_slug = _detect_person_community(person_id)
         if detected_slug and detected_slug != "rhodes":
             from starlette.responses import RedirectResponse
@@ -1976,8 +1996,12 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     except KeyError:
         return Response("Not found", status_code=404)
 
+    from app.archive_scope import scope_for
+    from app.browse_routes import visible_face_entries, visible_photo_for_face
+
+    scope = scope_for(request)
     display_name = ensure_utf8_display(identity.get("name", ""))
-    all_face_ids = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+    all_face_ids = visible_face_entries(identity, scope)
     crop_files = _main_mod.get_crop_files()
 
     face_id_strings = set()
@@ -1988,7 +2012,7 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     photo_ids = []
     seen_photos = set()
     for fid in face_id_strings:
-        pid = _main_mod.get_photo_id_for_face(fid)
+        pid = visible_photo_for_face(fid, scope)
         if pid and pid not in seen_photos:
             photo_ids.append(pid)
             seen_photos.add(pid)
@@ -1996,6 +2020,8 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
     date_labels = _main_mod._load_date_labels()
 
     def _is_unresolved_face(face_id: str) -> bool:
+        if not scope.face(face_id):
+            return False
         ident = _main_mod.get_identity_for_face(registry, face_id)
         ident_state = ident.get("state", "INBOX") if ident else None
         ident_name = ident.get("name", "Unidentified") if ident else "Unidentified"
@@ -2084,7 +2110,7 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
             crop_url = _main_mod.resolve_face_image_url(fid, crop_files) if crop_files else None
             if not crop_url:
                 continue
-            face_photo_id = _main_mod.get_photo_id_for_face(fid)
+            face_photo_id = visible_photo_for_face(fid, scope)
             face_photo = _main_mod.get_photo_metadata(face_photo_id) if face_photo_id else None
             context_conflict = _photo_context_conflict(face_photo, registry, person_id)
             source_label = ""

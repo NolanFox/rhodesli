@@ -19,6 +19,7 @@ from app.utils import photo_url
 
 # All other main.py functions accessed via module reference
 import app.main as _main_mod
+from app import archive_scope
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +52,20 @@ EVENT_TYPE_ICONS = {
 }
 
 
-def _check_admin(sess) -> Response | None:
-    """Return a 401/403 Response if user is not admin, else None."""
-    return _main_mod._check_admin(sess)
+def _check_admin(sess, event_id=None) -> Response | None:
+    """Keep the handler role check after the central gate, then verify the target exists.
+
+    A count-confirmed empty pair of link tables permits admin setup. It cannot
+    distinguish an unassigned event from a nonexistent one.
+    """
+    denied = _main_mod._check_admin(sess)
+    if denied is not None:
+        return denied
+    if event_id is not None:
+        event = get_event(event_id)
+        if not event or event.get("id") != event_id:
+            return Response("Event not found", status_code=404)
+    return None
 
 
 # =============================================================================
@@ -61,32 +73,96 @@ def _check_admin(sess) -> Response | None:
 # =============================================================================
 
 
-def list_events(event_type=None, year_from=None, year_to=None, identity_id=None):
-    """List all events, optionally filtered."""
+def _read_pages(build_query, keys, *, page_size=1000, require_count=True):
+    """Read a stable sequence, advancing by the actual server page length.
+
+    The caller orders by a unique key (or breaks ties with it). Never return a partial
+    ownership map. A repeated page, a changing count or an early end invalidates the read.
+    """
+    rows = []
+    seen = set()
+    total = None
+    while True:
+        query = build_query()
+        start = len(rows)
+        # A non-authorizing lookup can use the server's natural first page.
+        if require_count or start or page_size is not None:
+            query = query.range(start, start + (page_size or 1000) - 1)
+        response = query.execute()
+        page = response.data
+        if not isinstance(page, list):
+            raise RuntimeError("Invalid event page")
+        count = getattr(response, "count", None)
+        if type(count) is int:
+            if total is not None and count != total:
+                raise RuntimeError("Event count changed during pagination")
+            total = count
+        elif require_count or total is not None:
+            raise RuntimeError("Cannot confirm complete event read without a count")
+        for row in page:
+            key = tuple(row[k] for k in keys)
+            if not all(key) or key in seen:
+                raise RuntimeError("Invalid or repeated event key")
+            seen.add(key)
+        rows.extend(page)
+        if total is None:
+            if len(page) < (page_size or 1000):
+                return rows
+        elif len(rows) == total:
+            return rows
+        elif not page or len(rows) > total:
+            raise RuntimeError("Incomplete or inconsistent event page")
+
+
+def _linked_rows(client, table, key, value):
+    """Return all links for an event or all events linked to a photo/person."""
+    member = "photo_id" if table == "event_photos" else "identity_id"
+    return _read_pages(
+        lambda: client.table(table).select("*", count="exact").eq(key, value).order("event_id").order(member),
+        ("event_id", member),
+    )
+
+
+def list_events(event_type=None, year_from=None, year_to=None, identity_id=None, photo_id=None):
+    return _query_events(event_type, year_from, year_to, identity_id, photo_id)
+
+
+def _query_events(event_type=None, year_from=None, year_to=None, identity_id=None, photo_id=None):
+    """Return complete candidate rows. The request scope then decides which can render."""
     client = get_supabase_client()
     if not client:
         return []
+    scope = archive_scope.current_scope()
+
+    def query():
+        q = client.table("life_events").select("*", count="exact")
+        if event_type:
+            q = q.eq("event_type", event_type)
+        if year_from:
+            q = q.gte("event_year", int(year_from))
+        if year_to:
+            q = q.lte("event_year", int(year_to))
+        return q.order("event_year", desc=True).order("id")
 
     try:
-        query = client.table("life_events").select("*").order("event_year", desc=True)
-
-        if event_type:
-            query = query.eq("event_type", event_type)
-        if year_from:
-            query = query.gte("event_year", int(year_from))
-        if year_to:
-            query = query.lte("event_year", int(year_to))
-
-        result = query.execute()
-        events = result.data or []
-
-        # If filtering by identity, get event IDs for that identity first
+        ids = None
         if identity_id:
-            ep_result = client.table("event_participants").select("event_id").eq("identity_id", identity_id).execute()
-            event_ids = {ep["event_id"] for ep in (ep_result.data or [])}
-            events = [e for e in events if e["id"] in event_ids]
+            if scope is not None and not scope.identity(identity_id):
+                return []
+            links = _linked_rows(client, "event_participants", "identity_id", identity_id)
+            ids = {link["event_id"] for link in links}
+        if photo_id:
+            if scope is not None and not scope.photo(photo_id):
+                return []
+            links = _linked_rows(client, "event_photos", "photo_id", photo_id)
+            photo_events = {link["event_id"] for link in links}
+            ids = photo_events if ids is None else ids & photo_events
+        if ids is not None and not ids:
+            return []
 
-        return events
+        # Filter locally to avoid an unbounded IN query when a person has many links.
+        events = _read_pages(query, ("id",), page_size=None, require_count=scope is not None)
+        return [e for e in events if ids is None or e["id"] in ids]
     except Exception:
         logger.exception("Failed to list events")
         return []
@@ -106,70 +182,31 @@ def get_event(event_id):
         return None
 
 
-def get_event_participants(event_id):
-    """Get participants for an event."""
+def _event_links(table, event_id):
     client = get_supabase_client()
     if not client:
         return []
-
     try:
-        result = client.table("event_participants").select("*").eq("event_id", event_id).execute()
-        return result.data or []
+        return _linked_rows(client, table, "event_id", event_id)
     except Exception:
-        logger.exception("Failed to get participants for event %s", event_id)
+        logger.exception("Failed to get event links from %s", table)
         return []
+
+
+def get_event_participants(event_id):
+    return _event_links("event_participants", event_id)
 
 
 def get_event_photos(event_id):
-    """Get photos linked to an event."""
-    client = get_supabase_client()
-    if not client:
-        return []
-
-    try:
-        result = client.table("event_photos").select("*").eq("event_id", event_id).execute()
-        return result.data or []
-    except Exception:
-        logger.exception("Failed to get photos for event %s", event_id)
-        return []
+    return _event_links("event_photos", event_id)
 
 
 def get_events_for_photo(photo_id):
-    """Get all events linked to a specific photo."""
-    client = get_supabase_client()
-    if not client:
-        return []
-
-    try:
-        ep_result = client.table("event_photos").select("event_id").eq("photo_id", photo_id).execute()
-        event_ids = [ep["event_id"] for ep in (ep_result.data or [])]
-        if not event_ids:
-            return []
-
-        result = client.table("life_events").select("*").in_("id", event_ids).execute()
-        return result.data or []
-    except Exception:
-        logger.exception("Failed to get events for photo %s", photo_id)
-        return []
+    return _query_events(photo_id=photo_id) if photo_id else []
 
 
 def get_events_for_person(identity_id):
-    """Get all events a person participated in."""
-    client = get_supabase_client()
-    if not client:
-        return []
-
-    try:
-        ep_result = client.table("event_participants").select("event_id").eq("identity_id", identity_id).execute()
-        event_ids = [ep["event_id"] for ep in (ep_result.data or [])]
-        if not event_ids:
-            return []
-
-        result = client.table("life_events").select("*").in_("id", event_ids).order("event_year", desc=True).execute()
-        return result.data or []
-    except Exception:
-        logger.exception("Failed to get events for person %s", identity_id)
-        return []
+    return list_events(identity_id=identity_id) if identity_id else []
 
 
 def create_event(data: dict):
@@ -180,7 +217,8 @@ def create_event(data: dict):
 
     try:
         result = client.table("life_events").insert(data).execute()
-        return result.data[0] if result.data else None
+        archive_scope.invalidate()
+        return result.data[0] if result.data and result.data[0].get("id") else None
     except Exception:
         logger.exception("Failed to create event")
         return None
@@ -194,6 +232,7 @@ def link_photo_to_event(event_id, photo_id):
 
     try:
         client.table("event_photos").insert({"event_id": event_id, "photo_id": photo_id}).execute()
+        archive_scope.invalidate()
         return True
     except Exception:
         logger.exception("Failed to link photo %s to event %s", photo_id, event_id)
@@ -208,6 +247,7 @@ def unlink_photo_from_event(event_id, photo_id):
 
     try:
         client.table("event_photos").delete().eq("event_id", event_id).eq("photo_id", photo_id).execute()
+        archive_scope.invalidate()
         return True
     except Exception:
         logger.exception("Failed to unlink photo %s from event %s", photo_id, event_id)
@@ -224,6 +264,7 @@ def link_participant_to_event(event_id, identity_id, role="attendee"):
         client.table("event_participants").insert(
             {"event_id": event_id, "identity_id": identity_id, "role": role}
         ).execute()
+        archive_scope.invalidate()
         return True
     except Exception:
         logger.exception("Failed to link participant %s to event %s", identity_id, event_id)
@@ -238,6 +279,7 @@ def unlink_participant_from_event(event_id, identity_id):
 
     try:
         client.table("event_participants").delete().eq("event_id", event_id).eq("identity_id", identity_id).execute()
+        archive_scope.invalidate()
         return True
     except Exception:
         logger.exception("Failed to unlink participant %s from event %s", identity_id, event_id)
@@ -413,16 +455,26 @@ def _event_form(event=None, nav_prefix=""):
     )
 
 
+def _show_event_controls(scope, admin):
+    """A missing auth configuration cannot grant an archive's admin setup view."""
+    return admin and (scope is None or scope.mode == "open" or scope.event_setup)
+
+
 def photo_events_section(photo_id, is_admin=False, nav_prefix=""):
     """Build the events section for a photo detail page."""
+    scope = archive_scope.current_scope()
     events = get_events_for_photo(photo_id)
+    if scope is not None:
+        events = scope.filter_events(events)
 
     event_items = [_event_card(e, nav_prefix=nav_prefix) for e in events]
 
     # Admin: add to event form
     add_to_event_form = None
-    if is_admin:
+    if _show_event_controls(scope, is_admin):
         all_events = list_events()
+        if scope is not None:
+            all_events = scope.filter_events(all_events, admin=is_admin)
         event_options = [Option("-- Select Event --", value="", disabled=True, selected=True)]
         event_options += [
             Option(
@@ -431,13 +483,14 @@ def photo_events_section(photo_id, is_admin=False, nav_prefix=""):
             )
             for e in all_events
         ]
-        event_options.append(Option("+ Create New Event...", value="__new__"))
 
         add_to_event_form = Div(
             Form(
+                Input(type="hidden", name="photo_id", value=photo_id),
                 Select(
                     *event_options,
                     name="event_id",
+                    required=True,
                     cls="bg-slate-800 border border-slate-600 rounded-lg px-3 py-1.5 text-sm text-white",
                     id=f"add-event-select-{photo_id}",
                 ),
@@ -446,13 +499,17 @@ def photo_events_section(photo_id, is_admin=False, nav_prefix=""):
                     type="submit",
                     cls="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg ml-2",
                 ),
-                hx_post="/api/events/__target__/photos",
+                hx_post=f"{nav_prefix}/api/events/__target__/photos",
+                hx_on__config_request=(
+                    "event.detail.path = event.detail.path.replace('__target__', "
+                    "encodeURIComponent(this.elements.event_id.value))"
+                ),
                 hx_target=f"#photo-events-{photo_id}",
                 hx_swap="innerHTML",
-                hx_vals=f'{{"photo_id": "{photo_id}"}}',
                 cls="flex items-center gap-2 mt-3",
                 data_testid="add-to-event-form",
             ),
+            A("Create New Event", href=f"{nav_prefix}/events", cls="text-sm text-indigo-400 underline"),
             Div(id="event-form-result"),
         )
 
@@ -479,6 +536,9 @@ def photo_events_section(photo_id, is_admin=False, nav_prefix=""):
 def person_events_section(identity_id, nav_prefix=""):
     """Build the life events section for a person detail page."""
     events = get_events_for_person(identity_id)
+    scope = archive_scope.current_scope()
+    if scope is not None:
+        events = scope.filter_events(events)
 
     if not events:
         return None
@@ -513,9 +573,10 @@ def get(
     sess=None,
     request=None,
 ):
-    """Browse all events (admin view initially)."""
+    """Browse events in this archive. Only admins can see the setup controls."""
     user = get_current_user(sess or {}) if is_auth_enabled() else None
-    user_is_admin = (user.is_admin if user else False) if is_auth_enabled() else True
+    scope = archive_scope.scope_for(request)
+    user_is_admin = _show_event_controls(scope, user.is_admin if user else not is_auth_enabled())
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
 
     events = list_events(
@@ -628,56 +689,23 @@ def get(
 
 
 def _event_identity_scope(request):
-    """Identity IDs whose events this archive may show. None = unscoped (no database configured);
-    an empty set when membership cannot be loaded (fail closed)."""
-    from app.browse_routes import _resolve_community, _resolve_community_photo_scope
-
-    scope, failed = _resolve_community_photo_scope(request)
-    if failed:
-        return set()
-    if scope is None:
-        return None
-    allowed = _main_mod._get_community_identity_ids(_resolve_community(request))
-    return set(allowed) if allowed is not None else set()
+    """Compatibility delegate for callers that only need the identity set."""
+    return archive_scope.scope_for(request).identity_ids()
 
 
 def _paged_rows(table: str, columns: str, page_size: int = 1000, require_count: bool = False):
-    """Every row of an event link table, in a stable order. None if no client.
-
-    Uses the server's exact count when available (so a server page shorter than requested does not
-    end the read early); otherwise a short page marks the end.
-    """
     from app.supabase_data import get_supabase_client
 
     client = get_supabase_client()
     if client is None:
         return None
-    rows: list = []
-    start = 0
-    while True:
-        res = (
-            client.table(table)
-            .select(columns, count="exact")
-            .order("event_id")
-            .order(columns.split(",")[-1].strip())  # unique (event, member) order: no ties across pages
-            .range(start, start + page_size - 1)
-            .execute()
-        )
-        data = res.data or []
-        rows.extend(data)
-        total = getattr(res, "count", None)
-        if isinstance(total, int):
-            if len(rows) >= total:
-                return rows
-            if not data:
-                raise RuntimeError(f"{table}: read {len(rows)} of {total} rows")
-            start += len(data)
-        else:
-            if require_count:
-                raise RuntimeError(f"{table}: completeness cannot be confirmed without a row count")
-            if len(data) < page_size:
-                return rows
-            start += page_size
+    member = columns.split(",")[-1].strip()
+    return _read_pages(
+        lambda: client.table(table).select(columns, count="exact").order("event_id").order(member),
+        ("event_id", member),
+        page_size=page_size,
+        require_count=require_count,
+    )
 
 
 def _event_participant_map(page_size: int = 1000, require_count: bool = False):
@@ -713,62 +741,27 @@ def _event_ownership_maps(require_count: bool = False):
 
 
 def filter_events_for_request(events, request, include_unassigned: bool = False):
-    """Events this archive may show. One ownership rule for the list, detail page and timeline: a
-    participant belongs to the archive, or a linked photo is one the archive may show. Fails closed
-    (no events) when membership or links cannot be read. ``include_unassigned`` keeps events with no
-    participants and no photos at all (the admin setup path)."""
-    allowed = _event_identity_scope(request)
-    if allowed is None or not events:
-        return events
-    pmap, phmap = _event_ownership_maps()
-    if pmap is None and phmap is None:
-        return []  # nothing establishes ownership: fail closed
-    can_view = _main_mod.photo_visibility_predicate(request)
-
-    def owned(eid):
-        # Ownership established by whichever complete read succeeded (a failed photo-link read must
-        # not hide an event a participant read already proves belongs here, and vice versa).
-        by_people = pmap is not None and bool(pmap.get(eid, set()) & allowed)
-        by_photo = phmap is not None and any(can_view(p) for p in phmap.get(eid, ()))
-        return by_people or by_photo
-
-    def unassigned(eid):  # only when both reads succeeded and both are empty
-        return pmap is not None and phmap is not None and not pmap.get(eid) and not phmap.get(eid)
-
-    return [e for e in events if owned(e.get("id")) or (include_unassigned and unassigned(e.get("id")))]
+    """The list and both timeline routes use the same ownership snapshot as detail."""
+    return archive_scope.scope_for(request).filter_events(events, admin=include_unassigned)
 
 
 @rt("/events/{event_id}")
 def get(event_id: str, sess=None, request=None):
     """Event detail page."""
     user = get_current_user(sess or {}) if is_auth_enabled() else None
-    user_is_admin = (user.is_admin if user else False) if is_auth_enabled() else True
+    scope = archive_scope.scope_for(request)
+    user_is_admin = _show_event_controls(scope, user.is_admin if user else not is_auth_enabled())
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
 
     event = get_event(event_id)
-    if not event:
+    if not event or event.get("id") != event_id:
         return Response("Event not found", status_code=404)
 
-    participants = get_event_participants(event_id)
-    photos = get_event_photos(event_id)
-
-    # Archive isolation: an event belongs to the archives of its participants; show only this
-    # archive's participants and photos, and nothing at all for another archive's event.
-    allowed = _event_identity_scope(request)
-    if allowed is not None:
-        can_view = _main_mod.photo_visibility_predicate(request)
-        scoped_participants = [p for p in participants if p.get("identity_id") in allowed]
-        scoped_photos = [ep for ep in photos if can_view(ep.get("photo_id", ""))]
-        if not scoped_participants and not scoped_photos:
-            # Admin setup path: only an event with no participants and no photos at all, confirmed
-            # by a successful complete read (a failed lookup also returns [] and must not count).
-            fresh = False
-            if user_is_admin and not participants and not photos:
-                pmap, phmap = _event_ownership_maps(require_count=True)  # completeness confirmed by count
-                fresh = pmap is not None and phmap is not None and not pmap.get(event_id) and not phmap.get(event_id)
-            if not fresh:
-                return Response("Event not found", status_code=404)
-        participants, photos = scoped_participants, scoped_photos
+    if not scope.event(event_id, admin=user_is_admin):
+        return Response("Event not found", status_code=404)
+    participants = [p for p in get_event_participants(event_id) if scope.identity(p.get("identity_id"))]
+    photos = [p for p in get_event_photos(event_id) if scope.photo(p.get("photo_id"))]
+    nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     # Resolve participant names
     registry = _main_mod.load_registry()
@@ -794,7 +787,7 @@ def get(event_id: str, sess=None, request=None):
                 # Admin: unlink button
                 Button(
                     "Remove",
-                    hx_delete=f"/api/events/{event_id}/participants/{identity_id}",
+                    hx_delete=f"{nav_prefix}/api/events/{event_id}/participants/{identity_id}",
                     hx_target=f"#event-participants-{event_id}",
                     hx_swap="innerHTML",
                     hx_confirm="Remove this participant?",
@@ -825,7 +818,7 @@ def get(event_id: str, sess=None, request=None):
                     # Admin: unlink button
                     Button(
                         "x",
-                        hx_delete=f"/api/events/{event_id}/photos/{pid}",
+                        hx_delete=f"{nav_prefix}/api/events/{event_id}/photos/{pid}",
                         hx_target=f"#event-photos-{event_id}",
                         hx_swap="innerHTML",
                         hx_confirm="Unlink this photo?",
@@ -862,7 +855,7 @@ def get(event_id: str, sess=None, request=None):
                 type="submit",
                 cls="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg",
             ),
-            hx_post=f"/api/events/{event_id}/participants",
+            hx_post=f"{nav_prefix}/api/events/{event_id}/participants",
             hx_target=f"#event-participants-{event_id}",
             hx_swap="innerHTML",
             cls="flex gap-2 mt-3",
@@ -884,7 +877,7 @@ def get(event_id: str, sess=None, request=None):
                 type="submit",
                 cls="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg",
             ),
-            hx_post=f"/api/events/{event_id}/photos",
+            hx_post=f"{nav_prefix}/api/events/{event_id}/photos",
             hx_target=f"#event-photos-{event_id}",
             hx_swap="innerHTML",
             cls="flex gap-2 mt-3",
@@ -1055,7 +1048,7 @@ def post(
 @rt("/api/events/{event_id}/photos")
 def post(event_id: str, photo_id: str, sess=None):
     """Link a photo to an event (admin only)."""
-    admin_check = _check_admin(sess)
+    admin_check = _check_admin(sess, event_id)
     if admin_check:
         return admin_check
 
@@ -1072,7 +1065,7 @@ def post(event_id: str, photo_id: str, sess=None):
 @rt("/api/events/{event_id}/participants")
 def post(event_id: str, identity_id: str, role: str = "attendee", sess=None):
     """Link a person to an event (admin only)."""
-    admin_check = _check_admin(sess)
+    admin_check = _check_admin(sess, event_id)
     if admin_check:
         return admin_check
 
@@ -1089,7 +1082,7 @@ def post(event_id: str, identity_id: str, role: str = "attendee", sess=None):
 @rt("/api/events/{event_id}/photos/{photo_id}")
 def delete(event_id: str, photo_id: str, sess=None):
     """Unlink a photo from an event (admin only)."""
-    admin_check = _check_admin(sess)
+    admin_check = _check_admin(sess, event_id)
     if admin_check:
         return admin_check
 
@@ -1103,7 +1096,7 @@ def delete(event_id: str, photo_id: str, sess=None):
 @rt("/api/events/{event_id}/participants/{identity_id}")
 def delete(event_id: str, identity_id: str, sess=None):
     """Unlink a person from an event (admin only)."""
-    admin_check = _check_admin(sess)
+    admin_check = _check_admin(sess, event_id)
     if admin_check:
         return admin_check
 

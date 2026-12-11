@@ -551,54 +551,35 @@ def _collection_from_slug(slug: str, collections: dict) -> str:
 
 
 def _get_collections_data():
-    """Build collection metadata from photo_index."""
-    photo_reg = _main_mod.load_photo_registry()
-    registry = _main_mod.load_registry()
-    photos = photo_reg.list_photos() if hasattr(photo_reg, "list_photos") else []
+    """Use the same archive-filtered dataset for embedded and standalone collections."""
+    from app.browse_routes import _get_collections_data as collections_data
 
-    # Fall back to raw photo_index if list_photos not available
-    if not photos:
-        pi_path = _main_mod.data_path / "photo_index.json"
-        if pi_path.exists():
-            pi = json.loads(pi_path.read_text(encoding="utf-8"))
-            photos = list(pi.get("photos", {}).values())
-            for p in photos:
-                if "photo_id" not in p:
-                    # Try to generate from path
-                    path = p.get("path", "")
-                    if path:
-                        p["photo_id"] = _main_mod.hashlib.sha256(Path(path).name.encode()).hexdigest()[:16]
+    return collections_data()
 
-    collections = {}
-    for photo in photos:
-        col_name = photo.get("collection", "") or photo.get("source", "")
-        if not col_name:
+
+def _archive_search(registry, query, request, **options):
+    """Scope before ranking, fuzzy fallback and the result limit, without mutating the registry."""
+    from app.archive_scope import scope_for
+    from app.browse_routes import visible_face_list
+
+    scope = scope_for(request)
+    if scope.mode == "open":
+        return registry.search_identities(query, **options)
+    if scope.mode == "deny":
+        return []
+    visible = IdentityRegistry()
+    for person in registry.list_identities(include_merged=options.get("include_merged", False)):
+        iid = person["identity_id"]
+        if not scope.identity(iid):
             continue
-        if col_name not in collections:
-            collections[col_name] = {
-                "name": col_name,
-                "slug": _main_mod._collection_slug(col_name),
-                "photos": [],
-                "identified_count": 0,
-                "unidentified_count": 0,
-            }
-        collections[col_name]["photos"].append(photo)
-
-    # Count identified vs unidentified faces per collection
-    for col_name, col_data in collections.items():
-        identified = set()
-        unidentified = 0
-        for photo in col_data["photos"]:
-            for fid in photo.get("face_ids", []):
-                ident = _main_mod.get_identity_for_face(registry, fid)
-                if ident and ident.get("state") == "CONFIRMED" and not ident.get("name", "").startswith("Unidentified"):
-                    identified.add(ident.get("identity_id"))
-                elif ident:
-                    unidentified += 1
-        col_data["identified_count"] = len(identified)
-        col_data["unidentified_count"] = unidentified
-
-    return collections
+        # Preserve the registry's name/alias matching semantics. Summaries are derived
+        # only from allowed faces, including for shared people with a foreign first face.
+        visible._identities[iid] = dict(
+            person,
+            anchor_ids=visible_face_list(person.get("anchor_ids", []), scope),
+            candidate_ids=visible_face_list(person.get("candidate_ids", []), scope),
+        )
+    return visible.search_identities(query, **options)
 
 
 # =============================================================================
@@ -1029,7 +1010,7 @@ def get(identity_id: str, q: str = "", from_person_page: bool = False, sess=None
         return Div(P("Search unavailable.", cls="text-slate-400 italic text-sm"), id=f"search-results-{identity_id}")
 
     # Search for matching identities
-    results = registry.search_identities(q, exclude_id=identity_id)
+    results = _archive_search(registry, q, request, exclude_id=identity_id)
 
     # Get target name for merge confirmation
     try:
@@ -1123,14 +1104,19 @@ def get(q: str = "", request=None):
         )
 
     # Search identities by name — include merged so users can find them (FB-065)
-    results = registry.search_identities(q, include_merged=True)
+    results = _archive_search(registry, q, request, include_merged=True)
 
     # Also search photo filenames (FB-015)
     query_lower = q.strip().lower()
     photo_results = []
     _main_mod._build_caches()
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
     photo_cache = _main_mod._photo_cache or {}
     for photo_id, pdata in photo_cache.items():
+        if not scope.photo(photo_id):
+            continue
         fname = pdata.get("filename", "")
         if fname and query_lower in fname.lower():
             photo_results.append({"photo_id": photo_id, "filename": fname, "pdata": pdata})
@@ -1252,7 +1238,7 @@ def get(q: str = "", request=None, sess=None):
     except Exception:
         return ""
 
-    results = registry.search_identities(q, include_merged=True)
+    results = _archive_search(registry, q, request, include_merged=True)
     if not results:
         return Div(P("No matching identities found.", cls="text-slate-400 text-sm italic p-2"))
 
@@ -1368,11 +1354,17 @@ def get(
     source_identity_id = source_identity["identity_id"] if source_identity else ""
 
     # Search all identities (confirmed get priority in search_identities)
-    results = registry.search_identities(q, exclude_id=exclude_id)
+    results = _archive_search(registry, q, request, exclude_id=exclude_id)
 
-    # FB-004: Filter by community by default, show all only when requested
+    # The legacy wider view is limited to the credential-free local corpus.
+    # _archive_search already applied archive membership before the result limit.
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
     community = getattr(request.state, "community", None) if request else None
-    comm_ids = _main_mod._get_community_identity_ids(community) if community else None
+    comm_ids = None
+    if scope.mode == "open" and community and _main_mod.is_community_explicit(request):
+        comm_ids = _main_mod._get_community_identity_ids(community)
     is_community_filtered = False
     all_results_count = len(results)
     if comm_ids is not None and show_all != "1":
@@ -1403,7 +1395,11 @@ def get(
             else Div(cls="w-8 h-8 rounded-full bg-slate-600 flex-shrink-0")
         )
         name = ensure_utf8_display(r["name"]) or "Unnamed"
-        cross_badge = _main_mod._cross_community_badge(r["identity_id"], community) if community else None
+        cross_badge = (
+            _main_mod._cross_community_badge(r["identity_id"], community)
+            if community and scope.mode == "open"
+            else None
+        )
         name_row = (
             Div(
                 Span(name, cls="text-sm text-slate-200 truncate"),
@@ -1946,6 +1942,9 @@ def get(identity_id: str, request=None):
             P("Identity not found.", cls="text-red-600 text-sm"),
         )
 
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
     # Extract rejected identity IDs
     rejected_ids = [
         neg.replace("identity:", "") for neg in identity.get("negative_ids", []) if neg.startswith("identity:")
@@ -1961,6 +1960,8 @@ def get(identity_id: str, request=None):
     items = []
 
     for rejected_id in rejected_ids:
+        if not scope.identity(rejected_id):
+            continue
         try:
             rejected_identity = registry.get_identity(rejected_id)
         except KeyError:
@@ -1974,6 +1975,8 @@ def get(identity_id: str, request=None):
         thumbnail_img = None
         anchor_face_ids = registry.get_anchor_face_ids(rejected_id)
         for face_id in anchor_face_ids:
+            if not scope.face(face_id):
+                continue
             crop_url = _main_mod.resolve_face_image_url(face_id, crop_files)
             if crop_url:
                 thumbnail_img = Img(src=crop_url, alt=name, cls="w-8 h-8 object-cover rounded border border-slate-600")
@@ -1982,6 +1985,8 @@ def get(identity_id: str, request=None):
         if thumbnail_img is None:
             candidate_face_ids = registry.get_candidate_face_ids(rejected_id)
             for face_id in candidate_face_ids:
+                if not scope.face(face_id):
+                    continue
                 crop_url = _main_mod.resolve_face_image_url(face_id, crop_files)
                 if crop_url:
                     thumbnail_img = Img(
@@ -2921,7 +2926,7 @@ def post(identity_id: str, bulk_ids: list[str] = None, sess=None, request=None):
 
 
 @rt("/api/identity/{identity_id}/faces")
-def get(identity_id: str, sort: str = "date", page: int = 0):
+def get(identity_id: str, sort: str = "date", page: int = 0, request=None):
     """
     Get faces for an identity with optional sorting and pagination.
 
@@ -2937,17 +2942,23 @@ def get(identity_id: str, sort: str = "date", page: int = 0):
     except KeyError:
         return Response("Identity not found", status_code=404)
 
-    crop_files = _main_mod.get_crop_files()
-    face_data = _main_mod.get_face_data()
+    from app.archive_scope import scope_for
+    from app.browse_routes import visible_face_entries
 
-    # Get all face entries in requested order
+    scope = scope_for(request)
+    crop_files = _main_mod.get_crop_files()
+
+    # Global outlier positions have no archive-specific provenance.
     if sort == "outlier":
+        if scope.mode != "open":
+            return Response(status_code=404)
+        face_data = _main_mod.get_face_data()
         from core.neighbors import sort_faces_by_outlier_score
 
         sorted_faces = sort_faces_by_outlier_score(identity_id, registry, face_data)
         all_entries = [face_id for face_id, _ in sorted_faces]
     else:
-        all_entries = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+        all_entries = visible_face_entries(identity, scope)
 
     total_faces = len(all_entries)
     can_detach = total_faces > 1
@@ -3016,7 +3027,11 @@ def get(identity_id: str, index: int = 0, request=None):
     except KeyError:
         return P("Identity not found", cls="text-red-400")
 
-    all_face_entries = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+    from app.archive_scope import scope_for
+    from app.browse_routes import visible_face_entries, visible_photo_for_face
+
+    scope = scope_for(request)
+    all_face_entries = visible_face_entries(identity, scope)
     if not all_face_entries:
         return P("No faces for this identity", cls="text-slate-400")
 
@@ -3026,7 +3041,7 @@ def get(identity_id: str, index: int = 0, request=None):
     face_entry = all_face_entries[index]
     face_id = face_entry if isinstance(face_entry, str) else face_entry.get("face_id", "")
 
-    pid = _main_mod.get_photo_id_for_face(face_id)
+    pid = visible_photo_for_face(face_id, scope)
     if not pid:
         return P("Photo not found for this face", cls="text-slate-400")
     photo = _main_mod.get_photo_metadata(pid)
@@ -3042,12 +3057,16 @@ def get(identity_id: str, index: int = 0, request=None):
     if has_dimensions:
         for fd in photo["faces"]:
             fid = fd["face_id"]
+            if not scope.face(fid):
+                continue
             x1, y1, x2, y2 = fd["bbox"]
             lp = (x1 / width) * 100
             tp = (y1 / height) * 100
             wp = ((x2 - x1) / width) * 100
             hp = ((y2 - y1) / height) * 100
             fi = _main_mod.get_identity_for_face(registry, fid)
+            if fi and not scope.identity(fi.get("identity_id")):
+                fi = None
             is_t = fi and fi["identity_id"] == identity_id
             if is_t:
                 oc = "absolute border-2 border-amber-500 bg-amber-500/20 cursor-pointer"

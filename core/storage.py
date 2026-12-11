@@ -37,6 +37,21 @@ def is_r2_mode() -> bool:
     return STORAGE_MODE == "r2" and bool(R2_PUBLIC_URL)
 
 
+def _archive_path(key: str, local: str) -> str | None:
+    # Keep request-local links inside the originating archive. Never generate a direct
+    # object URL for an unpublished asset or for a different archive.
+    import sys
+
+    module = sys.modules.get("app.archive_scope")
+    scope = module.current_scope() if module and hasattr(module, "current_scope") else None
+    if not scope or scope.mode == "open":
+        return None
+    if is_r2_mode() and scope.media(key):
+        return None
+    slug = (scope.community or {}).get("slug", "rhodes")
+    return ("" if slug == "rhodes" else f"/c/{slug}") + local
+
+
 def get_photo_url(photo_path: str) -> str:
     """
     Get URL for a full photo.
@@ -52,6 +67,9 @@ def get_photo_url(photo_path: str) -> str:
     """
     # Extract just the filename
     filename = Path(photo_path).name
+    url = _archive_path(f"photos/{filename}", f"/photos/{quote(filename)}")
+    if url:
+        return url
 
     if is_r2_mode():
         # R2 mode: return public R2 URL
@@ -73,6 +91,9 @@ def get_crop_url(identity_id: str, face_index: int = 0) -> str:
         URL to access the crop (either local static or R2 URL)
     """
     crop_filename = f"{identity_id}_{face_index}.jpg"
+    url = _archive_path(f"crops/{crop_filename}", f"/static/crops/{quote(crop_filename)}")
+    if url:
+        return url
 
     if is_r2_mode():
         # R2 mode: return public R2 URL
@@ -96,6 +117,9 @@ def get_crop_url_by_filename(crop_filename: str) -> str:
     Returns:
         URL to access the crop (either local static or R2 URL)
     """
+    url = _archive_path(f"crops/{crop_filename}", f"/static/crops/{quote(crop_filename)}")
+    if url:
+        return url
     if is_r2_mode():
         # R2 mode: return public R2 URL
         return f"{R2_PUBLIC_URL}/crops/{quote(crop_filename)}"

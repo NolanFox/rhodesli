@@ -815,6 +815,12 @@ from starlette.middleware.gzip import GZipMiddleware
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CommunityMiddleware)
 
+# Run after community prefix stripping and session decoding, before any endpoint or mount.
+from starlette.middleware import Middleware
+from app.archive_gate import ArchiveGate
+
+app.user_middleware.append(Middleware(ArchiveGate))
+
 
 # --- COMMUNITY DATA SCOPING UTILITIES ---
 
@@ -883,6 +889,14 @@ _community_ids_cache_ts: float = 0.0
 _COMMUNITY_IDS_CACHE_TTL: float = 600.0  # 10 min — single admin, staleness acceptable (egress reduction)
 
 
+class _DisplayPhotoIds(set):
+    """Keep the durable owners attached to their expanded result across cache replacement."""
+
+    def __init__(self, ids):
+        super().__init__(ids)
+        self.owners = frozenset(self)
+
+
 def _get_community_photo_ids(community: dict | None) -> set[str] | None:
     """Return photo IDs for a community, or None when scoping cannot be computed.
 
@@ -918,8 +932,8 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
         # Return None (caller decides whether to fail-open or fail-closed).
         return None
 
-    result = set(photo_ids)
-    _community_registry_ids_cache[community_id] = set(photo_ids)
+    result = _DisplayPhotoIds(photo_ids)
+    _community_registry_ids_cache[community_id] = result.owners
 
     # Resolve aliases: community photos use inbox_* IDs in Supabase,
     # but _photo_cache uses SHA256(filename)[:16] IDs. Include both formats
@@ -952,6 +966,8 @@ def _get_community_registry_photo_ids(community: dict | None) -> set[str] | None
     if community is None:
         return None
     ids = _get_community_photo_ids(community)
+    if isinstance(ids, _DisplayPhotoIds):
+        return set(ids.owners)
     if ids is None:
         return None
     community_id = community.get("id")
@@ -1005,22 +1021,9 @@ def _cache_photo_in_scope(cache_id: str, scope: set[str], rows: dict[str, set[st
 
 
 def photo_visibility_predicate(request):
-    """Fail-closed archive check for single photos, resolved once per request.
+    from app.archive_scope import scope_for
 
-    Same policy as the photo grid and timeline: the request's community (the default archive for
-    root URLs) must own every registry row behind the displayed photo. Unscoped only when no
-    database is configured (credential-free local JSON mode). Used for the photo page, modal,
-    download, event thumbnails and prev/next navigation.
-    """
-    from app.browse_routes import _resolve_community_photo_scope
-
-    scope, failed = _resolve_community_photo_scope(request)
-    if failed:
-        return lambda _pid: False
-    if scope is None:
-        return lambda _pid: True
-    rows = _cache_registry_rows()
-    return lambda pid: bool(pid) and _cache_photo_in_scope(canonical_photo_id(pid), scope, rows)
+    return scope_for(request).photo
 
 
 def photo_visible_to_request(photo_id: str, request) -> bool:
@@ -1028,86 +1031,9 @@ def photo_visible_to_request(photo_id: str, request) -> bool:
 
 
 def _get_community_identity_ids(community: dict | None) -> set[str] | None:
-    """Return identity IDs for a community, or None when scoping cannot be computed.
+    from app.archive_scope import community_identities
 
-    Uses photo-derived identity set (AD-216): finds all identities that have faces
-    in photos belonging to this community. This is the source of truth — if a person
-    has faces in a community's photos, they belong to that community.
-
-    Results cached for 120s. Returning None means "fall back to no filtering"
-    because a reliable photo-derived scope is unavailable. ALL communities
-    including Rhodes get photo-derived scoping to prevent cross-community
-    leakage when the mapping is available.
-    """
-    if community is None:
-        return None
-
-    global _community_identity_ids_cache, _community_ids_cache_ts
-    community_id = community.get("id")
-    if not community_id:
-        return None  # Can't scope without a community ID — fall back to no filtering
-
-    now = time.time()
-    if now - _community_ids_cache_ts < _COMMUNITY_IDS_CACHE_TTL and community_id in _community_identity_ids_cache:
-        return _community_identity_ids_cache[community_id]
-
-    # Photo-derived identity set: get all identities with faces in community photos
-    community_photo_ids = _get_community_photo_ids(community)
-    if community_photo_ids is None:
-        # Fail-closed for ALL communities including Rhodes: return empty set
-        # so no cross-community data leaks when Supabase is unavailable.
-        # The only case where None (no filtering) is correct is when
-        # community is None — handled at the top of this function.
-        import logging as _scope_log
-
-        community_slug = community.get("slug", "")
-        _scope_log.warning(
-            "Community photo IDs unavailable for %s — failing closed (empty set)",
-            community_slug,
-        )
-        return set()  # Show nothing rather than leak other community data
-
-    if not community_photo_ids:
-        _community_identity_ids_cache[community_id] = set()
-        _community_ids_cache_ts = now
-        return set()
-
-    _build_caches()
-    registry = load_registry()
-
-    # Resolve community photo IDs to SHA256 cache IDs (the format used by _face_to_photo_cache).
-    # community_photo_ids from Supabase use inbox_* format, but _face_to_photo_cache uses SHA256.
-    # _photo_id_aliases maps inbox_id → SHA256_cache_id.
-    resolved_photo_ids = set(community_photo_ids)  # Start with original IDs
-    if _photo_id_aliases:
-        for cpid in community_photo_ids:
-            alias = _photo_id_aliases.get(cpid)
-            if alias:
-                resolved_photo_ids.add(alias)
-        # Also add reverse: SHA256 IDs that alias TO community IDs
-        for alias_from, alias_to in _photo_id_aliases.items():
-            if alias_from in community_photo_ids:
-                resolved_photo_ids.add(alias_to)
-
-    # Collect all face IDs from community photos
-    community_face_ids = set()
-    if _face_to_photo_cache:
-        for face_id, photo_id in _face_to_photo_cache.items():
-            if photo_id in resolved_photo_ids:
-                community_face_ids.add(face_id)
-
-    # Find identities that own these faces
-    result = set()
-    for face_id in community_face_ids:
-        identity = get_identity_for_face(registry, face_id)
-        if identity:
-            iid = identity.get("identity_id")
-            if iid:
-                result.add(iid)
-
-    _community_identity_ids_cache[community_id] = result
-    _community_ids_cache_ts = now
-    return result
+    return community_identities(community)
 
 
 # --- INSTRUMENTATION LIFECYCLE HOOKS ---
@@ -3689,6 +3615,12 @@ _photo_cache_building = False  # True while _build_caches runs: the cache is rea
 
 
 def _invalidate_all_caches():
+    # A cold rebuild must never publish an old snapshot over a newer invalidation.
+    with _cache_lock:
+        _clear_caches()
+
+
+def _clear_caches():
     """Reset ALL in-memory caches so data is reloaded from disk.
 
     IMPORTANT: Every cached object that reads from data files MUST be
@@ -3702,6 +3634,10 @@ def _invalidate_all_caches():
     global _community_photo_ids_cache, _community_identity_ids_cache, _community_ids_cache_ts
     global _face_data_cache, _raw_embeddings_cache
     global _photo_dimensions_cache, _crop_files_cache
+    from app.archive_scope import invalidate
+
+    invalidate()
+    _community_registry_ids_cache.clear()
     _photo_cache = None
     _face_to_photo_cache = None
     _photo_id_aliases = None
@@ -3848,6 +3784,9 @@ def _build_caches():
         if _photo_cache_building:  # leftover of a failed build in this thread: start clean
             _photo_cache = None
         try:
+            from app.archive_scope import invalidate
+
+            invalidate()
             _build_caches_impl()
         except Exception:
             _photo_cache = None

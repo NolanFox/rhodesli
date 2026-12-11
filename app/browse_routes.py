@@ -35,6 +35,68 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
+def visible_face_list(entries, scope):
+    """Return eligible entries in the registry's order with their original provenance."""
+    if scope.mode == "open":
+        return entries
+    return [e for e in entries if scope.face(e if isinstance(e, str) else e.get("face_id"))]
+
+
+def visible_face_entries(identity, scope):
+    """Restrict the evidence before choosing an avatar, sorting, counting or paging."""
+    return visible_face_list(identity.get("anchor_ids", []) + identity.get("candidate_ids", []), scope)
+
+
+def visible_photo_for_face(fid, scope):
+    """Resolve the displayed photo against the same snapshot that authorized the face."""
+    if scope.mode == "open":
+        return _main_mod.get_photo_id_for_face(fid)
+    pid = scope.faces.get(fid)
+    return scope.aliases.get(pid, pid) if scope.photo(pid) else None
+
+
+def visible_photos_for_faces(face_ids, scope):
+    """Count a displayed photo once across multiple faces or durable ID spellings."""
+    if scope.mode == "open":
+        return _main_mod.load_photo_registry().get_photos_for_faces(face_ids)
+    photos = (visible_photo_for_face(fid, scope) for fid in face_ids)
+    return list(dict.fromkeys(pid for pid in photos if pid))
+
+
+def _visible_search(docs, scope):
+    """Search index rows can carry both a durable ID and the ID of the displayed photo."""
+    if scope.mode == "open":
+        return docs
+    visible = []
+    for doc in docs:
+        pid = doc.get("photo_id")
+        key = scope.aliases.get(pid, pid)
+        if scope.photo(pid) and (doc.get("cache_photo_id") or key) == key:
+            visible.append(doc)
+    return visible
+
+
+def _archive_facets(scope):
+    if scope.mode == "deny":
+        return {}, {}
+    if scope.mode == "open":
+        return _main_mod._get_decade_counts(), _main_mod._get_tag_counts()
+    from collections import Counter
+
+    # Use the same effective decades as the search filter. Count a displayed photo once.
+    decades, tags = Counter(), Counter()
+    seen = set()
+    for doc in _visible_search(_main_mod._search_photos(), scope):
+        pid = scope.aliases.get(doc["photo_id"], doc["photo_id"])
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if doc.get("estimated_decade"):
+            decades[doc["estimated_decade"]] += 1
+        tags.update(doc.get("controlled_tags") or [])
+    return dict(sorted(decades.items())), dict(tags.most_common())
+
+
 def _community_scope_failed(community, community_photo_ids) -> bool:
     """Fail-closed guard for community photo scoping (Lesson 151).
 
@@ -219,40 +281,78 @@ def _resolve_community_photo_scope(request) -> tuple[set | None, bool]:
     return set(ids), False
 
 
-def _get_collections_data(scope_ids: set | None = None, scope_failed: bool = False):
-    """Build collection metadata from photo_index, limited to ``scope_ids`` (registry IDs).
+def _get_collections_data(scope=None):
+    """Project collection labels, previews and counts from the same rows as the photo grid."""
+    from app.archive_scope import scope_for
 
-    A community archive lists only collections that hold its own photos and counts only those.
-    ``scope_failed`` returns no collections at all (fail closed), never the unscoped corpus.
-    """
-    if scope_failed:
+    scope = scope or scope_for(None)
+    if scope.mode == "deny":
+        # Offline index readers can have durable membership but no display cache.
+        # In that case only the collection label on the authorized raw row is known.
+        # Never expose a filename, preview, face or link derived from an ambiguous row.
+        from app.supabase_data import get_supabase_client
+
+        if (
+            not scope.ids
+            or _scope_is_configured()
+            or get_supabase_client() is not None
+            or _main_mod._photo_cache
+            or _main_mod._photo_cache_building
+            or _main_mod._photo_alias_build_failed
+        ):
+            return {}
+        try:
+            index = json.loads((_main_mod.data_path / "photo_index.json").read_text(encoding="utf-8"))
+            photos = [
+                {"collection": row.get("collection") or row.get("source", "")}
+                for rid, row in index["photos"].items()
+                if rid in scope.ids
+            ]
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            return {}
+    try:
+        photo_reg = _main_mod.load_photo_registry()
+        registry = _main_mod.load_registry()
+    except Exception:
+        logger.warning("Collection registry unavailable", exc_info=True)
         return {}
-    photo_reg = _main_mod.load_photo_registry()
-    registry = _main_mod.load_registry()
-    photos = photo_reg.list_photos() if hasattr(photo_reg, "list_photos") else []
-    for p in photos:
-        p.setdefault("registry_id", p.get("photo_id", ""))
 
-    # Fall back to raw photo_index if list_photos not available
-    if not photos:
-        pi_path = _main_mod.data_path / "photo_index.json"
-        if pi_path.exists():
-            pi = json.loads(pi_path.read_text(encoding="utf-8"))
-            photos = []
-            for registry_id, p in pi.get("photos", {}).items():
-                p["registry_id"] = registry_id  # the durable key community membership uses
-                photos.append(p)
-            for p in photos:
-                if "photo_id" not in p:
-                    # Try to generate from path
-                    path = p.get("path", "")
-                    if path:
-                        p["photo_id"] = hashlib.sha256(Path(path).name.encode()).hexdigest()[:16]
+    if scope.mode == "scoped":
+        # A stale local index must never replace the configured registry. Make new
+        # dictionaries so rendering cannot write cache IDs back into durable records.
+        rows = getattr(photo_reg, "_photos", None)
+        if not isinstance(rows, dict):
+            return {}
+        photos, seen = [], set()
+        for rid, record in rows.items():
+            if rid not in scope.ids or not scope.photo(rid):
+                continue
+            key = scope.aliases.get(rid, rid)
+            if key in seen:
+                continue
+            seen.add(key)
+            photos.append(
+                dict(
+                    record,
+                    registry_id=rid,
+                    photo_id=key,
+                    face_ids=[fid for fid in record.get("face_ids", ()) if scope.face(fid)],
+                )
+            )
+    elif scope.mode == "open":
+        photos = photo_reg.list_photos() if hasattr(photo_reg, "list_photos") else []
+        if not photos:
+            pi_path = _main_mod.data_path / "photo_index.json"
+            if pi_path.exists():
+                pi = json.loads(pi_path.read_text(encoding="utf-8"))
+                for rid, record in pi.get("photos", {}).items():
+                    photo = dict(record, registry_id=rid)
+                    if "photo_id" not in photo and photo.get("path"):
+                        photo["photo_id"] = hashlib.sha256(Path(photo["path"]).name.encode()).hexdigest()[:16]
+                    photos.append(photo)
 
     collections = {}
     for photo in photos:
-        if scope_ids is not None and photo.get("registry_id") not in scope_ids:
-            continue
         col_name = photo.get("collection", "") or photo.get("source", "")
         if not col_name:
             continue
@@ -310,26 +410,30 @@ def get(
 
     # Community context from middleware (PRD-035)
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    community = getattr(request.state, "community", None) if request else None
     # Registry-ID membership for the resolved community (the default archive at the root), failing
     # closed on transient scope loss or a missing community row (Lesson 151, QW-1; photo-intel
     # phase-2 audit). Suppress ALL cross-community output: grid, collections, filter pills, search.
-    community_photo_ids, _scope_failed = _resolve_community_photo_scope(request)
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
+    _scope_failed = scope.mode == "deny"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
 
     # Get decade and tag counts for filter pills (skipped when failing closed)
-    decade_counts = {} if _scope_failed else _main_mod._get_decade_counts()
-    tag_counts = {} if _scope_failed else _main_mod._get_tag_counts()
+    decade_counts, tag_counts = _archive_facets(scope)
 
     # Search-based filtering (uses search index for text, decade, tag)
     search_results = None
     search_photo_ids = None
     if (search_q or decade or tag) and not _scope_failed:
         search_results = _main_mod._search_photos(query=search_q, decade=decade, tag=tag)
-        search_photo_ids = {r.get("cache_photo_id", r["photo_id"]): r.get("match_reason") for r in search_results}
+        search_photo_ids = {
+            r.get("cache_photo_id") or scope.aliases.get(r["photo_id"], r["photo_id"]): r.get("match_reason")
+            for r in _visible_search(search_results, scope)
+        }
 
     # Gather photos with metadata
     photos = []
@@ -338,7 +442,6 @@ def get(
     # Community membership uses registry IDs, while _photo_cache keys are filename-hash cache IDs:
     # authorize each displayed entry through ALL registry rows behind it (fails closed on an
     # ambiguous duplicate registration; photo-intel phase-2 audit P1-3).
-    _cache_rows = _main_mod._cache_registry_rows() if community_photo_ids is not None else {}
 
     # Build face_id -> is_confirmed lookup ONCE to avoid N+1 get_identity_for_face calls (~2900 per page load)
     _face_id_confirmed = set()
@@ -357,9 +460,7 @@ def get(
         if _scope_failed:
             break  # fail closed — render empty grid, never leak cross-community photos
         # Apply community filter (PRD-035)
-        if community_photo_ids is not None and not _main_mod._cache_photo_in_scope(
-            photo_id_val, community_photo_ids, _cache_rows
-        ):
+        if not scope.photo(photo_id_val):
             continue
         collection = photo_data.get("collection", "")
         if collection:
@@ -371,10 +472,9 @@ def get(
         if search_photo_ids is not None and photo_id_val not in search_photo_ids:
             continue
 
-        face_count = len(photo_data.get("faces", []))
-        confirmed_count = sum(
-            1 for face in photo_data.get("faces", []) if face.get("face_id", "") in _face_id_confirmed
-        )
+        faces = visible_face_list(photo_data.get("faces", []), scope)
+        face_count = len(faces)
+        confirmed_count = sum(1 for face in faces if face.get("face_id", "") in _face_id_confirmed)
 
         photos.append(
             {
@@ -719,9 +819,11 @@ def photos_more(
     PHOTOS_PER_PAGE = 24
 
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    community = getattr(request.state, "community", None) if request else None
     # Bare /api/ requests skip the community middleware: resolve the default archive, never unscoped.
-    community_photo_ids, _scope_failed_api = _resolve_community_photo_scope(request)
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
+    _scope_failed_api = scope.mode == "deny"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
@@ -729,12 +831,14 @@ def photos_more(
 
     # Replicate same filtering/sorting as /photos
     search_photo_ids = None
-    if search_q or decade or tag:
+    if (search_q or decade or tag) and not _scope_failed_api:
         search_results = _main_mod._search_photos(query=search_q, decade=decade, tag=tag)
-        search_photo_ids = {r.get("cache_photo_id", r["photo_id"]): r.get("match_reason") for r in search_results}
+        search_photo_ids = {
+            r.get("cache_photo_id") or scope.aliases.get(r["photo_id"], r["photo_id"]): r.get("match_reason")
+            for r in _visible_search(search_results, scope)
+        }
 
     photos = []
-    _cache_rows = _main_mod._cache_registry_rows() if community_photo_ids is not None else {}
     # Build face_id -> is_confirmed lookup ONCE (same pattern as /photos route)
     _face_id_confirmed = set()
     for identity in registry.list_identities():
@@ -752,9 +856,7 @@ def photos_more(
     for photo_id_val, photo_data in (_main_mod._photo_cache or {}).items():
         if _scope_failed:
             break  # fail closed — render empty grid, never leak cross-community photos
-        if community_photo_ids is not None and not _main_mod._cache_photo_in_scope(
-            photo_id_val, community_photo_ids, _cache_rows
-        ):
+        if not scope.photo(photo_id_val):
             continue
         collection = photo_data.get("collection", "")
         if filter_collection and collection != filter_collection:
@@ -762,10 +864,9 @@ def photos_more(
         if search_photo_ids is not None and photo_id_val not in search_photo_ids:
             continue
         filename = photo_data.get("filename", "unknown")
-        face_count = len(photo_data.get("faces", []))
-        confirmed_count = sum(
-            1 for face in photo_data.get("faces", []) if face.get("face_id", "") in _face_id_confirmed
-        )
+        faces = visible_face_list(photo_data.get("faces", []), scope)
+        face_count = len(faces)
+        confirmed_count = sum(1 for face in faces if face.get("face_id", "") in _face_id_confirmed)
         photos.append(
             {
                 "photo_id": photo_id_val,
@@ -855,7 +956,6 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    community = getattr(request.state, "community", None) if request else None
 
     # Validate name_filter
     if name_filter not in ("all", "named", "needs_name"):
@@ -872,16 +972,15 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
     all_identities = registry.list_identities()
     awaiting_count = len([i for i in all_identities if i.get("state") != "CONFIRMED" and not i.get("merged_into")])
 
-    # Filter by community if available
-    community_ids = _main_mod._get_community_identity_ids(community)
+    from app.archive_scope import scope_for
+
+    scope = scope_for(request)
+    community_ids = scope.identity_ids()
     if community_ids is not None:
         all_confirmed = [i for i in all_confirmed if i["identity_id"] in community_ids]
-        awaiting_count = len(
-            [
-                i
-                for i in all_identities
-                if i.get("state") != "CONFIRMED" and not i.get("merged_into") and i["identity_id"] in community_ids
-            ]
+        awaiting_count = sum(
+            i.get("state") != "CONFIRMED" and not i.get("merged_into") and i["identity_id"] in community_ids
+            for i in all_identities
         )
 
     # Apply case-insensitive display-name search before tab filtering/sorting. Surname
@@ -915,9 +1014,11 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
         def photo_count(identity):
             face_ids = [
                 f if isinstance(f, str) else f.get("face_id", "")
-                for f in identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+                for f in visible_face_entries(identity, scope)
             ]
-            return len(photo_reg.get_photos_for_faces(face_ids))
+            if scope.mode == "open":
+                return len(photo_reg.get_photos_for_faces(face_ids))
+            return len(visible_photos_for_faces(face_ids, scope))
 
         confirmed.sort(key=photo_count, reverse=True)
     elif sort_by == "newest":
@@ -930,10 +1031,13 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
     for identity in confirmed:
         identity_id = identity["identity_id"]
         name = ensure_utf8_display(identity.get("name", ""))
-        all_faces = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+        all_faces = visible_face_entries(identity, scope)
         best_face = _main_mod.get_best_face_id(all_faces)
         crop_url = _main_mod.resolve_face_image_url(best_face, crop_files) if best_face and crop_files else None
-        face_count = len(all_faces)
+        photo_count_label = len(all_faces)
+        if scope.mode != "open":
+            face_ids = [f if isinstance(f, str) else f.get("face_id") for f in all_faces]
+            photo_count_label = len(visible_photos_for_faces(face_ids, scope))
 
         avatar = (
             Img(
@@ -953,7 +1057,10 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
             A(
                 avatar,
                 P(name, cls="text-sm font-medium text-white mt-3 text-center"),
-                P(f"{face_count} {'photo' if face_count == 1 else 'photos'}", cls="text-[10px] text-slate-500 mt-1"),
+                P(
+                    f"{photo_count_label} {'photo' if photo_count_label == 1 else 'photos'}",
+                    cls="text-[10px] text-slate-500 mt-1",
+                ),
                 href=f"{nav_prefix}/person/{identity_id}",
                 cls="flex flex-col items-center p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-emerald-500/30 transition-colors group block",
             )
@@ -1724,7 +1831,9 @@ def get(sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
-    collections = _get_collections_data(*_resolve_community_photo_scope(request))
+    from app.archive_scope import scope_for
+
+    collections = _get_collections_data(scope_for(request))
 
     # Build collection cards
     cards = []
@@ -1852,7 +1961,9 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     # Scoped: another archive's collection is "not found" here rather than shown.
-    collections = _get_collections_data(*_resolve_community_photo_scope(request))
+    from app.archive_scope import scope_for
+
+    collections = _get_collections_data(scope_for(request))
     col_name = _collection_from_slug(slug, collections)
 
     if not col_name or col_name not in collections:
