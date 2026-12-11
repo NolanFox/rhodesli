@@ -120,7 +120,7 @@ class TestSearchPersonQuery:
         ]
         mock_sb.table.return_value.select.return_value.ilike.return_value.neq.return_value.limit.return_value.execute.return_value = mock_result
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "Find Nace Capeluto"})
 
         assert resp.status_code == 200
@@ -135,7 +135,7 @@ class TestSearchPersonQuery:
         mock_result.data = []
         mock_sb.table.return_value.select.return_value.ilike.return_value.neq.return_value.limit.return_value.execute.return_value = mock_result
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "Find Nobody McNotReal"})
 
         assert resp.status_code == 200
@@ -185,7 +185,7 @@ class TestSearchTemporalQuery:
 
         mock_sb.table.side_effect = table_side_effect
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "Photos from the 1940s"})
 
         assert resp.status_code == 200
@@ -236,7 +236,7 @@ class TestSearchAggregateQuery:
         # identities count query — different chain
         mock_sb.table.return_value.select.return_value.neq.return_value.execute.return_value = mock_identity_result
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "How many photos are there?"})
 
         assert resp.status_code == 200
@@ -271,7 +271,7 @@ class TestSearchPhotoTypeQuery:
         chain = mock_sb.table.return_value.select.return_value
         chain.or_.return_value.limit.return_value.execute.return_value = mock_result
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "wedding photos"})
 
         assert resp.status_code == 200
@@ -290,7 +290,7 @@ class TestSearchUnknownQuery:
         """POST with unrecognizable query returns suggestions."""
         mock_sb = MagicMock()
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "asdfghjkl"})
 
         assert resp.status_code == 200
@@ -309,7 +309,7 @@ class TestSearchRelationshipQuery:
         """POST with 'children of Nace Capeluto' returns coming soon message."""
         mock_sb = MagicMock()
 
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.tools_routes.get_supabase_client", return_value=mock_sb):
             resp = _run_post(client, "/tools/search", data={"q": "children of Nace Capeluto"})
 
         assert resp.status_code == 200

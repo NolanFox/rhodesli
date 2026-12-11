@@ -107,7 +107,7 @@ class TestIdentitySuggestionPanel:
         person_id = identity["identity_id"]
 
         mock_sb = _mock_supabase_with_suggestion(person_id)
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.person_routes.get_supabase_client", return_value=mock_sb):
             response = client.get(f"/person/{person_id}")
 
         assert response.status_code == 200
@@ -135,7 +135,7 @@ class TestIdentitySuggestionPanel:
         person_id = identity["identity_id"]
 
         mock_sb = _mock_supabase_empty()
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.person_routes.get_supabase_client", return_value=mock_sb):
             response = client.get(f"/person/{person_id}")
 
         assert response.status_code == 200
@@ -190,7 +190,7 @@ class TestIdentitySuggestionPanel:
 
         mock_sb = MagicMock()
         mock_sb.table.side_effect = _failing_table
-        with patch("app.supabase_data.get_supabase_client", return_value=mock_sb):
+        with patch("app.person_routes.get_supabase_client", return_value=mock_sb):
             response = client.get(f"/person/{person_id}")
 
         assert response.status_code == 200
