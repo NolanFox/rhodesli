@@ -2067,6 +2067,26 @@ def _guess_region(location_text: str) -> str:
     return "Unknown"
 
 
+def _save_anchor_comparison(client, photo_id: str, entry: dict) -> bool:
+    """Append to an existing label only. A missing label is an intentional skip."""
+    from app.supabase_data import _date_versions, _guarded_merge
+
+    snapshot = _date_versions(client, [photo_id]).get(photo_id)
+    if snapshot is None:
+        return False
+
+    def merge(stored):
+        # Rebuild from the latest history on each retry, without mutating the snapshot.
+        history = stored.get("anchor_comparisons", [])
+        if not isinstance(history, list):
+            raise ValueError("Malformed anchor comparison history")
+        return {"data": {**stored, "anchor_comparisons": [*history, entry]}}
+
+    if not _guarded_merge(client, photo_id, snapshot, merge):
+        raise ConnectionError("Unconfirmed anchor comparison write")
+    return True
+
+
 @rt("/api/photo/{photo_id}/anchor-compare")
 async def post(photo_id: str, anchor_photo_id: str = "", sess=None):
     """Admin-only: Compare this photo with an anchor photo for date refinement.
@@ -2243,14 +2263,9 @@ async def post(photo_id: str, anchor_photo_id: str = "", sess=None):
     try:
         from app.supabase_data import get_supabase_client as _get_sb
 
-        sb = _get_sb()
-        existing = sb.table("date_labels").select("data").eq("photo_id", photo_id).execute()
-        if not existing.data:
-            logger.info(f"No existing date_label for {photo_id}, skipping anchor comparison storage")
-            return Div(*parts, cls="bg-slate-800/50 rounded-lg p-3 mt-2", data_testid="anchor-compare-result")
-        existing_data = existing.data[0]["data"] or {}
-        comparisons = existing_data.get("anchor_comparisons", [])
-        comparisons.append(
+        saved = _save_anchor_comparison(
+            _get_sb(),
+            photo_id,
             {
                 "anchor_photo_id": anchor_photo_id,
                 "anchor_date": anchor_label.get("best_year_estimate"),
@@ -2262,14 +2277,12 @@ async def post(photo_id: str, anchor_photo_id: str = "", sess=None):
                 "model": "gemini-2.0-flash",
                 "compared_at": datetime.now(timezone.utc).isoformat(),
                 "review_status": "pending",
-            }
+            },
         )
-        existing_data["anchor_comparisons"] = comparisons
-        sb.table("date_labels").upsert(
-            {"photo_id": photo_id, "data": existing_data},
-            on_conflict="photo_id",
-        ).execute()
+        if not saved:
+            parts.append(P("Comparison not saved. This photo has no date label.", cls="text-amber-400 text-sm"))
     except Exception as e:
-        logger.warning(f"Failed to store anchor comparison: {e}")
+        logger.warning("Could not confirm anchor comparison save (%s)", type(e).__name__)
+        parts.append(P("Could not confirm that the comparison was saved.", cls="text-amber-400 text-sm"))
 
     return Div(*parts, cls="bg-slate-800/50 rounded-lg p-3 mt-2", data_testid="anchor-compare-result")

@@ -3388,8 +3388,17 @@ def save_photo_registry(registry):
     if DATA_SOURCE == "postgres":
         # Synchronous write — failures are visible (Session 105b)
         try:
-            from app.supabase_data import shadow_write_photos_batch, shadow_write_photo_faces_batch
+            from app.supabase_data import _photo_date_fields, shadow_write_photos_batch, shadow_write_photo_faces_batch
 
+            original = getattr(registry, "_loaded_photo_dates", None)
+            if isinstance(original, dict):
+                for item in items:
+                    pid = item["photo_id"]
+                    if pid not in original:
+                        continue  # A newly registered photo can carry initial dates.
+                    for field, value in _photo_date_fields(item).items():
+                        if field in original[pid] and original[pid][field] == value:
+                            del item[field]  # An unrelated metadata edit must not replay an old date.
             shadow_write_photos_batch(items, strict=True)
             shadow_write_photo_faces_batch(face_items, strict=True)
         except Exception:
@@ -3398,7 +3407,13 @@ def save_photo_registry(registry):
             logging.exception("Photo save incomplete. Reload and retry the idempotent write.")
             raise
 
-    _photo_registry_cache = None if getattr(registry, "photo_dates_unavailable", False) is True else registry
+    if DATA_SOURCE == "postgres" and isinstance(getattr(registry, "_loaded_photo_dates", None), dict):
+        # A concurrent date may have won while we were editing other columns.
+        # Fetch current evidence on the next read, even when this save succeeded.
+        _photo_registry_cache = None
+        _invalidate_all_caches()
+    else:
+        _photo_registry_cache = None if getattr(registry, "photo_dates_unavailable", False) is True else registry
 
     photo_index_path = data_path / "photo_index.json"
     registry.save(photo_index_path)
@@ -4112,6 +4127,10 @@ def _build_caches_impl():
 
 def get_photo_metadata(photo_id: str) -> dict:
     """Get photo metadata including face bboxes."""
+    if _photo_cache_needs_dates and _photo_cache is not None and _photo_registry_cache is None:
+        # Metadata-only callers may never visit a page that retries the registry.
+        # Hold the existing alias map until the optional overlay recovers.
+        load_photo_registry()
     _build_caches()
     result = _photo_cache.get(photo_id)
     if result is None and _photo_id_aliases:

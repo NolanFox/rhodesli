@@ -20,9 +20,11 @@ import logging
 import os
 import re
 import secrets
+import stat
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 
 # Add project root to path
@@ -33,6 +35,7 @@ from core.storage import (
     _get_r2_client,
     can_write_r2,
 )
+from scripts.backup_validation import validate_member
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +99,22 @@ def get_backup_key(date_str: str, filename: str) -> str:
     return f"{root}/{date_str}/{filename}"
 
 
+@contextmanager
+def _source_directory(path: Path):
+    """Walk the original path one component at a time, pinning each directory."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor or ".", flags)
+    try:
+        parts = path.parts[1:] if path.anchor else path.parts
+        for part in parts:
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        yield directory
+    finally:
+        os.close(directory)
+
+
 def get_files_to_backup(data_dir: Path | None = None) -> list[tuple[Path, str]]:
     """Get list of (path, filename) pairs for files that exist and should be backed up.
 
@@ -109,10 +128,18 @@ def get_files_to_backup(data_dir: Path | None = None) -> list[tuple[Path, str]]:
         data_dir = DATA_DIR
 
     result = []
-    for filename in BACKUP_FILES:
-        filepath = data_dir / filename
-        if filepath.exists():
-            result.append((filepath, filename))
+    try:
+        with _source_directory(data_dir) as directory:
+            for filename in BACKUP_FILES:
+                try:
+                    info = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"Unsafe backup input: {filename}")
+                result.append((data_dir / filename, filename))
+    except FileNotFoundError:
+        return []
     return result
 
 
@@ -248,17 +275,17 @@ def _reject_constant(value: str):
     raise ValueError("Non-finite JSON constant")
 
 
-def _read_input(filepath: Path) -> bytes:
-    if filepath.is_symlink() or not filepath.is_file():
-        raise ValueError(f"Unsafe backup input: {filepath.name}")
-    data = filepath.read_bytes()
-    if not data:
-        raise ValueError(f"Empty backup input: {filepath.name}")
-    if filepath.suffix == ".json":
-        try:
-            json.loads(data, parse_constant=_reject_constant)
-        except (ValueError, RecursionError) as exc:
-            raise ValueError(f"Invalid JSON: {filepath.name}") from exc
+def _read_input(directory: int, name: str) -> bytes:
+    # Discovery and opening are separate. Recheck the opened file before reading.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Unsafe backup input: {name}")
+        data = source.read()
+        if len(data) != info.st_size:
+            raise ValueError(f"Backup input changed size: {name}")
+    validate_member(name, data)
     return data
 
 
@@ -273,7 +300,7 @@ def _verify_generation(client, bucket: str, generation: str, entries: dict) -> N
 
     for name in BACKUP_FILES:
         response = client.get_object(Bucket=bucket, Key=get_backup_key(generation, name))
-        with closing(response["Body"]) as body:
+        with closing(response["Body"]) as body, BytesIO() as payload:
             _check_response(response)
             if response.get("MissingMeta", 0) or response.get("Metadata") != {MANIFEST_KEY: manifest}:
                 raise ValueError(f"Remote manifest mismatch: {name}")
@@ -286,8 +313,11 @@ def _verify_generation(client, bucket: str, generation: str, entries: dict) -> N
                 if size > entries[name]["size"]:
                     raise ValueError(f"Excess remote bytes: {name}")
                 digest.update(chunk)
+                payload.write(chunk)
             if {"size": size, "sha256": digest.hexdigest()} != entries[name]:
                 raise ValueError(f"Remote content mismatch: {name}")
+            # Direct callers may have supplied matching hashes for invalid content.
+            validate_member(name, payload.getvalue())
 
 
 def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
@@ -308,7 +338,8 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
         if present != set(BACKUP_FILES) or len(files) != len(BACKUP_FILES):
             raise ValueError("Unexpected or duplicate snapshot member")
         # Validate before the first PUT and hash precisely the bytes we send.
-        contents = {name: _read_input(path) for path, name in files}
+        with _source_directory(DATA_DIR if data_dir is None else data_dir) as directory:
+            contents = {name: _read_input(directory, name) for _, name in files}
         generation = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%S%fZ-") + secrets.token_hex(6)
         result["generation"] = generation
         entries = {name: file_integrity(data) for name, data in contents.items()}
@@ -350,6 +381,8 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
             generation=generation,
             entries=entries,
         )
+        if not dry_run:
+            result["manifest_sha256"] = hashlib.sha256(manifest.encode()).hexdigest()
     except _PruneFailure as exc:
         result["pruned"] = exc.count
         result["errors"].append(str(exc))
@@ -369,6 +402,8 @@ def main():
         logger.error("%s", error)
     if result["errors"]:
         sys.exit(1)
+    if args.execute and "manifest_sha256" in result:
+        print(json.dumps({k: result[k] for k in ("generation", "manifest_sha256")}))
 
 
 if __name__ == "__main__":

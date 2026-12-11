@@ -142,6 +142,49 @@ def resolve_photo_path(photo_entry: dict) -> Path | None:
     return None
 
 
+def _save_event_context(client, photo_id: str, result: dict) -> None:
+    """Refresh event fields while filling only gaps in the latest label."""
+    from app.supabase_data import _date_versions, _guarded_merge
+
+    defaults = {
+        key: result[key]
+        for key in (
+            "date_estimation",
+            "face_analysis",
+            "location",
+            "historical_context",
+            "scene_category",
+            "objects",
+            "subject_ages",
+        )
+        if key in result
+    }
+    if not defaults and "event_context" not in result and "relationship_inference" not in result:
+        raise ValueError("No event extraction fields to save")
+    snapshot = _date_versions(client, [photo_id]).get(photo_id)
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    def merge(stored):
+        # A concurrent writer may have filled a gap since the initial read.
+        merged = {**defaults, **stored}
+        for key in ("event_context", "relationship_inference"):
+            if key not in result:
+                continue
+            previous = stored.get(key)
+            if stored.get(f"{key}_source") == "human" or (
+                isinstance(previous, dict) and previous.get("source") == "human"
+            ):
+                raise ValueError(f"Refusing to replace human {key}")
+            merged[key] = result[key]
+        if "event_context" in result:
+            merged["event_context_source"] = "gemini_batch_identification"
+            merged["event_context_created_at"] = created_at
+        return {"data": merged}
+
+    if not _guarded_merge(client, photo_id, snapshot, merge):
+        raise ConnectionError("Unconfirmed event context write")
+
+
 def run_batch(
     community_id: str,
     dry_run: bool = False,
@@ -488,46 +531,17 @@ def run_batch(
             couples = len(ri.get("couple_pairs", []))
             logger.info(f"  -> event={event_type}, formality={formality}, couples={couples}")
 
-            # Upsert to Supabase date_labels (source of truth — Lesson 162)
-            # Read-merge-write: preserve existing date_estimation and human corrections
+            # The model call incurred its cost even if persistence fails.
+            total_cost += cost_per_photo
             try:
-                _sb = get_supabase_client()
-                existing_resp = _sb.table("date_labels").select("data").eq("photo_id", pid).execute()
-                existing_data = (existing_resp.data[0]["data"] if existing_resp.data else {}) or {}
-                if isinstance(existing_data, str):
-                    existing_data = json.loads(existing_data)
-
-                # Merge: keep existing fields, add/update event_context and relationship_inference
-                merged_data = {**existing_data}
-                merged_data["event_context"] = ec
-                merged_data["relationship_inference"] = ri
-                # Also store the full identification result for other fields
-                for key in (
-                    "date_estimation",
-                    "face_analysis",
-                    "location",
-                    "historical_context",
-                    "scene_category",
-                    "objects",
-                    "subject_ages",
-                ):
-                    if key in result and key not in merged_data:
-                        merged_data[key] = result[key]
-                merged_data["event_context_source"] = "gemini_batch_identification"
-                merged_data["event_context_created_at"] = datetime.now(timezone.utc).isoformat()
-
-                _sb.table("date_labels").upsert(
-                    {"photo_id": pid, "data": merged_data},
-                    on_conflict="photo_id",
-                ).execute()
+                _save_event_context(sb, pid, result)
             except Exception as sync_err:
-                logger.error(f"  Supabase date_labels upsert FAILED: {sync_err}")
+                logger.error("  Could not confirm event context save (%s)", type(sync_err).__name__)
                 error_count += 1
                 time.sleep(delay_between)
                 continue  # Don't count as success if write failed (Codex P1)
 
             success_count += 1
-            total_cost += cost_per_photo
 
             # Lesson 161: Verify FULL output quality on first successful call
             if success_count == 1:

@@ -636,6 +636,25 @@ def get_gemini_call_summary(batch_id=None):
 # JSON to Supabase as the primary data store.
 
 
+def _require_photo_ack(result, rows, *, id_key="photo_id"):
+    """Require one returned row per ID, including the correct parent photo for each face."""
+
+    def by_id(records):
+        photos = {}
+        for row in records:
+            if not isinstance(row, dict):
+                raise ConnectionError("Malformed photo write acknowledgement")
+            key, photo_id = row.get(id_key), row.get("photo_id")
+            if not all(isinstance(value, str) and value for value in (key, photo_id)) or key in photos:
+                raise ConnectionError(f"Invalid or repeated {id_key} in photo write")
+            photos[key] = photo_id
+        return photos
+
+    returned = getattr(result, "data", None)
+    if not isinstance(returned, list) or len(returned) != len(rows) or by_id(returned) != by_id(rows):
+        raise ConnectionError(f"Unconfirmed photo write for {id_key}")
+
+
 def shadow_write_photo(photo_data: dict, strict: bool = False) -> None:
     """Shadow-write photo metadata to Supabase.
 
@@ -664,7 +683,9 @@ def shadow_write_photo(photo_data: dict, strict: bool = False) -> None:
             "job_id": photo_data.get("job_id"),
         }
         plan = _prepare_photo_dates(client, [photo_data])
-        client.table("photos").upsert(row).execute()
+        result = client.table("photos").upsert(row).execute()
+        if strict:
+            _require_photo_ack(result, [row])
         _commit_photo_dates(client, plan.values())
     except Exception as e:
         logger.error(f"Shadow write photo failed: {e}")
@@ -788,7 +809,9 @@ def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> 
                 }
             )
         try:
-            client.table("photos").upsert(rows).execute()
+            result = client.table("photos").upsert(rows).execute()
+            if strict:
+                _require_photo_ack(result, rows)
             _commit_photo_dates(client, [plan[p["photo_id"]] for p in batch if p.get("photo_id") in plan])
             written += len(rows)
         except Exception as e:
@@ -831,7 +854,9 @@ def shadow_write_photo_faces_batch(photos_with_faces: list[dict], strict: bool =
     for i in range(0, len(rows), batch_size):
         batch = rows[i : i + batch_size]
         try:
-            client.table("photo_faces").upsert(batch).execute()
+            result = client.table("photo_faces").upsert(batch).execute()
+            if strict:
+                _require_photo_ack(result, batch, id_key="face_id")
             written += len(batch)
         except Exception as e:
             logger.error(f"Shadow write photo_faces batch failed: {e}")
@@ -1118,7 +1143,8 @@ def _write_photo_dates(client, photos):
     _commit_photo_dates(client, _prepare_photo_dates(client, photos).values())
 
 
-def _merge_labels(client, rows, *, estimates_only=False):
+def _merge_labels(client, rows, *, estimates_only=False, on_confirmed=None):
+    """Report each confirmed merge immediately, even if a later row fails."""
     existing = _date_versions(client, {row["photo_id"] for row in rows})
     for row in rows:
         def merge(stored):
@@ -1135,6 +1161,8 @@ def _merge_labels(client, rows, *, estimates_only=False):
 
         pid = row["photo_id"]
         _guarded_merge(client, pid, existing.get(pid), merge)
+        if on_confirmed is not None:
+            on_confirmed()
 
 
 def merge_date_estimate(client, photo_id, fields):
@@ -1184,6 +1212,11 @@ def sync_date_labels_batch(labels_list: list) -> int:
         return 0
 
     written = 0
+
+    def count_confirmed():
+        nonlocal written
+        written += 1
+
     batch_size = 100
     for i in range(0, len(labels_list), batch_size):
         batch = labels_list[i : i + batch_size]
@@ -1211,8 +1244,7 @@ def sync_date_labels_batch(labels_list: list) -> int:
                 }
             )
         try:
-            _merge_labels(client, rows)
-            written += len(rows)
+            _merge_labels(client, rows, on_confirmed=count_confirmed)
         except (*_SUPABASE_ERRORS, ValueError) as e:
             logger.warning(f"Supabase date labels batch sync failed: {e}")
     return written

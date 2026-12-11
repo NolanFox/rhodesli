@@ -38,6 +38,29 @@ def validate_photo_entry(photo_id: str, entry: dict) -> None:
         raise ValueError(f"Photo {photo_id} missing required fields: {missing}")
 
 
+def _registry_rows(client, table: str, columns: str, key: str):
+    """Read through an empty page, even when the server caps the requested range."""
+    after = None
+    seen = set()
+    for _ in range(10_000):
+        query = client.table(table).select(columns).order(key)
+        if after is not None:
+            query = query.gt(key, after)
+        rows = query.range(0, 999).execute().data
+        if not isinstance(rows, list):
+            raise ConnectionError(f"Missing {table} query result")
+        if not rows:
+            return
+        for row in rows:
+            current = row.get(key) if isinstance(row, dict) else None
+            if not isinstance(current, str) or not current or current in seen:
+                raise ValueError(f"Incomplete or repeated {table} page")
+            seen.add(current)
+            after = current
+            yield row
+    raise ConnectionError(f"{table} page limit exceeded without a terminal read")
+
+
 class PhotoRegistry:
     """
     Registry mapping photos to faces and faces to photos.
@@ -392,7 +415,8 @@ class PhotoRegistry:
             PhotoRegistry instance, or None if Supabase is unavailable.
         """
         try:
-            from app.supabase_data import get_supabase_client, load_photo_dates, _photo_date_fields, _merge_photo_dates
+            from app.supabase_data import get_supabase_client, load_photo_dates, _merge_photo_dates
+            from core.photo_dates import validated_photo_dates
         except ImportError:
             logger.warning("supabase_data not available for Postgres photo load")
             return None
@@ -402,42 +426,9 @@ class PhotoRegistry:
             return None
 
         try:
-            # Load photos (paginated)
-            all_photos = []
-            page_size = 1000
-            offset = 0
-            while True:
-                result = (
-                    client.table("photos")
-                    # Date columns vary by schema. Select existing columns and
-                    # copy only allowlisted fields into the registry below.
-                    .select("*")
-                    .range(offset, offset + page_size - 1)
-                    .execute()
-                )
-                if not result.data:
-                    break
-                all_photos.extend(result.data)
-                if len(result.data) < page_size:
-                    break
-                offset += page_size
-
-            # Load photo_faces (paginated)
-            all_faces = []
-            offset = 0
-            while True:
-                result = (
-                    client.table("photo_faces")
-                    .select("face_id, photo_id")
-                    .range(offset, offset + page_size - 1)
-                    .execute()
-                )
-                if not result.data:
-                    break
-                all_faces.extend(result.data)
-                if len(result.data) < page_size:
-                    break
-                offset += page_size
+            # Date columns vary by schema. Copy only allowlisted fields below.
+            all_photos = list(_registry_rows(client, "photos", "*", "photo_id"))
+            all_faces = _registry_rows(client, "photo_faces", "face_id, photo_id", "face_id")
 
             # Build face_id -> photo_id mapping
             face_to_photo = {}
@@ -481,10 +472,27 @@ class PhotoRegistry:
                     entry["created_at"] = row["created_at"]
                 if row.get("updated_at"):
                     entry["updated_at"] = row["updated_at"]
-                raw_dates = {k: v for k, v in _photo_date_fields(row).items() if v is not None}
-                entry.update(_merge_photo_dates(raw_dates, photo_dates.get(photo_id, {}).copy()))
+                raw_dates = {}
+                try:
+                    raw_dates, bad_raw = validated_photo_dates(row)
+                    overlay, bad_overlay = validated_photo_dates(photo_dates.get(photo_id, {}))
+                    if bad_raw or bad_overlay:
+                        registry.photo_dates_unavailable = True
+                    entry.update(_merge_photo_dates(raw_dates.copy(), overlay))
+                except Exception as exc:
+                    # Never let one optional merge hide the base photo or other rows.
+                    registry.photo_dates_unavailable = True
+                    entry.update(raw_dates)
+                    logger.warning("Photo date merge failed (%s), retaining raw dates", type(exc).__name__)
                 registry._photos[photo_id] = entry
 
+            # Remember the capture projection separately from mutable photo metadata.
+            # This transient baseline is never serialized to the offline index.
+            from app.supabase_data import _photo_date_fields
+
+            registry._loaded_photo_dates = {
+                pid: _photo_date_fields(row) for pid, row in registry._photos.items()
+            }
             registry._face_to_photo = face_to_photo
 
             # Pre-build filename index for cross-ID resolution (inbox vs SHA256)

@@ -48,12 +48,51 @@ DIGITAL_ERA = 1990  # earliest year a scanner/camera clock plausibly wrote a dat
 DOCUMENTED, ESTIMATED, UNKNOWN = "documented", "estimated", "unknown"
 
 
+def _date_text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_date_value(value) -> bool:
+    # Capture dates can be free text or a bare year in the range recognized by _YEAR.
+    return _date_text(value) or (isinstance(value, int) and 1600 <= value < 2100)
+
+
+def validated_photo_dates(fields: dict) -> tuple[dict, bool]:
+    """Project readable registry dates and report any malformed groups.
+
+    Keep provenance with its value. Dropping only a bad source could turn a
+    clock into a documented date, or attach a source to a different date.
+    """
+    dates = {}
+    invalid = False
+    for key, tag in (("date_taken", "date_taken_source"), ("exif_datetime", "exif_datetime_tag")):
+        value, source = fields.get(key), fields.get(tag)
+        if value is None and source is None:
+            continue
+        valid = _valid_date_value(value) if key == "date_taken" else _date_text(value)
+        if not valid or (source is not None and not _date_text(source)):
+            invalid = True
+            continue
+        dates[key] = value
+        if source is not None:
+            dates[tag] = source
+
+    estimate = fields.get("date_estimate")
+    if estimate is not None:
+        if _valid_date_value(estimate):
+            dates["date_estimate"] = estimate
+        else:
+            invalid = True
+    return dates, invalid
+
+
 def date_taken_kind(value, photo_meta: dict | None = None) -> str | None:
     """Classify a stored ``date_taken``: "documented", "device_timestamp", "unverified" or None."""
-    if value is None or not str(value).strip():
+    source = (photo_meta or {}).get("date_taken_source")
+    if not _valid_date_value(value) or (source is not None and not isinstance(source, str)):
         return None
     text = str(value).strip().replace("\u2019", "'").replace("\u2018", "'")
-    source = ((photo_meta or {}).get("date_taken_source") or "").lower()
+    source = (source or "").lower()
     if source == "human":
         return DOCUMENTED
     if source in ("exif", "device") or _DEVICE_TIMESTAMP.match(text):
@@ -245,7 +284,8 @@ def age_year(photo_meta: dict | None, date_label: dict | None) -> int | None:
 def device_timestamp(photo_meta: dict | None) -> str | None:
     """The scan/file timestamp, if ``date_taken`` (or ``exif_datetime``) holds one."""
     photo_meta = photo_meta or {}
-    if photo_meta.get("exif_datetime"):
-        return str(photo_meta["exif_datetime"])
+    exif = photo_meta.get("exif_datetime")
+    if _date_text(exif):
+        return exif
     raw = photo_meta.get("date_taken")
     return str(raw) if date_taken_kind(raw, photo_meta) == "device_timestamp" else None

@@ -3,9 +3,10 @@
 Restore data files from Cloudflare R2 backup.
 
 Lists available backup dates and restores a specific backup to the data directory.
-Restores require a matching volume manifest by default. Only --allow-unverified
-permits recovery of an entire legacy set without metadata. The last stdout line
-of a restore attempt is a JSON report with separate counts for each outcome.
+Volume generations require all five files and a matching manifest on each.
+Historical daily backups may contain a subset. Only --allow-unverified permits
+recovery of a daily set without metadata. The last stdout line of a restore
+attempt is a JSON report with separate counts for each outcome.
 
 Run with other volume writers and readers stopped. Individual renames do not
 publish the set atomically. A failed publication rolls back. After a crash,
@@ -62,6 +63,7 @@ sys.path.insert(0, str(project_root))
 
 # Reuse R2 client setup from backup script
 from scripts.backup_to_r2 import get_bucket_name, get_r2_client
+from scripts.backup_validation import validate_member
 from scripts.backup_volume_to_r2 import (
     BACKUP_FILES,
     MANIFEST_KEY,
@@ -88,6 +90,11 @@ class RestoreReport:
         self.restored_unverified = outcome.restored_unverified
 
 
+def _is_daily_backup(date_str: str) -> bool:
+    """Only the historical daily root permits subsets or pre-manifest recovery."""
+    return get_backup_key(date_str, "") == f"backups/{date_str}/"
+
+
 def _listed_files(client, bucket: str, date_str: str, *, strict_keys: bool) -> dict[str, int]:
     """Only exact keys may select a local filename. Never flatten a remote path."""
     if not valid_generation(date_str):
@@ -109,14 +116,15 @@ def _listed_files(client, bucket: str, date_str: str, *, strict_keys: bool) -> d
     return sizes
 
 
-def _reject_constant(_value):
-    raise ValueError("Non-standard JSON constant")
-
-
 def _stage_snapshot(
     client, bucket: str, date_str: str, sizes: dict[str, int], stage: Path, *, allow_unverified: bool
 ) -> tuple[bool, dict]:
     """Validate the bytes on disk, including explicitly allowed legacy files."""
+    if not _is_daily_backup(date_str):
+        if sizes.keys() != set(BACKUP_FILES):
+            raise ValueError("Volume generation must contain all five backup files")
+        allow_unverified = False
+
     manifest = None
     entries = {}
     for index, (name, size) in enumerate(sizes.items()):
@@ -150,8 +158,9 @@ def _stage_snapshot(
         data = path.read_bytes()
         if not data or len(data) != size:
             raise ValueError(f"Empty or incomplete staged file: {name}")
-        if name.endswith(".json"):
-            json.loads(data, parse_constant=_reject_constant)
+        # Historical empty photo maps predate the modern photos wrapper.
+        if not (_is_daily_backup(date_str) and name == "photo_index.json" and data == b"{}"):
+            validate_member(name, data)
         entries[name] = file_integrity(data)
         del data
 
@@ -420,15 +429,16 @@ def recover_restore(data_dir: Path) -> RestoreReport | None:
         return _finish(root, fd)
 
 
-def restore_backup(client, bucket: str, date_str: str, data_dir: Path) -> int:
+def restore_backup(client, bucket: str, date_str: str, data_dir: Path, *, manifest_sha256: str | None = None) -> int:
     """Return verified replacements only. Legacy recovery requires explicit CLI opt-in."""
     report = RestoreReport(date_str)
-    _restore_snapshot(client, bucket, report, data_dir, allow_unverified=False)
+    _restore_snapshot(client, bucket, report, data_dir, allow_unverified=False, manifest_sha256=manifest_sha256)
     return report.restored_verified
 
 
-def _restore_snapshot(client, bucket: str, report: RestoreReport, data_dir: Path, *, allow_unverified: bool) -> None:
-    _restore(lambda: (client, bucket), report, data_dir, allow_unverified=allow_unverified)
+def _restore_snapshot(client, bucket: str, report: RestoreReport, data_dir: Path, *, allow_unverified: bool, manifest_sha256: str | None = None) -> None:
+    _restore(lambda: (client, bucket), report, data_dir, allow_unverified=allow_unverified,
+             manifest_sha256=manifest_sha256)
 
 
 @contextmanager
@@ -472,7 +482,7 @@ def _transaction(root: Path, fd: int, report: RestoreReport, journal: _Journal):
     report.record(result)
 
 
-def _restore(source, report: RestoreReport, data_dir: Path, *, allow_unverified: bool) -> None:
+def _restore(source, report: RestoreReport, data_dir: Path, *, allow_unverified: bool, manifest_sha256: str | None = None) -> None:
     """Hold the destination lock from recovery through receipt and cleanup."""
     root = data_dir.absolute()
     journal = _Journal(report.date, allow_unverified)
@@ -490,6 +500,10 @@ def _restore(source, report: RestoreReport, data_dir: Path, *, allow_unverified:
             verified, entries = _stage_snapshot(
                 client, bucket, report.date, sizes, stage, allow_unverified=allow_unverified
             )
+            if manifest_sha256 is not None:
+                digest = hashlib.sha256(volume_manifest(report.date, entries).encode()).hexdigest()
+                if not verified or digest != manifest_sha256:
+                    raise ValueError("Snapshot does not match the separately retained manifest digest")
             journal.verification = "verified" if verified else "unverified"
             if not verified:
                 print(
@@ -559,9 +573,13 @@ def main():
         help="Skip confirmation prompt",
     )
     parser.add_argument(
+        "--manifest-sha256",
+        help="Require the SHA-256 from a trusted backup receipt retained outside the storage bucket",
+    )
+    parser.add_argument(
         "--allow-unverified",
         action="store_true",
-        help="Allow a legacy set only if every object lacks metadata. Integrity and completeness cannot be verified.",
+        help="Allow a daily backup only if every object lacks metadata. Integrity and completeness cannot be verified.",
     )
     parser.add_argument(
         "--data-dir",
@@ -571,6 +589,9 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.manifest_sha256 is not None and (args.list or args.recover or args.allow_unverified):
+        parser.error("--manifest-sha256 requires a verified restore with --date")
 
     if args.list:
         try:
@@ -608,7 +629,8 @@ def main():
 
     report = RestoreReport(args.date)
     try:
-        _restore(lambda: _cli_source(args.date), report, data_dir, allow_unverified=args.allow_unverified)
+        _restore(lambda: _cli_source(args.date), report, data_dir, allow_unverified=args.allow_unverified,
+                 manifest_sha256=args.manifest_sha256)
     except RuntimeError as exc:
         sys.exit(f"ERROR: {exc}")
     finally:

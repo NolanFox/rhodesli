@@ -38,3 +38,13 @@ The earlier default-environment run (`env -u DATA_SOURCE`) passed 208 focused ch
 
 
 The revised recovery and date tests passed 298 focused cases. These include an ignored insert, an interleaved newer capture during each estimate write path, an unavailable second batch before any photo publication, a successful retry and explicit month precision in the photo projection. The table above was reproduced with the journaled reader.
+
+## Third review candidate
+
+The second independent test set exposed 19 failures in 82 checks. The revised candidate passes 81 of those checks and 568 of 569 across the local recovery and date regression run. The fast suite passed 5,151 with the same five upload-page failures, 17 skips and one expected failure. The synthetic round trip still preserved 6/6 dates in each writer and five identical files in the intact restore. Truncation, changed bytes, missing metadata and the old unverified format each left all five destinations intact.
+
+**Single known red in the focused run** is `test_matching_manifest_preserves_good_set[altered-valid]`. The test replaces one valid filename with another and rewrites the manifest consistently. The accompanying numeric array contains no filename. A self-consistent set alone cannot establish which name was original. On a verified backup the writer emits a generation and a SHA-256 digest of its manifest. Retain that pair independently and pass the digest to restore via `--manifest-sha256` with the exact generation. A separate regression verifies that this rejects even a consistent rewrite. This check depends on the provenance of the retained digest. It cannot authenticate historical backups retroactively.
+
+The startup writer now requires a complete set of five, checks the object inventory and reads it back. The restore checks structured fields and array framing before publication. The validator inspects the supported object-array instructions without loading the pickled objects. Older legitimate layouts outside that subset may be refused. The separate legacy daily uploader has no equivalent guarantee. This work does not measure live volume usage or authorize uploads. The last recorded value in the [baseline](LOCAL_RESULTS.md) was 495.7 of 500 MB, leaving about 4.3 MB at that reading.
+
+Registry saves compare capture values to the loaded projection and submit deliberate edits, preserving later unrelated updates. Optional date read failures trigger a retry on the next load. Explicit edits still depend on the version maintained by other writers. A stale legacy JSON copy can differ from the database, and there is no transaction across the three tables. Real database behavior, object storage and available space remain unverified.
