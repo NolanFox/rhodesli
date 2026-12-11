@@ -24,6 +24,8 @@ from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, R
 from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
 
+from app.components.nav import _archive_brand, _archive_name
+from app.components.photo_analysis import _get_date_badge, _indexed_photo_date
 from app.main import rt
 from app.archive_scope import current_scope, scope_for
 from app.utils import photo_url, _section_for_state
@@ -104,10 +106,22 @@ def _timeline_documents(scope):
     ]
 
 
+def _timeline_date_fields(date, label, photo):
+    return {
+        "year": date.year,
+        "decade": date.year // 10 * 10,
+        "date_text": date.label.replace("-", "–") if date.is_estimate else date.label,
+        "age_year": age_year(photo, label),
+        "confidence": label.get("confidence", "medium") if date.is_estimate else "documented",
+        "prob_range": [date.low, date.high] if date.is_estimate and date.low is not None and date.high is not None else [],
+    }
+
+
 def _timeline_eligible_photo_ids(
     search_docs: list[dict],
     photo_cache: dict,
     *,
+    date_labels: dict | None = None,
     start: int | None = None,
     end: int | None = None,
     collection: str = "",
@@ -116,14 +130,13 @@ def _timeline_eligible_photo_ids(
     eligible_photo_ids = set()
     for doc in search_docs:
         photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
-        year = doc.get("best_year_estimate") or doc.get("estimated_decade")
-        if not photo_id or not year:
+        if not photo_id:
             continue
-        if start and year < start:
+        photo = (photo_cache or {}).get(photo_id, {})
+        date, _ = _indexed_photo_date(doc, photo, date_labels or {})
+        if date.year is None or (start and date.year < start) or (end and date.year > end):
             continue
-        if end and year > end:
-            continue
-        photo_collection = (photo_cache or {}).get(photo_id, {}).get("collection", "")
+        photo_collection = photo.get("collection", "")
         if collection and photo_collection != collection:
             continue
         eligible_photo_ids.add(photo_id)
@@ -6798,6 +6811,8 @@ def _sort_photos(photos: list, sort_by: str) -> list:
         NO_DATE = 9999 if sort_by == "oldest" else 0
 
         def _year_key(p):
+            if "capture_date" in p:
+                return p["capture_date"].year or NO_DATE
             label = labels.get(p["photo_id"], {})
             year = label.get("best_year_estimate") or label.get("estimated_decade") or 0
             return year if year else NO_DATE
@@ -8803,6 +8818,7 @@ def get(
             P("No photos or events match your filters."),
         )
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    archive_name = _archive_name(request, community_slug)
 
     _main_mod._build_caches()
     photo_cache = _main_mod._photo_cache or {}
@@ -8813,11 +8829,11 @@ def get(
     search_docs = _timeline_documents(scope)
     date_labels = _main_mod._load_date_labels()
     context_events = _timeline_context(scope, context)
-    archive_name = (scope.community or {}).get("name") or community_slug
-    rhodes_timeline = scope.mode == "open" or community_slug == "rhodes"
+    rhodes_timeline = community_slug == "rhodes"
     timeline_eligible_photo_ids = _timeline_eligible_photo_ids(
         search_docs,
         photo_cache,
+        date_labels=date_labels,
         start=start,
         end=end,
         collection=collection,
@@ -8850,20 +8866,14 @@ def get(
         if person_photo_ids is not None and photo_id not in person_photo_ids:
             continue
 
-        decade = doc.get("estimated_decade")
-        year = doc.get("best_year_estimate") or decade
-        if not year or (start and year < start) or (end and year > end):
-            continue
-
         # Get photo metadata
         photo_data = photo_cache.get(photo_id, {})
         filename = photo_data.get("filename", "")
         photo_collection = photo_data.get("collection", "")
 
-        # Get date label details
-        label = date_labels.get(photo_id, {})
-        prob_range = label.get("probable_range", [])
-        confidence = label.get("confidence", "medium")
+        date, label = _indexed_photo_date(doc, photo_data, date_labels)
+        if date.year is None or (start and date.year < start) or (end and date.year > end):
+            continue
 
         people_names = _timeline_names(photo_data, registry, scope)
 
@@ -8875,13 +8885,10 @@ def get(
         timeline_entries.append(
             {
                 "type": "photo",
-                "year": year,
-                "decade": decade or (year // 10 * 10),
+                **_timeline_date_fields(date, label, photo_data),
                 "photo_id": photo_id,
                 "filename": filename,
                 "collection": photo_collection,
-                "confidence": confidence,
-                "prob_range": prob_range,
                 "people": people_names,
                 "highlighted_people": highlighted_people,
                 "scene": label.get("scene_description", ""),
@@ -8974,7 +8981,7 @@ def get(
 
     # Build collection list for filter dropdown
     archive_photo_ids = (
-        _timeline_eligible_photo_ids(search_docs, photo_cache)
+        _timeline_eligible_photo_ids(search_docs, photo_cache, date_labels=date_labels)
         if community_scope is not None
         else None
     )  # options come from the archive, not from the current filters
@@ -9005,8 +9012,10 @@ def get(
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         story_subtitle = f"{photo_count} photos in this collection"
     elif start and end:
-        story_title = f"{'Rhodes' if rhodes_timeline else archive_name}, {start}\u2013{end}"
-        story_subtitle = f"{len([e for e in timeline_entries if e['type'] == 'photo'])} photos in this period"
+        period = str(start) if start == end else f"{start}–{end}"
+        story_title = f"{'Rhodes' if rhodes_timeline else archive_name}, {period}"
+        photo_count = sum(e["type"] == "photo" for e in timeline_entries)
+        story_subtitle = f"{photo_count} photo{'s' if photo_count != 1 else ''} in this period"
     else:
         story_title = "A Century of Rhodes" if rhodes_timeline else f"{archive_name} timeline"
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
@@ -9068,8 +9077,6 @@ def get(
                 conf = entry.get("confidence", "medium")
                 conf_bar = None
                 if prob and len(prob) == 2:
-                    # Bar width relative to range span
-                    range_span = prob[1] - prob[0]
                     if conf == "high":
                         bar_cls = "bg-amber-500/60"
                     elif conf == "medium":
@@ -9081,15 +9088,15 @@ def get(
                             cls=f"h-full rounded-full {bar_cls}",
                             style="width: 100%",
                         ),
-                        Span(f"{prob[0]}\u2013{prob[1]}", cls="text-[9px] text-slate-500 ml-2 whitespace-nowrap"),
+                        Span(f"{conf} confidence", cls="text-xs text-slate-300 ml-2 whitespace-nowrap"),
                         cls="flex items-center gap-1 mt-1.5",
                         data_testid="confidence-bar",
                         title=f"Estimated range: {prob[0]}\u2013{prob[1]} ({conf} confidence)",
                     )
 
                 # Date badge
-                badge_text = f"c. {entry['decade']}s"
-                if conf == "high":
+                badge_text = "Archive date" if conf == "documented" else f"c. {entry['decade']}s"
+                if conf in {"high", "documented"}:
                     date_cls = "bg-amber-800/80 text-amber-100"
                 elif conf == "medium":
                     date_cls = "bg-amber-800/50 border border-amber-600/50 text-amber-200/90"
@@ -9098,8 +9105,8 @@ def get(
 
                 # Age badge (when person filter active and birth year known)
                 age_badge = None
-                if person_birth_year and entry.get("year"):
-                    age = entry["year"] - person_birth_year
+                if person_birth_year and entry.get("age_year"):
+                    age = entry["age_year"] - person_birth_year
                     if 0 <= age <= 120:
                         # Style by confidence: confirmed=solid, high=solid, medium=dashed, low=faded
                         if birth_year_source == "confirmed" or birth_year_confidence == "high":
@@ -9162,7 +9169,7 @@ def get(
                         # Card details
                         Div(
                             Div(
-                                Span(f"c. {entry['year']}", cls="text-sm sm:text-xs font-serif text-amber-400/80"),
+                                Span(entry["date_text"], cls="text-base font-serif text-amber-200"),
                                 age_badge,
                                 cls="flex items-center gap-2",
                             ),
@@ -9276,14 +9283,14 @@ def get(
         Title(f"{story_title} — Rhodesli Heritage Archive"),
         Meta(property="og:title", content=f"{story_title} — Rhodesli Heritage Archive"),
         Meta(property="og:description", content=story_subtitle),
-        Meta(name="description", content=f"{story_title}. {story_subtitle}"),
+        Meta(name="description", content=f"Timeline of {archive_name or 'the Jewish community of Rhodes'}. {story_subtitle}"),
         page_style,
         share_js,
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
-                    Div(*nav_links, cls="flex items-center gap-3 sm:gap-6"),
+                    A(_archive_brand(archive_name), href=f"{nav_prefix}/", cls="hover:opacity-90"),
+                    Div(*nav_links, cls="hidden md:flex items-center gap-3 lg:gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
                 cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
@@ -9342,7 +9349,7 @@ def get(
                     ),
                     cls="max-w-4xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4 py-3",
                 ),
-                cls="sticky top-16 z-40 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800/50",
+                cls="md:sticky top-16 z-40 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800/50",
             ),
             # Timeline (lazy loading — show enough decades to include ~20 photos, load rest on scroll)
             Section(
@@ -9396,10 +9403,10 @@ def get(
             # Footer
             Div(
                 Div(
-                    P("Rhodesli Heritage Archive", cls="text-sm sm:text-xs text-slate-500 mb-1 font-serif"),
+                    P(archive_name or "Rhodesli Heritage Archive", cls="text-sm text-slate-300 mb-1 font-serif"),
                     P(
-                        "Preserving the memory of the Jewish community of Rhodes",
-                        cls="text-[10px] text-slate-600 italic",
+                        "A photo archive on Rhodesli" if archive_name else "Preserving the memory of the Jewish community of Rhodes",
+                        cls="text-xs text-slate-400 italic",
                     ),
                     cls="max-w-6xl mx-auto px-6 flex flex-col items-center",
                 ),
@@ -9459,17 +9466,6 @@ def get(
     timeline_entries = []
     for doc in search_docs:
         photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
-        best_year = doc.get("best_year_estimate")
-        decade_val = doc.get("estimated_decade")
-        if not best_year and not decade_val:
-            continue
-        year = best_year or decade_val
-        if not year:
-            continue
-        if start and year < start:
-            continue
-        if end and year > end:
-            continue
         if person_photo_ids is not None and photo_id not in person_photo_ids:
             continue
         photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
@@ -9477,19 +9473,18 @@ def get(
         photo_collection = photo_data.get("collection", "")
         if collection and photo_collection != collection:
             continue
-        label = date_labels.get(photo_id, {})
+        date, label = _indexed_photo_date(doc, photo_data, date_labels)
+        if date.year is None or (start and date.year < start) or (end and date.year > end):
+            continue
         people_names = _timeline_names(photo_data, registry, scope)
         highlighted_people = sorted(photo_person_map.get(photo_id, set()))
         timeline_entries.append(
             {
                 "type": "photo",
-                "year": year,
-                "decade": decade_val or (year // 10 * 10),
+                **_timeline_date_fields(date, label, photo_data),
                 "photo_id": photo_id,
                 "filename": filename,
                 "collection": photo_collection,
-                "confidence": label.get("confidence", "medium"),
-                "prob_range": label.get("probable_range", []),
                 "people": people_names,
                 "highlighted_people": highlighted_people,
                 "scene": label.get("scene_description", ""),
@@ -9578,19 +9573,13 @@ def get(
         cards = []
         for entry in entries:
             if entry["type"] == "photo":
-                conf = entry.get("confidence", "medium")
                 age_badge = None
-                if person_birth_year:
-                    age = entry["year"] - person_birth_year
+                if person_birth_year and entry.get("age_year"):
+                    age = entry["age_year"] - person_birth_year
                     if 0 < age < 120:
                         age_badge = Span(f"Age ~{age}", cls="text-[10px] text-amber-300/60 ml-2")
-                year_label = str(entry["year"])
-                if conf == "high":
-                    year_cls = "text-amber-200 font-semibold"
-                elif conf == "medium":
-                    year_cls = "text-amber-300/70"
-                else:
-                    year_cls = "text-amber-400/50 italic"
+                year_label = entry["date_text"]
+                year_cls = "font-serif text-amber-200"
                 cards.append(
                     Div(
                         Div(
@@ -9599,15 +9588,12 @@ def get(
                             ),
                             cls="relative",
                         ),
-                        Div(
-                            A(
-                                Img(
-                                    src=photo_url(entry["filename"]),
-                                    cls="w-full h-40 sm:h-48 object-cover rounded-t-lg",
-                                    loading="lazy",
-                                    alt=f"Archive photo {entry['filename']}",
-                                ),
-                                href=f"{nav_prefix}/photo/{entry['photo_id']}",
+                        A(
+                            Img(
+                                src=photo_url(entry["filename"]),
+                                cls="w-full h-40 sm:h-64 object-contain bg-slate-950 rounded-t-lg",
+                                loading="lazy",
+                                alt=f"Archive photo {entry['filename']}",
                             ),
                             Div(
                                 Div(Span(year_label, cls=year_cls), age_badge, cls="flex items-baseline"),
@@ -9619,7 +9605,8 @@ def get(
                                 else None,
                                 cls="p-3",
                             ),
-                            cls="bg-slate-800 rounded-lg border border-slate-700 overflow-hidden hover:border-slate-600 transition-colors",
+                            href=f"{nav_prefix}/photo/{entry['photo_id']}",
+                            cls="block bg-slate-800 rounded-lg border border-slate-700 overflow-hidden hover:border-slate-600 transition-colors",
                         ),
                         cls="ml-8 sm:ml-12 mb-4",
                         data_testid="timeline-entry",
@@ -11619,6 +11606,7 @@ def public_photo_page(
     community_slug: str = "rhodes",
     visible: bool = True,
     visible_filter=None,
+    archive_name: str = "",
 ) -> tuple:
     """
     Build the public shareable photo page.
@@ -12271,7 +12259,7 @@ def public_photo_page(
     elif total_faces > 0:
         og_description = f"{total_faces} {'face' if total_faces == 1 else 'faces'} detected. Can you help identify anyone in this historical photo?"
     else:
-        og_description = "A photograph from the Jewish heritage of Rhodes. Explore the archive."
+        og_description = f"A photograph from {archive_name or 'the Jewish heritage of Rhodes'}. Explore the archive."
 
     # Photo URL for og:image (must be publicly accessible)
     og_image_url = photo_url(filename)
@@ -12303,7 +12291,7 @@ def public_photo_page(
 
     # Build compact metadata overlay for the photo hero (UX-103)
     # Shows date estimate, face count, and collection on the photo itself
-    date_text_overlay, date_conf_overlay, _ = _main_mod._get_date_badge(photo_id)
+    date_text_overlay, _, _ = _get_date_badge(photo_id, photo)
     overlay_meta_parts = []
     if date_text_overlay:
         overlay_meta_parts.append(
@@ -12323,7 +12311,7 @@ def public_photo_page(
     photo_metadata_overlay = (
         Div(
             *_interleaved_meta,
-            cls="photo-info-overlay absolute top-3 left-3 bg-black/70 rounded-lg px-2 py-1 sm:px-3 sm:py-1.5 text-[10px] sm:text-xs backdrop-blur-sm z-[5] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity pointer-events-none",
+            cls="photo-info-overlay absolute top-3 left-3 bg-black/70 rounded-lg px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm backdrop-blur-sm z-[5] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity pointer-events-none",
             data_testid="photo-metadata-overlay",
         )
         if overlay_meta_parts
@@ -12335,7 +12323,8 @@ def public_photo_page(
         body { background-color: #0f172a; }
         .photo-hero-container {
             position: relative;
-            display: inline-block;
+            display: block;
+            width: fit-content;
             max-width: 100%;
             /* Padding for face overlay name labels that extend beyond photo edges */
             padding-top: 1.5rem;
@@ -12591,6 +12580,8 @@ def public_photo_page(
                 user=user,
                 community_slug=community_slug,
                 include_admin_bar=False,
+                max_w="max-w-6xl",
+                archive_name=archive_name,
             ),
             _main_mod._admin_bar(user, community_slug=community_slug),
             # Breadcrumb bar — back navigation (UX-103: eliminates dead-end)
@@ -12606,14 +12597,14 @@ def public_photo_page(
                             if identity_id and context_person_name
                             else f"{nav_prefix}/photos"
                         ),
-                        cls="text-slate-400 hover:text-white text-sm transition-colors",
+                        cls="inline-flex min-h-11 items-center text-slate-300 hover:text-white text-sm transition-colors",
                         data_testid="back-to-photos",
                     ),
                     Span(" / ", cls="text-slate-600 mx-2") if collection_name else None,
                     A(
                         collection_name,
                         href=f"{nav_prefix}/collection/{_main_mod._collection_slug(collection_name)}",
-                        cls="text-slate-400 hover:text-indigo-300 text-sm transition-colors",
+                        cls="inline-flex min-h-11 items-center text-slate-300 hover:text-indigo-300 text-sm transition-colors",
                     )
                     if collection_name
                     else None,
@@ -12773,7 +12764,7 @@ def public_photo_page(
                                 if identity_id
                                 else f"{nav_prefix}/photo/{prev_photo_id}"
                             ),
-                            cls="p-2 bg-black/60 hover:bg-black/80 text-white rounded-full backdrop-blur-sm transition-colors",
+                            cls="inline-flex min-w-11 min-h-11 items-center justify-center p-2 bg-black/60 hover:bg-black/80 text-white rounded-full backdrop-blur-sm transition-colors",
                             title="Previous photo",
                         )
                         if prev_photo_id
@@ -12793,7 +12784,7 @@ def public_photo_page(
                                 if identity_id
                                 else f"{nav_prefix}/photo/{next_photo_id}"
                             ),
-                            cls="p-2 bg-black/60 hover:bg-black/80 text-white rounded-full backdrop-blur-sm transition-colors",
+                            cls="inline-flex min-w-11 min-h-11 items-center justify-center p-2 bg-black/60 hover:bg-black/80 text-white rounded-full backdrop-blur-sm transition-colors",
                             title="Next photo",
                         )
                         if next_photo_id
@@ -13129,6 +13120,8 @@ def public_photo_page(
                 ),
                 cls="px-4 sm:px-6 pt-8 pb-6",
             ),
+            # Date evidence remains adjacent to the print even when many person cards follow.
+            _main_mod._build_photo_date_badge(photo_id, photo),
             # People in this photo
             Section(
                 Div(
@@ -13165,8 +13158,6 @@ def public_photo_page(
             )
             if face_info_list
             else None,
-            # Prominent date estimate badge (PRD-022: Photo Detective UX)
-            _main_mod._build_photo_date_badge(photo_id),
             # AI Analysis panel (from date labels + search index)
             _main_mod._build_ai_analysis_section(photo_id, is_admin),
             # Face alignment descriptions (PRD-015 coordinate bridging)
@@ -13242,22 +13233,22 @@ def public_photo_page(
                 Div(
                     P(
                         Span("Rhodesli", cls="font-bold text-white"),
-                        " — Preserving the visual heritage of the Jews of Rhodes",
-                        cls="text-slate-500 text-sm",
+                        f" — {archive_name}" if archive_name else " — Preserving the visual heritage of the Jews of Rhodes",
+                        cls="text-slate-400 text-sm",
                     ),
                     Div(
-                        A("Home", href=f"{nav_prefix}/", cls="text-sm sm:text-xs text-slate-500 hover:text-slate-300"),
+                        A("Home", href=f"{nav_prefix}/", cls="inline-flex items-center min-h-11 text-sm text-slate-400 hover:text-white"),
                         Span("·", cls="text-slate-700"),
                         A(
                             "Photos",
                             href=f"{nav_prefix}/photos",
-                            cls="text-sm sm:text-xs text-slate-500 hover:text-slate-300",
+                            cls="inline-flex items-center min-h-11 text-sm text-slate-400 hover:text-white",
                         ),
                         Span("·", cls="text-slate-700"),
                         A(
                             "People",
                             href=f"{nav_prefix}/people",
-                            cls="text-sm sm:text-xs text-slate-500 hover:text-slate-300",
+                            cls="inline-flex items-center min-h-11 text-sm text-slate-400 hover:text-white",
                         ),
                         cls="flex items-center gap-2",
                     ),
@@ -13345,6 +13336,7 @@ def get(
     return _main_mod.public_photo_page(
         photo_id,
         visible=can_view(photo_id),
+        archive_name=_archive_name(request, community_slug),
         visible_filter=can_view,
         selected_face_id=face,
         identity_id=identity_id,

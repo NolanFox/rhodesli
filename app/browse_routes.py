@@ -20,6 +20,8 @@ from core.ui_safety import ensure_utf8_display
 from core import storage
 
 # Import route decorator only (bound once, never reassigned)
+from app.components.nav import _archive_brand, _archive_name
+from app.components.photo_analysis import _indexed_photo_date
 from app.main import rt
 from app.utils import make_css_id, photo_url
 
@@ -72,29 +74,31 @@ def _visible_search(docs, scope):
         pid = doc.get("photo_id")
         key = scope.aliases.get(pid, pid)
         if scope.photo(pid) and (doc.get("cache_photo_id") or key) == key:
-            visible.append(doc)
+            visible.append(doc if doc.get("cache_photo_id") else {**doc, "cache_photo_id": key})
     return visible
 
 
-def _archive_facets(scope):
+def _archive_facets(scope, photos, decade):
+    """Tags cover the archive. Decades count visible cards after the other filters."""
     if scope.mode == "deny":
-        return {}, {}
+        return [], {}, {}
+
+    docs = _visible_search(_main_mod._load_search_index(), scope)
+    filtered, decades = _apply_photo_dates(photos, decade, docs)
     if scope.mode == "open":
-        return _main_mod._get_decade_counts(), _main_mod._get_tag_counts()
+        return filtered, decades, _main_mod._get_tag_counts()
+
     from collections import Counter
 
-    # Use the same effective decades as the search filter. Count a displayed photo once.
-    decades, tags = Counter(), Counter()
+    tags = Counter()
     seen = set()
-    for doc in _visible_search(_main_mod._search_photos(), scope):
+    for doc in docs:
         pid = scope.aliases.get(doc["photo_id"], doc["photo_id"])
         if pid in seen:
             continue
         seen.add(pid)
-        if doc.get("estimated_decade"):
-            decades[doc["estimated_decade"]] += 1
         tags.update(doc.get("controlled_tags") or [])
-    return dict(sorted(decades.items())), dict(tags.most_common())
+    return filtered, decades, dict(tags.most_common())
 
 
 def _community_scope_failed(community, community_photo_ids) -> bool:
@@ -113,6 +117,32 @@ def _community_scope_failed(community, community_photo_ids) -> bool:
     return get_supabase_client() is not None
 
 
+def _apply_photo_dates(photos, decade, docs):
+    """Resolve dates on already-visible results, after all non-date filters.
+
+    Count only those results, once per photo. Literal ranges sort and group by
+    the resolver's representative year. Unplaced prints remain under All.
+    """
+    if not photos:
+        return photos, {}
+    labels = _main_mod._load_date_labels()
+    indexed = {doc.get("cache_photo_id", doc.get("photo_id")): doc for doc in docs}
+    counts, filtered = {}, []
+    for card in photos:
+        pid = card["photo_id"]
+        date, label = _indexed_photo_date(
+            indexed.get(pid, {"photo_id": pid}), (_main_mod._photo_cache or {}).get(pid, {}), labels
+        )
+        card["capture_date"] = date
+        card["date_confidence"] = label.get("confidence") if date.is_estimate else None
+        group = date.year // 10 * 10 if date.year else None
+        if group is not None:
+            counts[group] = counts.get(group, 0) + 1
+        if not decade or group == decade:
+            filtered.append(card)
+    return filtered, dict(sorted(counts.items()))
+
+
 def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = "", is_admin: bool = False) -> list:
     """Build photo card elements for a list of photo dicts.
 
@@ -129,18 +159,24 @@ def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = ""
             if photo["confirmed_count"] == photo["face_count"] and photo["face_count"] > 0
             else "bg-black/70"
         )
-        date_text, date_conf, date_tooltip = _main_mod._get_date_badge(photo["photo_id"])
+        date = photo.get("capture_date")
+        if date is None:
+            date_text, date_conf, date_tooltip = _main_mod._get_date_badge(photo["photo_id"])
+        else:
+            date_text = date.label if date.year is not None else None
+            if date.is_estimate:
+                date_text = "Estimated · " + date.label.partition(" (")[0]
+            date_conf = photo.get("date_confidence")
+            date_tooltip = date.label if date.is_estimate else "Archive date"
         date_badge = None
         if date_text:
-            if date_conf == "high":
-                date_cls = "bg-amber-800/80 text-amber-100"
-            elif date_conf == "medium":
-                date_cls = "bg-amber-800/50 border border-amber-600/50 text-amber-200/90"
+            if date_conf in ("high", "medium"):
+                date_cls = "bg-amber-950/95 text-amber-100"
             else:
-                date_cls = "border border-dashed border-amber-600/40 text-amber-400/60"
+                date_cls = "bg-slate-950/90 text-amber-100"
             date_badge = Span(
                 date_text,
-                cls=f"absolute bottom-2 left-2 text-[11px] font-serif px-1.5 py-0.5 rounded backdrop-blur-sm {date_cls}",
+                cls=f"absolute bottom-2 left-2 max-w-[90%] break-words text-sm font-serif px-2 py-1 rounded backdrop-blur-sm {date_cls}",
                 title=date_tooltip,
                 data_testid="date-badge",
                 data_confidence=date_conf,
@@ -148,7 +184,7 @@ def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = ""
         match_label = None
         if photo.get("match_reason"):
             match_label = Div(
-                Span(f"Matched: {photo['match_reason']}", cls="text-[10px] text-indigo-300/70 italic"),
+                Span(f"Matched: {photo['match_reason']}", cls="text-xs text-indigo-300 italic"),
                 cls="px-2 pb-1",
                 data_testid="match-reason",
             )
@@ -210,7 +246,7 @@ def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = ""
                     style=aspect_style if aspect_style else None,
                 ),
                 Div(
-                    P(photo["collection"] or "", cls="text-sm sm:text-xs text-slate-500 leading-snug")
+                    P(photo["collection"] or "", cls="text-sm text-slate-300 leading-snug")
                     if photo["collection"]
                     else None,
                     P(provenance["headline"], cls="text-[11px] text-slate-400 leading-tight") if provenance else None,
@@ -418,18 +454,15 @@ def get(
     scope = scope_for(request)
     _scope_failed = scope.mode == "deny"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    archive_name = _archive_name(request, community_slug)
 
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
 
-    # Get decade and tag counts for filter pills (skipped when failing closed)
-    decade_counts, tag_counts = _archive_facets(scope)
-
-    # Search-based filtering (uses search index for text, decade, tag)
-    search_results = None
+    # A documented date may supersede the indexed estimate. Filter decades later.
     search_photo_ids = None
-    if (search_q or decade or tag) and not _scope_failed:
-        search_results = _main_mod._search_photos(query=search_q, decade=decade, tag=tag)
+    if (search_q or tag) and not _scope_failed:
+        search_results = _main_mod._search_photos(query=search_q, decade=None, tag=tag)
         search_photo_ids = {
             r.get("cache_photo_id") or scope.aliases.get(r["photo_id"], r["photo_id"]): r.get("match_reason")
             for r in _visible_search(search_results, scope)
@@ -468,7 +501,7 @@ def get(
         # Apply collection filter
         if filter_collection and collection != filter_collection:
             continue
-        # Apply search/decade/tag filter
+        # Apply text and tag filters
         if search_photo_ids is not None and photo_id_val not in search_photo_ids:
             continue
 
@@ -504,7 +537,7 @@ def get(
     elif media_filter == "has_back":
         photos = [p for p in photos if p.get("back_image")]
 
-    # Sort
+    photos, decade_counts, tag_counts = _archive_facets(scope, photos, decade)
     photos = _main_mod._sort_photos(photos, sort_by)
 
     # Build photo cards (paginated — 24 per page for lazy loading)
@@ -534,7 +567,7 @@ def get(
                 P("Loading more photos...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                 id="photos-lazy-sentinel",
                 cls="flex flex-col items-center py-8",
-                style="break-inside: avoid; column-span: all;",
+                style="break-inside: avoid; column-span: all; grid-column: 1/-1;",
                 hx_get=f"{nav_prefix}/api/photos/more?{_ue(_lazy_params)}",
                 hx_trigger="revealed",
                 hx_swap="outerHTML",
@@ -542,7 +575,7 @@ def get(
         )
 
     # Build filter URL helper
-    from urllib.parse import quote as _url_quote, urlencode as _url_encode
+    from urllib.parse import urlencode as _url_encode
 
     def _filter_url(**overrides):
         """Build /photos URL preserving current filters with overrides."""
@@ -555,7 +588,7 @@ def get(
         }
         if decade:
             params["decade"] = str(decade)
-        params.update({k: v for k, v in overrides.items() if v})
+        params.update(overrides)  # Empty overrides clear the selected decade or tag.
         # Remove empty/None params
         params = {k: v for k, v in params.items() if v}
         qs = _url_encode(params)
@@ -570,8 +603,8 @@ def get(
     sort_options = [
         Option("Upload Date (Newest)", value="upload_newest", selected=(sort_by == "upload_newest")),
         Option("Upload Date (Oldest)", value="upload_oldest", selected=(sort_by == "upload_oldest")),
-        Option("Estimated Date (Newest)", value="newest", selected=(sort_by == "newest")),
-        Option("Estimated Date (Oldest)", value="oldest", selected=(sort_by == "oldest")),
+        Option("Photo Date (Newest)", value="newest", selected=(sort_by == "newest")),
+        Option("Photo Date (Oldest)", value="oldest", selected=(sort_by == "oldest")),
         Option("Filename (A-Z)", value="filename_az", selected=(sort_by == "filename_az")),
         Option("Most Faces", value="most_faces", selected=(sort_by == "most_faces")),
         Option("By Source", value="by_source", selected=(sort_by == "by_source")),
@@ -588,7 +621,7 @@ def get(
         A(
             "All",
             href=_filter_url(decade=""),
-            cls="px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
+            cls="inline-flex items-center min-h-11 sm:min-h-8 px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
             + (
                 "bg-amber-700 text-white"
                 if not decade
@@ -602,7 +635,7 @@ def get(
             A(
                 f"{dec}s ({count})",
                 href=_filter_url(decade=str(dec)),
-                cls="px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
+                cls="inline-flex items-center min-h-11 sm:min-h-8 px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
                 + (
                     "bg-amber-700 text-white"
                     if is_active
@@ -649,16 +682,18 @@ def get(
     page_style = Style("""
         html, body { margin: 0; } body { background-color: #0f172a; }
         .masonry-grid { column-count: 1; column-gap: 1rem; }
+        .chronological-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); column-gap: 1rem; }
+        .chronological-grid > a { max-width: 25rem; }
         @media (min-width: 640px) { .masonry-grid { column-count: 2; } }
         @media (min-width: 1024px) { .masonry-grid { column-count: 3; } }
         @media (min-width: 1280px) { .masonry-grid { column-count: 4; } }
     """)
 
     return (
-        Title("Photos — Rhodesli Heritage Archive"),
+        Title(f"Photos — {archive_name or 'Rhodesli Heritage Archive'}"),
         *_main_mod.og_tags(
-            "Photos — Rhodesli Heritage Archive",
-            f"{len(photos)} historical photographs from the Jewish community of Rhodes.",
+            f"Photos — {archive_name or 'Rhodesli Heritage Archive'}",
+            f"{len(photos)} historical photographs from {archive_name or 'the Jewish community of Rhodes'}.",
             canonical_url=f"{nav_prefix}/photos" if nav_prefix else "/photos",
         ),
         page_style,
@@ -666,7 +701,7 @@ def get(
             Nav(
                 Div(
                     A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
+                        _archive_brand(archive_name),
                         href=f"{nav_prefix}/" if nav_prefix else "/",
                         cls="hover:opacity-90",
                     ),
@@ -684,7 +719,7 @@ def get(
                             style="link",
                             label="Share",
                             title="Photos — Rhodesli",
-                            text="Browse historical photos from the Jewish community of Rhodes",
+                            text=f"Browse historical photos from {archive_name or 'the Jewish community of Rhodes'}",
                         ),
                         cls="flex items-center justify-between",
                     ),
@@ -696,20 +731,31 @@ def get(
                 Div(
                     # Decade timeline pills
                     Div(*decade_pills, cls="flex flex-wrap gap-2 mb-3") if decade_pills else None,
-                    # Search + tag row
+                    # One GET form for typing, touch, and linked selectors. Browser encoding keeps
+                    # filter values out of JavaScript, including apostrophes in collection names.
                     Div(
-                        # Search input
-                        Div(
+                        Form(
+                            Input(type="hidden", name="decade", value=decade) if decade else None,
+                            Input(type="hidden", name="tag", value=tag) if tag else None,
                             Input(
-                                type="text",
+                                type="search",
+                                aria_label="Search photos",
                                 name="search_q",
                                 value=search_q,
                                 placeholder="Search scenes, text, people...",
-                                cls="bg-slate-800 border border-slate-700 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5 w-full sm:w-64 focus:ring-1 focus:ring-amber-500/50 focus:border-amber-500/50 placeholder-slate-500",
+                                cls="min-w-0 flex-1 sm:w-64 sm:flex-none bg-slate-800 border border-slate-600 text-slate-200 rounded-lg px-3 min-h-11 sm:text-sm placeholder-slate-400",
                                 data_testid="photo-search",
-                                onkeydown=f"if(event.key==='Enter')window.location.href='/photos?search_q='+encodeURIComponent(this.value)+'&decade={decade or ''}&tag={_url_quote(tag)}&filter_collection={_url_quote(filter_collection)}&sort_by={sort_by}'",
                             ),
-                            cls="flex-shrink-0",
+                            Button(
+                                "Search",
+                                type="submit",
+                                cls="px-4 min-h-11 text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-500 rounded-lg",
+                            ),
+                            id="photo-filters",
+                            method="get",
+                            action=f"{nav_prefix}/photos",
+                            role="search",
+                            cls="flex w-full sm:w-auto gap-2",
                         ),
                         # Tag pills
                         Div(
@@ -724,20 +770,29 @@ def get(
                     Div(
                         Select(
                             *collection_options,
-                            cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
-                            onchange=f"window.location.href='/photos?filter_collection=' + encodeURIComponent(this.value) + '&sort_by={sort_by}&decade={decade or ''}&search_q={_url_quote(search_q)}&tag={_url_quote(tag)}&media_filter={_url_quote(media_filter)}'",
+                            cls="max-w-full min-h-11 bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-3 py-2",
+                            name="filter_collection",
+                            aria_label="Collection",
+                            form="photo-filters",
+                            onchange="this.form.requestSubmit()",
                         ),
                         Select(
                             *sort_options,
-                            cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
-                            onchange=f"window.location.href='/photos?filter_collection={_url_quote(filter_collection)}&sort_by=' + this.value + '&decade={decade or ''}&search_q={_url_quote(search_q)}&tag={_url_quote(tag)}&media_filter={_url_quote(media_filter)}'",
+                            cls="max-w-full min-h-11 bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-3 py-2",
+                            name="sort_by",
+                            aria_label="Sort photos",
+                            form="photo-filters",
+                            onchange="this.form.requestSubmit()",
                         ),
                         Div(
                             Span("Media:", cls="text-sm text-slate-400 mr-1"),
                             Select(
                                 *media_options,
-                                cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
-                                onchange=f"window.location.href='/photos?filter_collection={_url_quote(filter_collection)}&sort_by={sort_by}&decade={decade or ''}&search_q={_url_quote(search_q)}&tag={_url_quote(tag)}&media_filter=' + this.value",
+                                cls="max-w-full min-h-11 bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-3 py-2",
+                                name="media_filter",
+                                aria_label="Media",
+                                form="photo-filters",
+                                onchange="this.form.requestSubmit()",
                             ),
                             cls="flex items-center",
                         ),
@@ -747,8 +802,12 @@ def get(
                         ),
                         cls="flex flex-wrap items-center gap-3 mb-6",
                     ),
-                    # Photo grid — masonry layout via CSS columns
-                    Div(*photo_cards, id="photo-grid", cls="masonry-grid")
+                    # Date order should read across rows, including after an append.
+                    Div(
+                        *photo_cards,
+                        id="photo-grid",
+                        cls="chronological-grid" if sort_by in {"newest", "oldest", "upload_newest", "upload_oldest"} else "masonry-grid",
+                    )
                     if photo_cards
                     # Empty state for non-Rhodes community
                     else (
@@ -769,12 +828,13 @@ def get(
                             cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8 mt-8",
                         )
                         if community_slug != "rhodes"
+                        and not (active_filters or filter_collection or media_filter != "all")
                         else Div(
-                            P("No photos match your filters.", cls="text-slate-500 text-center py-12"),
+                            P("No photos match your filters.", cls="text-slate-300 text-center pt-8 pb-2"),
                             A(
                                 "Clear filters",
                                 href=f"{_main_mod.community_url_prefix(community_slug)}/photos",
-                                cls="text-indigo-400 hover:text-indigo-300 text-sm block text-center mt-2",
+                                cls="text-indigo-300 hover:text-white text-sm block text-center mx-auto w-fit px-4 py-3 min-h-11 underline underline-offset-4",
                             ),
                         )
                     ),
@@ -784,10 +844,10 @@ def get(
             # Footer
             Div(
                 Div(
-                    P("Rhodesli Heritage Archive", cls="text-sm sm:text-xs text-slate-500 mb-1 font-serif"),
+                    P(archive_name or "Rhodesli Heritage Archive", cls="text-sm text-slate-300 mb-1 font-serif"),
                     P(
-                        "Preserving the memory of the Jewish community of Rhodes",
-                        cls="text-[10px] text-slate-600 italic",
+                        "A photo archive on Rhodesli" if archive_name else "Preserving the memory of the Jewish community of Rhodes",
+                        cls="text-xs text-slate-400 italic",
                     ),
                     cls="max-w-6xl mx-auto px-6 flex flex-col items-center",
                 ),
@@ -831,8 +891,8 @@ def photos_more(
 
     # Replicate same filtering/sorting as /photos
     search_photo_ids = None
-    if (search_q or decade or tag) and not _scope_failed_api:
-        search_results = _main_mod._search_photos(query=search_q, decade=decade, tag=tag)
+    if (search_q or tag) and not _scope_failed_api:
+        search_results = _main_mod._search_photos(query=search_q, decade=None, tag=tag)
         search_photo_ids = {
             r.get("cache_photo_id") or scope.aliases.get(r["photo_id"], r["photo_id"]): r.get("match_reason")
             for r in _visible_search(search_results, scope)
@@ -893,6 +953,8 @@ def photos_more(
     elif media_filter == "has_back":
         photos = [p for p in photos if p.get("back_image")]
 
+    docs = [] if _scope_failed_api else _visible_search(_main_mod._load_search_index(), scope)
+    photos, _ = _apply_photo_dates(photos, decade, docs)
     photos = _main_mod._sort_photos(photos, sort_by)
 
     # Paginate
@@ -925,7 +987,7 @@ def photos_more(
                 P("Loading more photos...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                 id="photos-lazy-sentinel",
                 cls="flex flex-col items-center py-8",
-                style="break-inside: avoid; column-span: all;",
+                style="break-inside: avoid; column-span: all; grid-column: 1/-1;",
                 hx_get=f"{nav_prefix}/api/photos/more?{_ue(_lazy_params)}",
                 hx_trigger="revealed",
                 hx_swap="outerHTML",
@@ -1830,6 +1892,7 @@ def get(sess=None, request=None):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    archive_name = _archive_name(request, community_slug)
 
     from app.archive_scope import scope_for
 
@@ -1870,7 +1933,7 @@ def get(sess=None, request=None):
                 preview_grid,
                 H3(col_name, cls="text-white font-semibold text-sm mb-1 line-clamp-2"),
                 P(f"{photo_count} photo{'s' if photo_count != 1 else ''}", cls="text-sm sm:text-xs text-slate-400"),
-                P(face_line, cls="text-sm sm:text-xs text-slate-500 mt-0.5"),
+                P(face_line, cls="text-sm text-slate-400 mt-0.5"),
                 href=f"{nav_prefix}/collection/{slug}",
                 cls="block bg-slate-800/50 rounded-xl p-4 border border-slate-700/50 hover:border-indigo-500/50 transition-colors",
                 data_testid="collection-card",
@@ -1885,7 +1948,7 @@ def get(sess=None, request=None):
         Title("Collections — Rhodesli"),
         *_main_mod.og_tags(
             "Collections — Rhodesli Heritage Archive",
-            "Browse photo collections from the Rhodes-Capeluto family archive.",
+            f"Browse photo collections from {archive_name or 'the Rhodes heritage archive'}.",
             canonical_url=f"{nav_prefix}/collections",
         ),
         page_style,
@@ -1893,12 +1956,12 @@ def get(sess=None, request=None):
             Nav(
                 Div(
                     A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
+                        _archive_brand(archive_name),
                         href=f"{nav_prefix}/",
                         cls="hover:opacity-90",
                     ),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
+                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
                 cls="fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blur-md border-b border-slate-800 z-50",
             ),
@@ -1910,7 +1973,7 @@ def get(sess=None, request=None):
                         style="link",
                         label="Share",
                         title="Collections — Rhodesli",
-                        text="Browse photo collections from the Rhodes heritage archive",
+                        text=f"Browse photo collections from {archive_name or 'the Rhodes heritage archive'}",
                     ),
                     cls="flex items-center justify-between",
                 ),
@@ -1935,9 +1998,10 @@ def _collection_more_button(nav_prefix: str, slug: str, shown: int, total: int):
     if shown >= total:
         return None
     next_page = shown // COLLECTION_PAGE_SIZE + 1
-    remaining = total - shown
+    remaining = min(COLLECTION_PAGE_SIZE, total - shown)
+    noun = "photo" if remaining == 1 else "photos"
     return A(
-        f"Show {min(COLLECTION_PAGE_SIZE, remaining)} more photos ({shown} of {total} shown)",
+        f"Show {remaining} more {noun} ({shown} of {total} shown)",
         href=f"{nav_prefix}/collection/{slug}?page={next_page}",
         hx_get=f"{nav_prefix}/collection/{slug}?page={next_page}&partial=1",
         hx_target="this",
@@ -1959,6 +2023,7 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
+    archive_name = _archive_name(request, community_slug)
 
     # Scoped: another archive's collection is "not found" here rather than shown.
     from app.archive_scope import scope_for
@@ -2004,7 +2069,7 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
 
     # Build photo grid (only the photos being shown)
     photo_cards = []
-    for photo in page_photos:
+    for position, photo in enumerate(page_photos, start=batch_start + 1):
         photo_path = photo.get("path", "")
         photo_id = photo.get("photo_id", "")
         if not photo_path:
@@ -2048,6 +2113,8 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
                 href=f"{nav_prefix}/photo/{photo_id}" if photo_id else "#",
                 cls="block hover:opacity-90 transition-opacity",
                 data_testid="collection-photo",
+                aria_label=f"Photo {position} of {total_photos} · {col_name}",
+                data_position=str(position),
             )
         )
 
@@ -2115,12 +2182,12 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
             Nav(
                 Div(
                     A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
+                        _archive_brand(archive_name),
                         href=f"{nav_prefix}/",
                         cls="hover:opacity-90",
                     ),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
+                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
                 cls="fixed top-0 left-0 right-0 h-16 bg-slate-900/80 backdrop-blur-md border-b border-slate-800 z-50",
             ),
@@ -2130,7 +2197,7 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
                     A(
                         "Collections",
                         href=f"{nav_prefix}/collections",
-                        cls="text-indigo-400 hover:text-indigo-300 text-sm",
+                        cls="inline-flex items-center min-h-11 text-indigo-300 hover:text-white text-sm",
                     ),
                     Span(" / ", cls="text-slate-600 mx-2"),
                     Span(col_name, cls="text-slate-300 text-sm"),
@@ -2193,6 +2260,22 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
                     more_button,
                     cls="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3",
                     data_testid="collection-photo-grid",
+                    hx_on__after_settle="""
+                        const cards = this.querySelectorAll('[data-position]');
+                        const count = cards.length;
+                        const status = document.getElementById('collection-status');
+                        if (count > Number(status.dataset.shown)) {
+                            cards[Number(status.dataset.shown)].focus({preventScroll:true});
+                            status.dataset.shown = count;
+                            status.textContent = count + ' photos now shown';
+                        }
+                    """,
+                ),
+                P(
+                    role="status",
+                    id="collection-status",
+                    data_shown=shown,
+                    cls="text-sm text-center text-slate-300 mt-3",
                 ),
                 # People section
                 people_section,

@@ -209,3 +209,51 @@ change bucketing or filtering.
 
 **Revisit If:** [Conditions that would warrant reconsideration]
 ```
+
+---
+
+## DD-019 · Keep the archive and date evidence in view
+
+**2026-12-11 · Proposed for review**
+
+A visitor searching a collection should stay in that archive. The photo grid
+now uses a native GET form with one archive-scoped action for the search box,
+submit button and all three selectors. Resetting a filter clears that value.
+An empty search offers a way back to the selected archive. Its name stays
+visible in the header and in the footer where one is present.
+
+The grid groups dated photos by the same representative year as the timeline.
+Each chip counts the current results after the other filters. Unknown dates
+stay under All and appear last in either date order. A range spanning two
+decades is counted once, in the decade containing its midpoint.
+
+The standalone print and both timeline batches use the capture-date resolver.
+The print stays centered above the controls. Its date summary shows the archive
+entry, a labelled estimate, or an unknown date. A reviewed estimate retains
+its status and range. A symmetric margin applies only around the actual best
+year when the two bounds are equidistant. Separate text identifies a camera
+or scanner timestamp. Disclosure controls remain keyboard and touch accessible.
+
+The timeline sorts by the resolver's representative year, retaining the literal
+date or estimate on the card. Wide ranges and decade-only labels cannot supply
+age badges. On small screens the filter panel scrolls away so it cannot cover
+the next print. The existing collection grid still appends batches of 48.
+
+**Local verification**
+
+Run these from the checkout root in the existing environment. Keep output and
+cached third-party files outside the repository.
+
+```sh
+out=$(mktemp -d)
+python -m scripts.ux_date_journey --assets "$out/assets" --fetch-assets --out "$out/run"
+pytest -q tests/test_visitor_date_evidence.py
+```
+
+The first command fetches the site's static scripts and fonts. Omit
+`--fetch-assets` for subsequent runs using the same cache and a new output
+directory. The browser uses a synthetic in-process archive with no accounts,
+faces or app startup jobs. It exercises JSON date metadata and in-memory
+membership, so it cannot establish production loader parity or authorization.
+
+The follow-up geometry check sorts rendered rectangles by row then column and compares the visible order with the chronological order. Date sorts use grid rows so adding another batch cannot rebalance earlier cards into a different reading order. Other sorts retain the existing masonry layout. A separate tab checks that the final photo opens.

@@ -227,6 +227,27 @@ def _public_nav_links(active: str = "", user=None, community_slug: str | None = 
     return links
 
 
+def _archive_name(request, slug):
+    """Use only the current request's community record, without a second lookup."""
+    community = getattr(getattr(request, "state", None), "community", None) or {}
+    if slug and slug != "rhodes":
+        return community.get("name") or slug.replace("-", " ").title()
+    return ""
+
+
+def _archive_brand(archive_name="", font_cls="text-xl font-bold text-white"):
+    return Span(
+        Span("Rhodesli", cls=font_cls),
+        Span(
+            archive_name, cls="block truncate text-xs leading-4 font-medium text-amber-200", data_testid="archive-name"
+        )
+        if archive_name
+        else None,
+        cls="block max-w-[48vw] md:max-w-[10rem] leading-tight",
+        title=archive_name or None,
+    )
+
+
 def _public_page_nav(
     nav_links: list,
     *,
@@ -239,6 +260,7 @@ def _public_page_nav(
     fixed: bool = False,
     extra_links: list = None,
     include_admin_bar: bool = True,
+    archive_name: str = "",
 ) -> object:
     """Build a public page nav bar with mobile hamburger menu.
 
@@ -282,7 +304,7 @@ def _public_page_nav(
         # Menu panel (slides from right)
         Div(
             Div(
-                Span("Rhodesli", cls="text-xl sm:text-lg font-display font-bold text-white"),
+                _archive_brand(archive_name, font_cls),
                 Button(
                     NotStr(close_svg),
                     cls="text-slate-400 hover:text-white p-3 -mr-2 -mt-2",
@@ -304,7 +326,7 @@ def _public_page_nav(
     # Hamburger button (visible below md/768px, hidden at md+)
     hamburger_btn = Button(
         NotStr(hamburger_svg),
-        cls="md:hidden text-white p-1 -ml-1",
+        cls="md:hidden text-white p-2.5 -ml-2.5",
         onclick="openMobileNav ? openMobileNav() : document.getElementById('mobile-nav-overlay').classList.remove('hidden');",
         type="button",
         aria_label="Open navigation menu",
@@ -322,7 +344,7 @@ def _public_page_nav(
         Div(
             Div(
                 hamburger_btn,
-                A(Span("Rhodesli", cls=font_cls), href=home_href),
+                A(_archive_brand(archive_name, font_cls), href=home_href),
                 cls="flex items-center gap-2",
             ),
             Div(*nav_links, *right_items, cls="hidden md:flex items-center gap-6"),
