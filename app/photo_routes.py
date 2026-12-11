@@ -20,6 +20,7 @@ from core import storage
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
+from app.components.nav import _archive_name
 from app.utils import photo_url
 
 # All other main.py functions accessed via module reference
@@ -383,6 +384,7 @@ def get(
         photo_id,
         visible=can_view(photo_id),
         visible_filter=can_view,
+        archive_name=_archive_name(request, community_slug),
         selected_face_id=face,
         identity_id=identity_id,
         sort_by=sort_by,

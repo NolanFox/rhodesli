@@ -7,6 +7,7 @@ _build_ai_sections_list, _build_face_alignment_section, _render_date_badge_overl
 Uses lazy imports for app.main dependencies to avoid circular imports.
 """
 
+from functools import partial
 from urllib.parse import quote
 
 from fasthtml.common import (
@@ -33,7 +34,7 @@ from fasthtml.common import (
 from app.components.badges import _progressive_refinement_badge
 from app.components.layouts import _detective_evidence_section
 from core.ui_safety import ensure_utf8_display
-
+from core.photo_dates import DOCUMENTED, date_taken_kind, device_timestamp, resolve_photo_date
 
 
 def _valid_range(rng) -> list:
@@ -44,7 +45,28 @@ def _valid_range(rng) -> list:
     return list(r) if r else []
 
 
-def _get_date_badge(photo_id: str) -> tuple:
+def _date_fields(raw) -> dict:
+    """Read both label formats without normalizing the global cache in place."""
+    if not isinstance(raw, dict):
+        return {}
+    nested = raw.get("date_estimation")
+    return {**nested, **raw} if isinstance(nested, dict) else dict(raw)
+
+
+def _indexed_photo_date(doc, photo, labels):
+    """Resolve one print identically for the photo grid and both timeline views.
+
+    Prefer the current date label to the indexed estimate. A documented capture
+    date takes precedence over both. A sorting midpoint never becomes a caption.
+    """
+    pid = doc.get("cache_photo_id", doc.get("photo_id", ""))
+    label = _date_fields(labels.get(pid) or labels.get(doc.get("photo_id")))
+    if not (label.get("best_year_estimate") or label.get("estimated_decade")):
+        label = {**doc, **label}
+    return resolve_photo_date(photo, label), label
+
+
+def _get_date_badge(photo_id: str, photo: dict | None = None) -> tuple:
     """Get date badge text, confidence, and tooltip for a photo.
 
     Returns (badge_text, confidence, tooltip) or (None, None, None) if no label.
@@ -52,15 +74,20 @@ def _get_date_badge(photo_id: str) -> tuple:
     import app.main as _main_mod
 
     labels = _main_mod._load_date_labels()
-    label = labels.get(photo_id)
-    if not label:
+    label = _date_fields(labels.get(photo_id))
+    if photo is not None:
+        date = resolve_photo_date(photo, label)
+        if date.kind == DOCUMENTED:
+            return date.label, None, "Archive date"
+        if date.is_estimate:
+            return "Estimated · " + date.label.partition(" (")[0], label.get("confidence"), date.label
         return None, None, None
 
     decade = label.get("estimated_decade")
     if not decade:
         return None, None, None
 
-    badge_text = f"c. {decade}s"
+    badge_text = f"c. {str(decade).rstrip('s')}s"
     confidence = label.get("confidence", "medium")
     best_year = label.get("best_year_estimate", "")
     prob_range = _valid_range(label.get("probable_range"))
@@ -70,48 +97,111 @@ def _get_date_badge(photo_id: str) -> tuple:
     return badge_text, confidence, tooltip
 
 
-def _build_photo_date_badge(photo_id: str):
-    """Build prominent date estimate badge for photo detail page.
-
-    Returns a Section with the estimate badge, or None if no estimate.
-    PRD-022: Show 'c. 1935 ± 5 years' prominently on photo pages.
-    """
+def _build_photo_date_badge(photo_id: str, photo: dict | None = None):
+    """Show capture evidence first, retaining literal ranges and separate file timestamps."""
     import app.main as _main_mod
 
-    date_text, confidence, tooltip = _get_date_badge(photo_id)
-    if not date_text:
+    label = _date_fields(_main_mod._load_date_labels().get(photo_id))
+    if photo is None and not label:
         return None
 
-    # Load full label for range info
-    labels = _main_mod._load_date_labels()
-    label = labels.get(photo_id, {})
-    prob_range = _valid_range(label.get("probable_range"))
-    best_year = label.get("best_year_estimate")
-    range_str = ""
-    if isinstance(best_year, int) and len(prob_range) == 2:
-        margin = max(abs(prob_range[1] - best_year), abs(best_year - prob_range[0]))
-        range_str = f" \u00b1 {margin} years"
+    photo = photo or {}
+    date = resolve_photo_date(photo, label)
+    title = date.label
+    tooltip = None
+    summary = []
+    notes = []
+    if date.is_estimate:
+        # A model decade is context, never the center of a ± interval.
+        title = date.label.partition(" (")[0]
+        decade = label.get("estimated_decade")
+        if decade:
+            tooltip = f"Estimated decade · c. {str(decade).rstrip('s')}s"
+        summary.append(date.source)
+        if date.low is not None and date.high is not None:
+            if date.low < date.high:
+                summary.append(f"Likely {date.low}–{date.high}")
+            if (
+                label.get("best_year_estimate")
+                and date.low < date.year
+                and date.year - date.low == date.high - date.year
+            ):
+                title += f" ± {date.year - date.low} years"
+        else:
+            summary.append("Range not given")
+        if label.get("confidence"):
+            summary.append(f"{label['confidence']} confidence")
+    elif date.kind == DOCUMENTED:
+        summary.append("Archive date")
+        for conflict in date.conflicts:
+            notes.append(P(conflict.replace("-", "–"), cls="text-sm text-amber-200"))
 
-    conf_cls = {
-        "high": "border-emerald-500/40 bg-emerald-950/20",
-        "medium": "border-amber-500/40 bg-amber-950/20",
-        "low": "border-slate-500/40 bg-slate-800/40",
-    }.get(confidence, "border-slate-500/40 bg-slate-800/40")
-
-    refinement_badge = _progressive_refinement_badge(label)
+    raw = photo.get("date_taken")
+    if date_taken_kind(raw, photo) == "unverified":
+        notes.append(
+            P(
+                f"Unverified date · {raw} · source unknown",
+                cls="text-sm text-slate-300",
+                data_testid="photo-unverified-date",
+            )
+        )
+    stamp = device_timestamp(photo)
+    if stamp:
+        notes.append(
+            P(
+                "File timestamp · ",
+                Span(stamp[:10], cls="tabular-nums text-slate-200"),
+                " · scanner or camera clock",
+                cls="text-sm text-slate-400",
+                data_testid="photo-digitized-date",
+            )
+        )
 
     return Section(
         Div(
             Div(
-                Span(date_text + range_str, cls="text-xl font-serif text-amber-200", data_testid="photo-date-badge"),
-                Span(f"{confidence} confidence", cls="text-[11px] text-slate-400 ml-3"),
-                refinement_badge,
-                cls="flex items-center gap-2 flex-wrap",
+                Span(title, title=tooltip, cls="text-xl font-serif text-amber-200", data_testid="photo-date-badge"),
+                Span(" · ".join(summary), cls="text-sm text-slate-300") if summary else None,
+                _progressive_refinement_badge(label) if date.is_estimate else None,
+                cls="flex items-baseline flex-wrap gap-x-4 gap-y-1",
             ),
-            cls=f"max-w-[900px] mx-auto border-l-2 {conf_cls} rounded-lg px-4 py-3",
+            *notes,
+            cls="max-w-[900px] mx-auto space-y-2 rounded-lg border-l-2 border-amber-500/50 bg-slate-800/60 px-4 py-3 break-words",
         ),
         cls="px-4 sm:px-6 py-4 border-t border-slate-800/50",
         data_testid="photo-date-badge-section",
+    )
+
+
+def _analysis_field(title, content, field_key="ai", expanded=False, *, date_reviewed=False):
+    """Render a collapsible subsection with provenance styling.
+
+    field_key: 'ai' (default), 'human' (force verified), or 'date' (uses date-specific source).
+    """
+    is_human = field_key == "human" or (field_key == "date" and date_reviewed)
+    border_cls = "border-emerald-500/40 bg-emerald-950/20" if is_human else "border-indigo-500/40 bg-indigo-950/20"
+    icon = "\u2713" if is_human else "\u2728"
+    provenance_text = "Verified" if is_human else "AI Estimated"
+    if field_key == "date" and date_reviewed:
+        provenance_text = "Reviewed estimate"
+    provenance_cls = "text-emerald-300" if is_human else "text-indigo-300"
+
+    return Details(
+        Summary(
+            Div(
+                Span(icon, cls="mr-1.5"),
+                Span(title, cls="text-sm font-medium text-white"),
+                Span(provenance_text, cls=f"text-xs {provenance_cls} ml-2"),
+                Span("⌄", aria_hidden="true", cls="ml-auto pl-2 text-base text-slate-300 group-open:rotate-180"),
+                cls="flex items-center",
+            ),
+            cls="cursor-pointer min-h-11 list-none select-none py-3 px-3 hover:bg-slate-800/50 rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-300",
+        ),
+        Div(content, cls="px-3 pb-3 text-sm text-slate-300 leading-relaxed"),
+        cls=f"group border-l-2 {border_cls} rounded-lg mb-2",
+        open=expanded,
+        data_provenance="human" if is_human else "ai",
+        data_testid="verified-field" if is_human else None,
     )
 
 
@@ -163,7 +253,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         )
 
     labels = _main_mod._load_date_labels()
-    label = labels.get(photo_id)
+    label = _date_fields(labels.get(photo_id))
     if not label:
         if is_admin:
             return Section(
@@ -195,46 +285,10 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     docs = _main_mod._load_search_index()
     search_doc = next((d for d in docs if d.get("photo_id") == photo_id or d.get("cache_photo_id") == photo_id), None)
 
-    # Track which specific fields have been human-corrected
-    _date_is_human = label.get("source") == "human"
-
-    def _field(title, content, field_key="ai", expanded=False):
-        """Render a collapsible subsection with provenance styling.
-
-        field_key: 'ai' (default), 'human' (force verified), or 'date' (uses date-specific source).
-        """
-        is_human = field_key == "human" or (field_key == "date" and _date_is_human)
-        border_cls = "border-emerald-500/40 bg-emerald-950/20" if is_human else "border-indigo-500/40 bg-indigo-950/20"
-        icon = "\u2713" if is_human else "\u2728"
-        provenance_text = "Verified" if is_human else "AI Estimated"
-        provenance_cls = "text-emerald-400" if is_human else "text-indigo-400"
-
-        return Details(
-            Summary(
-                Div(
-                    Span(icon, cls="mr-1.5"),
-                    Span(title, cls="text-sm font-medium text-white"),
-                    Span(f" \u2014 {provenance_text}", cls=f"text-[10px] {provenance_cls} ml-2"),
-                    cls="flex items-center",
-                ),
-                cls="cursor-pointer list-none select-none py-2 px-3 hover:bg-slate-800/50 rounded-lg transition-colors",
-            ),
-            Div(content, cls="px-3 pb-3 text-sm text-slate-300 leading-relaxed"),
-            cls=f"border-l-2 {border_cls} rounded-lg mb-2",
-            open=expanded,
-            data_provenance="human" if is_human else "ai",
-            data_testid="verified-field" if is_human else None,
-        )
-
+    _field = partial(_analysis_field, date_reviewed=label.get("source") == "human")
     sections = []
 
-    # Normalize old nested format: unwrap date_estimation and location dicts to top level
-    # Old format: {"date_estimation": {"estimated_decade": 1920, ...}, "location": {"place": "..."}}
-    # New format: {"estimated_decade": 1920, "location_estimate": "...", ...}
-    if "date_estimation" in label and isinstance(label["date_estimation"], dict):
-        for k, v in label["date_estimation"].items():
-            if k not in label:
-                label[k] = v
+    # Normalize the remaining nested location and inscription fields on the local copy.
     if "location" in label and isinstance(label["location"], dict) and "location_estimate" not in label:
         loc = label["location"]
         label["location_estimate"] = loc.get("place", loc.get("visual_evidence", ""))
@@ -247,7 +301,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     best_year = label.get("best_year_estimate")
     confidence = label.get("confidence", "medium")
     prob_range = _valid_range(label.get("probable_range"))
-    if decade:
+    if decade or best_year:
         range_str = f"{prob_range[0]}\u2013{prob_range[1]}" if len(prob_range) == 2 else ""
         conf_badge_cls = {
             "high": "bg-emerald-500/20 text-emerald-400",
@@ -257,7 +311,8 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         # Correction pencil button (visible to all, triggers form or login prompt)
         pencil_btn = Button(
             "\u270f\ufe0f",
-            cls="text-sm sm:text-xs text-slate-500 hover:text-white transition-colors ml-2 px-1",
+            cls="min-w-11 min-h-11 text-sm text-slate-300 hover:text-white transition-colors ml-2",
+            aria_label="Correct this date",
             data_testid="correct-date",
             data_action="toggle-date-correction",
             data_photo_id=photo_id,
@@ -339,7 +394,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         date_content = Div(
             Div(
                 P(
-                    f"circa {best_year}" if best_year else f"{decade}s",
+                    f"circa {best_year}" if best_year else f"{str(decade).rstrip('s')}s",
                     cls="text-xl sm:text-lg font-serif text-amber-200 mb-1 inline",
                     data_testid="ai-date-estimate",
                 ),
@@ -348,7 +403,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
             ),
             Div(
                 Span(f"Confidence: {confidence}", cls=f"text-[11px] px-2 py-0.5 rounded-full {conf_badge_cls}"),
-                Span(f"Range: {range_str}", cls="text-[11px] text-slate-500 ml-2") if range_str else None,
+                Span(f"Range: {range_str}", cls="text-xs text-slate-300 ml-2") if range_str else None,
                 _progressive_refinement_badge(label),
                 cls="flex items-center gap-2 flex-wrap",
             ),
@@ -736,44 +791,21 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
 
     docs = _main_mod._load_search_index()
     search_doc = next((d for d in docs if d.get("photo_id") == photo_id or d.get("cache_photo_id") == photo_id), None)
-    _date_is_human = label.get("source") == "human"
-
-    def _field(title, content, field_key="ai", expanded=False):
-        is_human = field_key == "human" or (field_key == "date" and _date_is_human)
-        border_cls = "border-emerald-500/40 bg-emerald-950/20" if is_human else "border-indigo-500/40 bg-indigo-950/20"
-        icon = "\u2713" if is_human else "\u2728"
-        provenance_text = "Verified" if is_human else "AI Estimated"
-        provenance_cls = "text-emerald-400" if is_human else "text-indigo-400"
-        return Details(
-            Summary(
-                Div(
-                    Span(icon, cls="mr-1.5"),
-                    Span(title, cls="text-sm font-medium text-white"),
-                    Span(f" \u2014 {provenance_text}", cls=f"text-[10px] {provenance_cls} ml-2"),
-                    cls="flex items-center",
-                ),
-                cls="cursor-pointer list-none select-none py-2 px-3 hover:bg-slate-800/50 rounded-lg transition-colors",
-            ),
-            Div(content, cls="px-3 pb-3 text-sm text-slate-300 leading-relaxed"),
-            cls=f"border-l-2 {border_cls} rounded-lg mb-2",
-            open=expanded,
-            data_provenance="human" if is_human else "ai",
-            data_testid="verified-field" if is_human else None,
-        )
-
+    label = _date_fields(label)
+    _field = partial(_analysis_field, date_reviewed=label.get("source") == "human")
     sections = []
 
     # Date estimate
     decade = label.get("estimated_decade")
     best_year = label.get("best_year_estimate")
     confidence = label.get("confidence", "medium")
-    if decade:
+    if decade or best_year:
         conf_badge_cls = {
             "high": "bg-emerald-500/20 text-emerald-400",
             "medium": "bg-amber-500/20 text-amber-400",
             "low": "bg-red-500/20 text-red-400",
         }.get(confidence, "bg-slate-500/20 text-slate-400")
-        date_text = f"circa {best_year}" if best_year else f"{decade}s"
+        date_text = resolve_photo_date({}, label).label.replace("-", "–")
         date_content = Div(
             P(date_text, cls="text-xl sm:text-lg font-serif text-amber-200 mb-1"),
             Span(confidence.capitalize(), cls=f"text-[10px] px-2 py-0.5 rounded-full {conf_badge_cls}"),
