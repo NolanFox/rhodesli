@@ -16,6 +16,8 @@ Environment variables:
 import json
 import logging
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import quote
 
@@ -37,6 +39,19 @@ def is_r2_mode() -> bool:
     return STORAGE_MODE == "r2" and bool(R2_PUBLIC_URL)
 
 
+_media_scope = ContextVar("storage_media_scope", default=None)
+
+
+@contextmanager
+def media_scope(scope):
+    """Apply publication policy without enabling archive-specific UI in local JSON mode."""
+    token = _media_scope.set(scope)
+    try:
+        yield
+    finally:
+        _media_scope.reset(token)
+
+
 def _archive_path(key: str, local: str) -> str | None:
     # Keep request-local links inside the originating archive. Never generate a direct
     # object URL for an unpublished asset or for a different archive.
@@ -44,10 +59,14 @@ def _archive_path(key: str, local: str) -> str | None:
 
     module = sys.modules.get("app.archive_scope")
     scope = module.current_scope() if module and hasattr(module, "current_scope") else None
-    if not scope or scope.mode == "open":
+    if scope is None:
+        scope = _media_scope.get()
+    if scope is None:  # Standalone storage callers have no HTTP request.
         return None
     if is_r2_mode() and scope.media(key):
         return None
+    if scope.mode == "open":
+        return local
     slug = (scope.community or {}).get("slug", "rhodes")
     return ("" if slug == "rhodes" else f"/c/{slug}") + local
 
@@ -97,7 +116,7 @@ def get_crop_url(identity_id: str, face_index: int = 0) -> str:
 
     if is_r2_mode():
         # R2 mode: return public R2 URL
-        return f"{R2_PUBLIC_URL}/crops/{crop_filename}"
+        return f"{R2_PUBLIC_URL}/crops/{quote(crop_filename)}"
     else:
         # Local mode: return static file route
         return f"/static/crops/{crop_filename}"

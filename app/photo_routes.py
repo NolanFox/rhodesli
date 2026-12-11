@@ -101,8 +101,13 @@ def get(photo_id: str):
     registry = _main_mod.load_registry()
     faces = []
 
+    from app.archive_scope import current_scope
+
+    scope = current_scope()
     for face_data in photo["faces"]:
         face_id = face_data["face_id"]
+        if scope and not scope.face(face_id):
+            continue
         if not _main_mod.has_displayable_face_bbox(face_data):
             continue
         bbox = face_data["bbox"]  # [x1, y1, x2, y2]
@@ -514,18 +519,31 @@ def post(
         metadata["donor"] = donor.strip()
     if notes.strip():
         metadata["notes"] = notes.strip()
-    if back_image.strip():
-        metadata["back_image"] = back_image.strip()
+    if back_image:
+        from app import archive_gate, archive_scope
+
+        if not isinstance(back_image, str):
+            return archive_gate.denied()
+        filename = back_image.strip()
+        if filename:
+            if not archive_scope.scope_for(None).back_image(photo_id, filename, write=True):
+                return archive_gate.denied()
+            metadata["back_image"] = filename
     if back_transcription.strip():
         metadata["back_transcription"] = back_transcription.strip()
 
     if not metadata:
         return _main_mod.toast("No metadata provided.", "warning")
 
-    photo_registry = _main_mod.load_photo_registry()
-    if not photo_registry.set_metadata(photo_id, metadata):
-        return _main_mod.toast("Photo not found.", "error")
-    _main_mod.save_photo_registry(photo_registry)
+    from app.archive_scope import write_access
+
+    with write_access(photo_id) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_registry = _main_mod.load_photo_registry()
+        if not photo_registry.set_metadata(photo_id, metadata):
+            return _main_mod.toast("Photo not found.", "error")
+        _main_mod.save_photo_registry(photo_registry)
 
     return _main_mod.toast(f"Photo metadata updated ({len(metadata)} field(s)).", "success")
 
@@ -553,8 +571,10 @@ def get(photo_id: str):
         }
     ]
 
-    # Add back image if it exists
-    back_image = photo.get("back_image", "")
+    # A front photo's visibility does not authorize an independently registered reverse.
+    from app.archive_scope import scope_for
+
+    back_image = scope_for(None).back_image(photo_id, photo.get("back_image"))
     if back_image:
         items.append(
             {

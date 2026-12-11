@@ -53,18 +53,17 @@ EVENT_TYPE_ICONS = {
 
 
 def _check_admin(sess, event_id=None) -> Response | None:
-    """Keep the handler role check after the central gate, then verify the target exists.
-
-    A count-confirmed empty pair of link tables permits admin setup. It cannot
-    distinguish an unassigned event from a nonexistent one.
-    """
+    """Recheck the role and the stored event before changing its links."""
     denied = _main_mod._check_admin(sess)
     if denied is not None:
         return denied
     if event_id is not None:
+        scope = archive_scope.current_scope()
+        if scope is None or scope.mode != "scoped":
+            return Response(status_code=404)
         event = get_event(event_id)
-        if not event or event.get("id") != event_id:
-            return Response("Event not found", status_code=404)
+        if not event or event.get("id") != event_id or not scope.event(event_id, admin=True, row=event):
+            return Response(status_code=404)
     return None
 
 
@@ -170,13 +169,15 @@ def _query_events(event_type=None, year_from=None, year_to=None, identity_id=Non
 
 def get_event(event_id):
     """Get a single event by ID."""
-    client = get_supabase_client()
-    if not client:
-        return None
-
     try:
+        client = get_supabase_client()
+        if not client:
+            return None
         result = client.table("life_events").select("*").eq("id", event_id).execute()
-        return result.data[0] if result.data else None
+        if not isinstance(result.data, list) or len(result.data) != 1:
+            return None
+        row = result.data[0]
+        return row if isinstance(row, dict) and row.get("id") == event_id else None
     except Exception:
         logger.exception("Failed to get event %s", event_id)
         return None
@@ -457,7 +458,7 @@ def _event_form(event=None, nav_prefix=""):
 
 def _show_event_controls(scope, admin):
     """A missing auth configuration cannot grant an archive's admin setup view."""
-    return admin and (scope is None or scope.mode == "open" or scope.event_setup)
+    return admin and (scope is None or scope.can_setup_events())
 
 
 def photo_events_section(photo_id, is_admin=False, nav_prefix=""):
@@ -754,11 +755,8 @@ def get(event_id: str, sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
 
     event = get_event(event_id)
-    if not event or event.get("id") != event_id:
-        return Response("Event not found", status_code=404)
-
-    if not scope.event(event_id, admin=user_is_admin):
-        return Response("Event not found", status_code=404)
+    if not event or event.get("id") != event_id or not scope.event(event_id, admin=user_is_admin, row=event):
+        return Response(status_code=404)
     participants = [p for p in get_event_participants(event_id) if scope.identity(p.get("identity_id"))]
     photos = [p for p in get_event_photos(event_id) if scope.photo(p.get("photo_id"))]
     nav_prefix = _main_mod.community_url_prefix(community_slug)
@@ -1022,11 +1020,16 @@ def post(
             )
 
     user = get_current_user(sess or {}) if is_auth_enabled() else None
-    if user:
-        data["created_by"] = user.email
+    scope = archive_scope.scope_for(request)
+    if not user or not user.is_admin or not scope.can_setup_events():
+        return Response(status_code=403)
+    creator = scope.event_creator(user.email)
+    if creator is None:
+        return Response(status_code=404)
+    data["created_by"] = creator
 
     event = create_event(data)
-    if event:
+    if event and event.get("id") and event.get("created_by") == creator:
         return Div(
             P(
                 "Event created! ",

@@ -4,6 +4,7 @@ Sync routes extracted from app/main.py.
 All /api/sync/* routes plus sync-exclusive helpers (_check_sync_token, _prune_bak_files).
 """
 
+import hmac
 import json
 import logging
 from datetime import datetime, timezone
@@ -22,18 +23,22 @@ import app.main as _main_mod
 
 def _check_sync_token(request):
     """Validate Bearer token for sync API. Returns None if valid, Response if not."""
-    if not _main_mod.SYNC_API_TOKEN:
+    expected = _main_mod.SYNC_API_TOKEN
+    if not expected or not expected.strip():
         return Response("Sync API not configured (RHODESLI_SYNC_TOKEN not set)", status_code=503)
-    auth_header = request.headers.get("authorization", "")
-    token = auth_header.replace("Bearer ", "") if auth_header.startswith("Bearer ") else ""
-    if token != _main_mod.SYNC_API_TOKEN:
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or not hmac.compare_digest(headers[0].encode(), f"Bearer {expected}".encode()):
         return Response("Unauthorized", status_code=401)
     return None
 
 
 @rt("/api/sync/status")
 def get(request):
-    """Public endpoint — shows data stats without requiring auth."""
+    """Return platform-wide counts only to authenticated sync clients."""
+    denied = _check_sync_token(request)
+    if denied is not None:
+        return denied
+
     registry = _main_mod.load_registry()
     identities = registry.list_identities()
     confirmed = sum(1 for i in identities if i.get("state") == "CONFIRMED")
@@ -47,7 +52,7 @@ def get(request):
             index = json.load(f)
             photo_count = len(index.get("photos", {}))
 
-    return {
+    stats = {
         "identities": len(identities),
         "confirmed": confirmed,
         "proposed": proposed,
@@ -55,6 +60,7 @@ def get(request):
         "photos": photo_count,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    return JSONResponse(stats, headers={"Cache-Control": "private, no-store", "Vary": "Authorization"})
 
 
 @rt("/api/sync/identities")

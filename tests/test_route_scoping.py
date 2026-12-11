@@ -308,6 +308,7 @@ class TestPhotosRouteCommunityScoping:
         from app.archive_scope import ArchiveScope
 
         assert "scope.photo(photo_id_val)" in source
+        assert source.count("scope.photo(photo_id_val)") == 2
         assert "_cache_photo_in_scope(" in inspect.getsource(ArchiveScope.photo)
 
     def test_browse_routes_extracts_community_context(self):

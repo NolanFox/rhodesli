@@ -484,9 +484,38 @@ def _prioritize_discovery_routes():
 _prioritize_discovery_routes()
 
 
-@rt("/health")
+def _public_supabase_status() -> str:
+    """Keep the throttled probe's signal without publishing transport exception text."""
+    try:
+        result = _main_mod._ping_supabase()
+    except Exception:
+        return "error:unavailable"
+    if result in ("ok", "skipped", "not_configured"):
+        return result
+    if isinstance(result, str) and re.fullmatch(r"error:[1-5][0-9]{2}", result):
+        return result
+    return "error:unavailable"
+
+
+@rt("/health", name="health")
+def health_endpoint(request):
+    """Report process and backend liveness independently of archive availability."""
+    from app.sync_routes import _check_sync_token
+
+    if (
+        request.method in {"GET", "HEAD"}
+        and getattr(request.state, "community_prefixed", True) is False
+        and _check_sync_token(request) is None
+    ):
+        payload = health()
+    else:
+        # Null distinguishes withheld counts from an empty archive.
+        payload = {"status": "ok", "supabase": _public_supabase_status(), "identities": None, "photos": None}
+    return JSONResponse(payload, headers={"Cache-Control": "private, no-store", "Vary": "Authorization"})
+
+
 def health():
-    """Health check endpoint for Railway deployment."""
+    """Collect platform diagnostics for internal callers and authorized health checks."""
     registry = _main_mod.load_registry()
 
     # Count photos from photo_index.json
@@ -863,13 +892,13 @@ def _community_landing_page(community: dict, slug: str):
                 Div(
                     A(
                         "Date & Location Estimator",
-                        href="/tools/estimate",
+                        href=f"{nav_prefix}/tools/estimate",
                         cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
                         "rounded-lg text-sm transition-colors",
                     ),
                     A(
                         "Face Compare",
-                        href="/tools/compare",
+                        href=f"{nav_prefix}/tools/compare",
                         cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
                         "rounded-lg text-sm transition-colors",
                     ),
@@ -940,7 +969,7 @@ def _community_landing_page(community: dict, slug: str):
             image_url=og_image_url,
             canonical_url=f"/c/{slug}/",
         ),
-        Div(
+        Main(
             # Hero section
             Div(
                 H1(title, cls="text-4xl md:text-5xl font-serif font-bold text-amber-100 mb-4"),
@@ -955,6 +984,8 @@ def _community_landing_page(community: dict, slug: str):
                 cls="text-center py-16 px-6",
             ),
             cls="min-h-screen bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900",
+            id="main-content",
+            tabindex="-1",
             data_testid="community-landing",
             data_community=slug,
         ),
@@ -1126,15 +1157,15 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
             @media (max-width: 640px) { .platform-mosaic { grid-template-columns: repeat(1, minmax(0, 1fr)); } }
             """
         ),
-        Main(
+        Nav(
             Div(
-                Div(
-                    A("Rhodesli", href="/", cls="text-xl font-bold text-white tracking-tight"),
-                    Div(*nav_items, cls="flex items-center gap-6 text-sm"),
-                    cls="mx-auto flex max-w-6xl items-center justify-between px-6 py-5",
-                ),
-                cls="border-b border-slate-800/80",
+                A("Rhodesli", href="/", cls="text-xl font-bold text-white tracking-tight"),
+                Div(*nav_items, cls="flex items-center gap-6 text-sm"),
+                cls="mx-auto flex max-w-6xl items-center justify-between px-6 py-5",
             ),
+            cls="border-b border-slate-800/80",
+        ),
+        Main(
             Section(
                 Div(
                     Div(
@@ -1218,6 +1249,8 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
                     cls="mx-auto max-w-6xl px-6 pb-16",
                 ),
             ),
+            id="main-content",
+            tabindex="-1",
             cls="landing-container",
         ),
     )
@@ -1298,8 +1331,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
         A("Timeline", href=f"{nav_prefix}/timeline", cls=_nav_cls),
         Span("|", cls="text-amber-900/40 hidden md:inline"),
         A("Tree", href=f"{nav_prefix}/tree", cls=_nav_cls),
-        A("Compare", href="/tools/compare", cls=_nav_cls),
-        A("About", href="/about", cls=_nav_cls),
+        A("Compare", href=f"{nav_prefix}/tools/compare", cls=_nav_cls),
+        A("About", href=f"{nav_prefix}/about", cls=_nav_cls),
         A(
             "Recognize Anyone?",
             href=f"{nav_prefix}/help",
@@ -1762,26 +1795,26 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
         Meta(name="description", content=_og_desc),
         landing_style,
         landing_script,
-        Div(
-            # Navigation
-            Nav(
+        # Navigation
+        Nav(
+            Div(
                 Div(
-                    Div(
-                        Span(
-                            "Rhodesli",
-                            cls="text-xl md:text-2xl font-bold text-amber-50 tracking-wide font-display ui99-title",
-                        ),
-                        Span(
-                            "Heritage Archive",
-                            cls="text-sm sm:text-xs text-amber-500/80 ml-2 hidden md:inline tracking-[0.2em] uppercase font-mono",
-                        ),
-                        cls="flex items-baseline",
+                    Span(
+                        "Rhodesli",
+                        cls="text-xl md:text-2xl font-bold text-amber-50 tracking-wide font-display ui99-title",
                     ),
-                    Div(*nav_items, cls="hidden sm:flex items-center gap-4 md:gap-6"),
-                    cls="max-w-6xl mx-auto px-4 md:px-6 py-5 flex items-center justify-between flex-wrap gap-3",
+                    Span(
+                        "Heritage Archive",
+                        cls="text-sm sm:text-xs text-amber-500/80 ml-2 hidden md:inline tracking-[0.2em] uppercase font-mono",
+                    ),
+                    cls="flex items-baseline",
                 ),
-                cls="border-b border-amber-900/20 bg-[#16120e]/95 backdrop-blur-md sticky top-0 z-50",
+                Div(*nav_items, cls="hidden sm:flex items-center gap-4 md:gap-6"),
+                cls="max-w-6xl mx-auto px-4 md:px-6 py-5 flex items-center justify-between flex-wrap gap-3",
             ),
+            cls="border-b border-amber-900/20 bg-[#16120e]/95 backdrop-blur-md sticky top-0 z-50",
+        ),
+        Main(
             # Hero section
             Section(
                 Div(
@@ -1803,8 +1836,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                             ),
                             # CTA buttons
                             Div(
-                                A("Start Exploring", href="/photos", cls="btn-ui99-primary"),
-                                A("Do you recognize anyone?", href="/help", cls="btn-ui99-secondary"),
+                                A("Start Exploring", href=f"{nav_prefix}/photos", cls="btn-ui99-primary"),
+                                A("Do you recognize anyone?", href=f"{nav_prefix}/help", cls="btn-ui99-secondary"),
                                 cls="mt-10 flex flex-col sm:flex-row flex-wrap gap-4 sm:gap-5 justify-center items-center",
                             ),
                             cls="text-center animate-fade-in-up",
@@ -1947,7 +1980,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 ),
                                 cls="text-center",
                             ),
-                            href="/tools/compare",
+                            href=f"{nav_prefix}/tools/compare",
                             cls="block px-8 py-6 bg-gradient-to-br from-amber-700/40 to-amber-900/30 hover:from-amber-700/60 hover:to-amber-800/40 text-amber-50 rounded-xl text-center transition-all duration-300 border border-amber-700/30 hover:border-amber-500/50 hover:shadow-lg hover:shadow-amber-900/20 hover:-translate-y-0.5",
                             data_testid="cta-compare-face",
                         ),
@@ -1990,7 +2023,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 ),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/photos",
+                            href=f"{nav_prefix}/photos",
                             cls="block",
                         ),
                         A(
@@ -2005,7 +2038,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 ),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/people",
+                            href=f"{nav_prefix}/people",
                             cls="block",
                         ),
                         A(
@@ -2017,7 +2050,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 P("See where families settled", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/map",
+                            href=f"{nav_prefix}/map",
                             cls="block",
                         ),
                         A(
@@ -2041,7 +2074,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 P("Interactive genealogy", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/tree",
+                            href=f"{nav_prefix}/tree",
                             cls="block",
                         ),
                         A(
@@ -2053,7 +2086,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 P("Upload a photo, find matches", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/tools/compare",
+                            href=f"{nav_prefix}/tools/compare",
                             cls="block",
                         ),
                         cls="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4",
@@ -2087,10 +2120,10 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                     if mystery_faces
                     else None,
                     Div(
-                        A("Do you recognize anyone?", href="/help", cls="btn-ui99-primary mt-8 inline-block"),
+                        A("Do you recognize anyone?", href=f"{nav_prefix}/help", cls="btn-ui99-primary mt-8 inline-block"),
                         A(
                             f"See all {stats['needs_help']} →",
-                            href="/help",
+                            href=f"{nav_prefix}/help",
                             cls="text-amber-400/60 hover:text-amber-300 text-sm ml-4 mt-8 inline-block font-serif",
                         ),
                         cls="text-center",
@@ -2183,7 +2216,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                         ),
                         A(
                             "Read more about the project \u2192",
-                            href="/about",
+                            href=f"{nav_prefix}/about",
                             cls="text-amber-300/70 hover:text-amber-200 text-sm inline-block",
                         ),
                         cls="max-w-2xl mx-auto text-center",
@@ -2221,7 +2254,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                         cls="text-amber-100/25 text-sm sm:text-xs text-center mt-1",
                     ),
                     P(
-                        A("About Rhodesli", href="/about", cls="text-amber-200/40 hover:text-amber-200 underline"),
+                        A("About Rhodesli", href=f"{nav_prefix}/about", cls="text-amber-200/40 hover:text-amber-200 underline"),
                         " · Built with care. No generative AI -- only forensic face matching.",
                         cls="text-amber-100/20 text-sm sm:text-xs text-center mt-3",
                     ),
@@ -2229,6 +2262,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                 ),
                 cls="border-t border-amber-900/20",
             ),
+            id="main-content",
+            tabindex="-1",
             cls="min-h-screen landing-bg landing-container overflow-x-hidden w-full",
         ),
     )
@@ -11876,6 +11911,9 @@ def public_photo_page(
     # Check for back image (front/back flip feature)
     back_image = photo.get("back_image", "")
     back_transcription = photo.get("back_transcription", "")
+    if back_image and (media_context := current_scope()) and not media_context.back_image(photo_id, back_image):
+        back_image = back_transcription = ""
+        photo = {**photo, "back_image": "", "back_transcription": ""}
     has_back = bool(back_image)
 
     # Non-destructive transforms (CSS-based, never modifies original)
