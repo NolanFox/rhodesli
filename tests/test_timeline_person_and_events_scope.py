@@ -162,6 +162,11 @@ def events(world, monkeypatch):
     from app import event_routes
 
     client, state = world
+    # The detail fixture also supplies the same links to the ownership query.
+    state["participants"] = PARTICIPANTS + [
+        {"event_id": "ev-mixed", "identity_id": "person-a"},
+        {"event_id": "ev-mixed", "identity_id": "person-b"},
+    ]
     parts = {"ev-a": [{"identity_id": "person-a"}], "ev-b": [{"identity_id": "person-b"}],
              "ev-mixed": [{"identity_id": "person-a"}, {"identity_id": "person-b"}]}
     photos = {"ev-a": [{"photo_id": "a_only"}], "ev-b": [{"photo_id": "b_only"}],
@@ -186,7 +191,7 @@ def test_event_detail_shows_only_this_archives_participants_and_photos(events):
     assert "a_only" in r.text and "b_only" not in r.text
 
 
-def test_admin_can_open_a_new_event_without_participants(events, monkeypatch):
+def test_admin_can_open_a_new_event_without_participants(events, monkeypatch, auth_enabled, admin_user):
     from app import event_routes
 
     monkeypatch.setattr(event_routes, "get_event", lambda eid: {"id": eid, "title": "Fresh event", "event_type": "other"})
@@ -303,6 +308,6 @@ def test_photo_link_failure_keeps_participant_owned_events(world, monkeypatch):
     assert "Alpha wedding" in html and "Bravo private wedding" not in html
 
 
-def test_event_form_posts_within_the_archive(world):
+def test_event_form_posts_within_the_archive(world, auth_enabled, admin_user):
     html = world[0].get("/c/fox-family/events").text
     assert 'hx-post="/c/fox-family/api/events"' in html
