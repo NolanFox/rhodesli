@@ -30,9 +30,7 @@ An independent replay of the draw and both rating sets confirmed the primary cou
 
 Either reader flagged grain, halftone or damage in 89 photos. They accounted for eight of L's nine misses. These are overlapping descriptions of the pictures, with no causal attribution.
 
-| An independent replay of the draw and both rating sets confirmed the primary counts and intervals. It caught a transcription error in the Astra-only row. The corrected upper endpoint is 57.8 points.
-
-Either reader flagged | Photos | Hard | L found | Size found | Both missed |
+| Either reader flagged | Photos | Hard | L found | Size found | Both missed |
 |---|---:|---:|---:|---:|---:|
 | Grain or halftone | 80 | 13 | 6 | 5 | 6 |
 | Damage | 18 | 2 | 0 | 0 | 2 |
