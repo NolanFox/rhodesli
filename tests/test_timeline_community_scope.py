@@ -79,11 +79,12 @@ def test_community_timeline_shows_only_member_photos(client, timeline_data, slug
 
     assert response.status_code == 200
     assert response.text.count('data-testid="timeline-photo-card"') == 1
-    assert "1 photos · 0 historical events" in response.text
-    assert "Shared Person (1 photos)" in response.text
+    assert "1 photo · 0 historical events" in response.text
+    assert "1 photos" not in response.text
+    assert "Shared Person (1 photo)" in response.text
     filename, person, decade, collection = visible
     assert f"Archive photo {filename}" in response.text
-    assert f"{person} (1 photos)" in response.text
+    assert f"{person} (1 photo)" in response.text
     assert decade in response.text
     assert collection in response.text
     for excluded in hidden:
