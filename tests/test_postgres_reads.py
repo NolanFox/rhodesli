@@ -421,6 +421,9 @@ class TestPhotoRegistryPostgresLoad:
                     mock_result,
                     mock_result_empty,
                 ]
+            elif table_name == "date_labels":
+                ordered = mock_table.select.return_value.order.return_value
+                ordered.range.return_value.execute.return_value = MagicMock(data=[])
             elif table_name == "photo_faces":
                 mock_result = MagicMock()
                 mock_result.data = face_rows

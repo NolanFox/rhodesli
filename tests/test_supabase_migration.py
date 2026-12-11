@@ -49,6 +49,10 @@ def mock_sb_client():
     # .table().select().order().limit().execute()
     result_mock = MagicMock()
     result_mock.data = []
+    # Provenance-preserving label writes first read the current ordered documents.
+    selected = client.table.return_value.select.return_value
+    selected.in_.return_value = selected
+    selected.order.return_value.range = selected.range
     client.table.return_value.select.return_value.order.return_value.limit.return_value.execute.return_value = (
         result_mock
     )
@@ -115,6 +119,8 @@ class TestLoadDateLabels:
             {"photo_id": "p2", "data": {"best_year_estimate": 1960}},
         ]
         mock_sb_client.table.return_value.select.return_value.range.return_value.execute.return_value = result
+        ordered = mock_sb_client.table.return_value.select.return_value.order.return_value
+        ordered.range.return_value.execute.side_effect = [result, MagicMock(data=[])]
         with patch("app.supabase_data.get_supabase_client", return_value=mock_sb_client):
             labels = load_date_labels_from_supabase()
         assert labels == {"p1": {"best_year_estimate": 1950}, "p2": {"best_year_estimate": 1960}}
