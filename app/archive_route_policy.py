@@ -16,36 +16,112 @@ def _allow(category, verbs, *paths):
 _allow("MEDIA", "MOUNT", "/static")
 _allow("MEDIA", "GET POST", "/{fname:path}.{ext:static}")
 _allow("MEDIA", "GET", "/photos/{filename:path}", "/photo/{photo_id}/download")
-_allow("PUBLIC_NO_ARCHIVE_DATA", "GET POST", "/health", "/robots.txt", "/favicon.ico", "/login",
-       "/signup", "/forgot-password", "/reset-password")
+_allow(
+    "PUBLIC_NO_ARCHIVE_DATA",
+    "GET POST",
+    "/health",
+    "/robots.txt",
+    "/favicon.ico",
+    "/login",
+    "/signup",
+    "/forgot-password",
+    "/reset-password",
+)
 _allow("PUBLIC_NO_ARCHIVE_DATA", "GET", "/logout", "/auth/callback", "/tools")
 _allow("PUBLIC_NO_ARCHIVE_DATA", "POST", "/auth/session", "/auth/exchange-code", "/login/modal")
 # Synchronization is a platform operation, only with the original token and no archive prefix.
-_allow("TOKEN", "GET", "/api/sync/photo-index", "/api/sync/status", "/api/sync/identities",
-       "/api/sync/annotations", "/api/sync/embeddings", "/api/sync/staged", "/api/sync/staged/download/{filepath:path}")
-_allow("SCOPED_LIST", "GET", "/photos", "/people", "/collections", "/collection/{slug}", "/events",
-       "/timeline", "/api/timeline/more", "/api/search", "/api/review-search", "/api/face/tag-search")
-_allow("SCOPED_LIST", "GET POST", "/api/photos/more")
-_allow("GATED", "GET", "/photo/{photo_id}", "/photo/{photo_id}/partial", "/api/photo/{photo_id}",
-       "/api/photo/{photo_id}/ai-sections", "/api/photo/{photo_id}/media-group", "/api/face-alignment/{photo_id}",
-       "/person/{person_id}", "/person/{person_id}/photos", "/api/person/{person_id}/gallery",
-       "/identify/{person_id}", "/events/{event_id}")
-_allow("GATED", "GET", *("/api/identity/{identity_id}/" + suffix for suffix in (
-    "search", "faces", "photos", "rejected", "notes", "metadata-form", "metadata-display", "rename-form", "name-display"
-)))
-_allow("MUTATION", "POST", "/api/photos/bulk-update-source", "/api/photo/{photo_id}/collection",
-       "/api/photo/{photo_id}/source", "/api/photo/{photo_id}/source-url", "/api/photo/{photo_id}/metadata",
-       "/api/photo/{photo_id}/correct-date", "/api/photo/{photo_id}/confirm-date",
-       "/api/photo/{photo_id}/back-transcription", "/api/events", "/api/events/{event_id}/photos",
-       "/api/events/{event_id}/participants", "/api/identity/{identity_id}/notes", "/api/identity/{identity_id}/rename",
-       "/api/identity/{identity_id}/metadata")
-_allow("MUTATION", "DELETE", "/api/events/{event_id}/photos/{photo_id}",
-       "/api/events/{event_id}/participants/{identity_id}")
+_allow(
+    "TOKEN",
+    "GET",
+    "/api/sync/photo-index",
+    "/api/sync/status",
+    "/api/sync/identities",
+    "/api/sync/annotations",
+    "/api/sync/embeddings",
+    "/api/sync/staged",
+    "/api/sync/staged/download/{filepath:path}",
+)
+_allow(
+    "SCOPED_LIST",
+    "GET",
+    "/",
+    "/about",
+    "/help",
+    "/photos",
+    "/people",
+    "/collections",
+    "/collection/{slug}",
+    "/events",
+    "/timeline",
+    "/api/timeline/more",
+    "/api/search",
+    "/api/review-search",
+    "/api/face/tag-search",
+)
+_allow("SCOPED_LIST", "GET POST", "/api/photos/more", "/tools/search")
+_allow(
+    "GATED",
+    "GET",
+    "/photo/{photo_id}",
+    "/photo/{photo_id}/partial",
+    "/api/photo/{photo_id}",
+    "/api/photo/{photo_id}/ai-sections",
+    "/api/photo/{photo_id}/media-group",
+    "/api/face-alignment/{photo_id}",
+    "/person/{person_id}",
+    "/person/{person_id}/photos",
+    "/api/person/{person_id}/gallery",
+    "/identify/{person_id}",
+    "/events/{event_id}",
+)
+_allow(
+    "GATED",
+    "GET",
+    *(
+        "/api/identity/{identity_id}/" + suffix
+        for suffix in (
+            "search",
+            "faces",
+            "photos",
+            "rejected",
+            "notes",
+            "metadata-form",
+            "metadata-display",
+            "rename-form",
+            "name-display",
+        )
+    ),
+)
+_allow(
+    "MUTATION",
+    "POST",
+    "/api/photos/bulk-update-source",
+    "/api/photo/{photo_id}/collection",
+    "/api/photo/{photo_id}/source",
+    "/api/photo/{photo_id}/source-url",
+    "/api/photo/{photo_id}/metadata",
+    "/api/photo/{photo_id}/correct-date",
+    "/api/photo/{photo_id}/confirm-date",
+    "/api/photo/{photo_id}/back-transcription",
+    "/api/events",
+    "/api/events/{event_id}/photos",
+    "/api/events/{event_id}/participants",
+    "/api/identity/{identity_id}/notes",
+    "/api/identity/{identity_id}/rename",
+    "/api/identity/{identity_id}/metadata",
+)
+_allow(
+    "MUTATION",
+    "DELETE",
+    "/api/events/{event_id}/photos/{photo_id}",
+    "/api/events/{event_id}/participants/{identity_id}",
+)
 
 # Explicit inventory of routes still awaiting a narrower ownership proof.
-_allow("DENY", "GET", *"""
-/
-/about
+_allow(
+    "DENY",
+    "GET",
+    *"""
 /activity
 /admin/approvals
 /admin/audit
@@ -113,7 +189,6 @@ _allow("DENY", "GET", *"""
 /estimate
 /facecompare
 /facecompare/result/{result_id}
-/help
 /identify/{person_a}/match/{person_b}
 /map
 /my-contributions
@@ -122,13 +197,16 @@ _allow("DENY", "GET", *"""
 /sitemap.xml
 /tools/compare
 /tools/estimate
-/tools/search
 /tree
 /upload
 /upload/status/{job_id}
 /uploads/facecompare/{filename:path}
-""".split())
-_allow("DENY", "POST", *"""
+""".split(),
+)
+_allow(
+    "DENY",
+    "POST",
+    *"""
 /admin/approvals/batch-approve
 /admin/approvals/{ann_id}/approve
 /admin/approvals/{ann_id}/reject
@@ -252,6 +330,6 @@ _allow("DENY", "POST", *"""
 /inbox/{identity_id}/review
 /reject/{identity_id}
 /sitemap.xml
-/tools/search
 /upload
-""".split())
+""".split(),
+)

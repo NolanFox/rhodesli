@@ -1395,11 +1395,9 @@ def get(
             else Div(cls="w-8 h-8 rounded-full bg-slate-600 flex-shrink-0")
         )
         name = ensure_utf8_display(r["name"]) or "Unnamed"
-        cross_badge = (
-            _main_mod._cross_community_badge(r["identity_id"], community)
-            if community and scope.mode == "open"
-            else None
-        )
+        cross_badge = None
+        if scope.mode == "open":
+            cross_badge = _main_mod._cross_community_badge(r["identity_id"], community) if community else None
         name_row = (
             Div(
                 Span(name, cls="text-sm text-slate-200 truncate"),

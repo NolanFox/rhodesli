@@ -1,4 +1,5 @@
 """Request boundary for the proposed multi-archive ownership policy."""
+
 import json
 from urllib.parse import urlencode
 
@@ -48,7 +49,16 @@ def _permitted(scope, name, value, admin):
         return scope.photo(value)
     if name in {"face_id", "face"}:
         return scope.face(value)
-    if name in {"identity_id", "context_identity_id", "person_id", "person_a", "person_b", "source_id", "target_id", "neighbor_id"}:
+    if name in {
+        "identity_id",
+        "context_identity_id",
+        "person_id",
+        "person_a",
+        "person_b",
+        "source_id",
+        "target_id",
+        "neighbor_id",
+    }:
         return scope.identity(value)
     if name == "event_id":
         return scope.event(value, admin=admin)
@@ -100,15 +110,23 @@ class ArchiveGate(BaseHTTPMiddleware):
                 return denied()
         elif scope.mode == "open":
             return await call_next(request)
+        elif scope.mode == "deny" and path == "/tools/search":
+            return denied()
+        elif scope.mode == "deny" and path in {"/timeline", "/api/timeline/more"}:
+            pass  # Handlers render the empty state with this closed scope.
         elif scope.mode == "deny" and category == "SCOPED_LIST":
             if path in {"/collections", "/collection/{slug}"} and scope.ids:
                 from app.browse_routes import _scope_is_configured
                 from app.supabase_data import get_supabase_client
+
                 if not _scope_is_configured() and get_supabase_client() is None:
                     return await call_next(request)  # local index fallback still filters raw owners
 
-            return Response("<main><h1>Archive unavailable</h1></main>", media_type="text/html",
-                            headers={"Cache-Control": "no-store"})
+            return Response(
+                "<main><h1>Archive unavailable</h1></main>",
+                media_type="text/html",
+                headers={"Cache-Control": "no-store"},
+            )
         elif scope.mode == "deny" or category == "DENY":
             return denied()
         else:
@@ -124,12 +142,26 @@ class ArchiveGate(BaseHTTPMiddleware):
                 if not _permitted(scope, key, value, setup):
                     if admin and path == "/person/{person_id}" and not request.state.community_prefixed:
                         from app.person_routes import _detect_person_community
+
                         other = _detect_person_community(value)
                         if other and other != "rhodes":
                             qs = request.scope["query_string"].decode("latin-1")
                             return RedirectResponse(f"/c/{other}/person/{value}" + ("?" + qs if qs else ""), 302)
                     return denied()
             query = request.query_params.multi_items()
+            # FastHTML includes the incoming URL in page metadata. Remove foreign
+            # values before rendering, preserving an explicit empty selection.
+            if path in {"/", "/timeline", "/api/timeline/more"}:
+                clean = []
+                for key, value in query:
+                    if path == "/" and key == "current":
+                        continue
+                    if key in {"person", "people"} and value:
+                        ids = [i.strip() for i in value.split(",") if scope.identity(i.strip())]
+                        value = ",".join(ids) or "__unavailable__"
+                    clean.append((key, value))
+                request.scope["query_string"] = urlencode(clean).encode()
+                query = clean
             if any(not _permitted(scope, k, v, setup) for k, v in query if v):
                 # A foreign navigation hint must not break an otherwise accessible photo.
                 if path not in {"/photo/{photo_id}", "/photo/{photo_id}/partial"}:

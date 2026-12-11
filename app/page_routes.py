@@ -25,6 +25,7 @@ from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
 
 from app.main import rt
+from app.archive_scope import current_scope, scope_for
 from app.utils import photo_url, _section_for_state
 from app.rate_limit import check_rate_limit
 
@@ -76,6 +77,33 @@ def _ping_supabase() -> str:
         return f"error:{e}"
 
 
+def _timeline_context(scope, context):
+    """The historical context file is specific to Rhodes."""
+    if context == "off" or (scope.mode != "open" and (scope.community or {}).get("slug") != "rhodes"):
+        return []
+    return _main_mod._load_context_events()
+
+
+def _timeline_documents(scope):
+    """Keep a search record only when its raw owner and display key agree.
+
+    Check each document before collecting IDs. A stale document can otherwise
+    borrow the display ID of an authorized document and change its timeline.
+    """
+    if scope.mode == "deny":
+        return []
+    docs = _main_mod._load_search_index()
+    if scope.mode == "open":
+        return docs
+    return [
+        doc
+        for doc in docs
+        if (pid := doc.get("photo_id")) in scope.ids
+        and scope.aliases.get(pid, pid) == doc.get("cache_photo_id", pid)
+        and scope.photo(pid)
+    ]
+
+
 def _timeline_eligible_photo_ids(
     search_docs: list[dict],
     photo_cache: dict,
@@ -83,25 +111,13 @@ def _timeline_eligible_photo_ids(
     start: int | None = None,
     end: int | None = None,
     collection: str = "",
-    community_scope: set[str] | None = None,
-    cache_rows: dict[str, set[str]] | None = None,
 ) -> set[str]:
-    """Return photo IDs that can actually appear on the timeline for the current filters.
-
-    ``community_scope`` holds registry IDs: a document is authorized by its registry
-    ``photo_id``, never through its cache (filename-hash) ID.
-    """
-
+    """Apply timeline filters to pre-authorized search documents."""
     eligible_photo_ids = set()
     for doc in search_docs:
         photo_id = doc.get("cache_photo_id", doc.get("photo_id", ""))
         year = doc.get("best_year_estimate") or doc.get("estimated_decade")
         if not photo_id or not year:
-            continue
-        if community_scope is not None and (
-            doc.get("photo_id") not in community_scope
-            or not _main_mod._cache_photo_in_scope(photo_id, community_scope, cache_rows)
-        ):
             continue
         if start and year < start:
             continue
@@ -114,24 +130,57 @@ def _timeline_eligible_photo_ids(
     return eligible_photo_ids
 
 
-def _timeline_person_photo_ids(ident: dict, community_scope: set | None, cache_rows: dict) -> set[str]:
-    """Displayed (cache) photo IDs for an identity's faces.
-
-    Face lookups can return registry IDs (inbox_*) while timeline documents use cache IDs, so IDs
-    are normalized through the alias map. When the view is community-scoped, only photos the
-    archive may show are kept (an identity with none is not shown at all).
-    """
+def _visible_person_photos(ident, scope):
+    """Return displayed photo IDs for a person's visible faces only."""
     out = set()
     for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", []):
-        fid = f if isinstance(f, str) else f.get("face_id", "")
-        photo_id = _main_mod.get_photo_id_for_face(fid) if fid else None
-        if not photo_id:
+        fid = f if isinstance(f, str) else f.get("face_id")
+        if not fid or not scope.face(fid):
             continue
-        photo_id = _main_mod.canonical_photo_id(photo_id)
-        if community_scope is not None and not _main_mod._cache_photo_in_scope(photo_id, community_scope, cache_rows):
-            continue
-        out.add(photo_id)
+        if scope.mode == "open":
+            pid = _main_mod.get_photo_id_for_face(fid)
+            if pid:
+                out.add(_main_mod.canonical_photo_id(pid))
+        else:
+            pid = scope.faces[fid]
+            out.add(scope.aliases.get(pid, pid))
     return out
+
+
+def _timeline_people(registry, scope, person, people):
+    """Keep an empty requested filter distinct from browsing all photos."""
+    requested = [p.strip() for p in people.split(",") if p.strip()] if people else ([person] if person else [])
+    identities, photo_names = [], {}
+    for pid in dict.fromkeys(requested):
+        if not scope.identity(pid):
+            continue
+        try:
+            ident = registry.get_identity(pid)
+        except KeyError:
+            continue
+        if not ident or ident.get("merged_into"):
+            continue
+        photos = _visible_person_photos(ident, scope)
+        if scope.mode != "open" and not photos:
+            continue
+        identities.append(ident)
+        for photo_id in photos:
+            photo_names.setdefault(photo_id, set()).add(ensure_utf8_display(ident.get("name", "")))
+    return identities, set(photo_names) if requested else None, photo_names
+
+
+def _timeline_names(photo_data, registry, scope):
+    names = []
+    for face in photo_data.get("faces", []):
+        fid = face.get("face_id")
+        if not scope.face(fid):
+            continue
+        ident = _main_mod.get_identity_for_face(registry, fid)
+        if ident and ident.get("state") == "CONFIRMED" and scope.identity(ident.get("identity_id")):
+            name = ident.get("name") or ""
+            if name and not name.startswith("Unidentified"):
+                names.append(name)
+    return names
 
 
 def _timeline_life_event_entries(request, community_scope, scope_failed, start, end, era_start=None, era_end=None):
@@ -199,17 +248,21 @@ def _build_timeline_person_filter_items(
     photo_reg,
     eligible_photo_ids: set[str],
     selected_person_ids: set[str],
+    scope=None,
 ) -> list[dict]:
     """Build timeline person filter options from people with at least one visible timeline photo."""
 
     items = []
     for ident in confirmed_identities:
         iid = ident["identity_id"]
-        face_ids = [
-            f if isinstance(f, str) else f.get("face_id", "")
-            for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-        ]
-        timeline_photo_ids = {pid for pid in photo_reg.get_photos_for_faces(face_ids) if pid in eligible_photo_ids}
+        if scope is not None and scope.mode != "open":
+            timeline_photo_ids = _visible_person_photos(ident, scope) & eligible_photo_ids
+        else:
+            face_ids = [
+                f if isinstance(f, str) else f.get("face_id", "")
+                for f in ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
+            ]
+            timeline_photo_ids = {pid for pid in photo_reg.get_photos_for_faces(face_ids) if pid in eligible_photo_ids}
         if not timeline_photo_ids:
             continue
         items.append(
@@ -686,8 +739,13 @@ def _community_landing_page(community: dict, slug: str):
     photo_count = 0
     identity_count = 0
     help_count = 0
-    community_photo_ids = _main_mod._get_community_photo_ids(community)
-    community_identity_ids = _main_mod._get_community_identity_ids(community)
+    scope = current_scope()
+    if scope is not None and scope.mode == "scoped":
+        community_photo_ids = {pid for pid in scope.keys if scope.photo(pid)}
+        community_identity_ids = scope.identity_ids()
+    else:
+        community_photo_ids = _main_mod._get_community_photo_ids(community)
+        community_identity_ids = _main_mod._get_community_identity_ids(community)
     if community_photo_ids is not None:
         photo_count = len(community_photo_ids)
     if community_identity_ids is not None:
@@ -781,7 +839,7 @@ def _community_landing_page(community: dict, slug: str):
                     cls="inline-block px-6 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg "
                     "font-medium transition-all active:scale-95 mr-3",
                     data_testid="upload-cta",
-                ),
+                ) if scope is None else None,
                 cls="text-center py-12",
             ),
             # Tools section — always available regardless of archive content
@@ -803,7 +861,7 @@ def _community_landing_page(community: dict, slug: str):
                     cls="flex gap-3 justify-center",
                 ),
                 cls="text-center pt-6 border-t border-slate-700/50",
-            ),
+            ) if scope is None else None,
             cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8",
         )
         if not has_content
@@ -847,7 +905,7 @@ def _community_landing_page(community: dict, slug: str):
                         "Share or Upload Photos",
                         href=f"{nav_prefix}/upload",
                         cls="inline-flex items-center justify-center px-6 py-3 bg-transparent hover:bg-slate-800/60 text-slate-200 rounded-lg font-medium transition-colors border border-slate-700",
-                    ),
+                    ) if scope is None else None,
                     cls="flex flex-wrap justify-center gap-3",
                 ),
                 cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8 mt-8",
@@ -892,6 +950,10 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
     """Render a neutral platform root with explicit archive choices."""
     from app.supabase_data import get_community_by_slug, load_communities
 
+    # The public directory may list archive titles and entry points. An archive's
+    # membership, images and aggregate counts belong on its own landing page.
+    scope = current_scope()
+    directory_only = scope is not None and scope.mode == "scoped"
     communities = load_communities() or []
     by_slug = {c.get("slug"): c for c in communities if c.get("slug")}
     if "rhodes" not in by_slug:
@@ -915,8 +977,8 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
         archive_href = f"/c/{slug}/"
         browse_href = f"/c/{slug}/photos"
         help_href = f"/c/{slug}/help"
-        photo_ids = _main_mod._get_community_photo_ids(community)
-        identity_ids = _main_mod._get_community_identity_ids(community)
+        photo_ids = None if directory_only else _main_mod._get_community_photo_ids(community)
+        identity_ids = None if directory_only else _main_mod._get_community_identity_ids(community)
         photo_count = len(photo_ids) if photo_ids is not None else 0
         identity_count = len(identity_ids) if identity_ids is not None else 0
         total_photos += photo_count
@@ -955,7 +1017,7 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
                         cls="rounded-lg border border-slate-700/70 bg-slate-900/50 px-4 py-3",
                     ),
                     cls="grid grid-cols-2 gap-3 mb-6",
-                ),
+                ) if not directory_only else None,
                 Div(
                     A(
                         "Enter Archive",
@@ -980,7 +1042,7 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
             )
         )
 
-    featured_photos = _main_mod._get_featured_photos(4)
+    featured_photos = [] if directory_only else _main_mod._get_featured_photos(4)
     if not featured_image and featured_photos:
         featured_image = featured_photos[0].get("url", "")
     showcase_cards = []
@@ -1007,6 +1069,8 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
         A("Estimate", href="/tools/estimate", cls="text-slate-200 hover:text-white transition-colors"),
         A("About", href="/about", cls="text-slate-200 hover:text-white transition-colors"),
     ]
+    if directory_only:
+        nav_items = [A("About", href="/about", cls="text-slate-200 hover:text-white transition-colors")]
     if auth_enabled:
         user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
         if user:
@@ -1090,11 +1154,11 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
                             Div(
                                 Span(str(total_photos), cls="block text-3xl font-semibold text-amber-200"),
                                 Span("photos", cls="text-sm sm:text-xs uppercase tracking-[0.2em] text-slate-500"),
-                            ),
+                            ) if not directory_only else None,
                             Div(
                                 Span(str(total_identities), cls="block text-3xl font-semibold text-amber-200"),
                                 Span("people", cls="text-sm sm:text-xs uppercase tracking-[0.2em] text-slate-500"),
-                            ),
+                            ) if not directory_only else None,
                             cls="mt-10 grid grid-cols-3 gap-4 max-w-2xl",
                             id="stats",
                         ),
@@ -2160,7 +2224,17 @@ def get(request=None):
     """About page: history, how to help, how it works, roles, dynamic stats."""
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    stats = _main_mod._compute_landing_stats()
+    scope = current_scope()
+    if scope is not None and scope.mode == "scoped":
+        count = sum(scope.photo(pid) for pid in scope.keys)
+        archive_summary = f"This archive contains {count} photograph{'s' if count != 1 else ''}."
+    else:
+        stats = _main_mod._compute_landing_stats()
+        archive_summary = (
+            f"The archive currently contains {stats['photo_count']} photographs with "
+            f"{stats['total_faces']} faces detected by AI. {stats['named_count']} people have "
+            f"been positively identified so far, with {stats['needs_help']} faces still awaiting identification."
+        )
 
     return (
         Title("About Rhodesli"),
@@ -2178,12 +2252,12 @@ def get(request=None):
                     Div(
                         A(
                             "Photos",
-                            href="/photos",
+                            href=f"{nav_prefix}/photos",
                             cls="text-slate-300 hover:text-white text-sm font-medium transition-colors",
                         ),
                         A(
                             "People",
-                            href="/people",
+                            href=f"{nav_prefix}/people",
                             cls="text-slate-300 hover:text-white text-sm font-medium transition-colors",
                         ),
                         A(
@@ -2191,7 +2265,7 @@ def get(request=None):
                             href=f"{nav_prefix}/timeline",
                             cls="text-slate-300 hover:text-white text-sm font-medium transition-colors",
                         ),
-                        A("About", href="/about", cls="text-white text-sm font-medium"),
+                        A("About", href=f"{nav_prefix}/about", cls="text-white text-sm font-medium"),
                         cls="hidden sm:flex items-center gap-6",
                     ),
                     cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
@@ -2255,10 +2329,7 @@ def get(request=None):
                     cls="text-slate-300 leading-relaxed mb-4",
                 ),
                 P(
-                    f"The archive currently contains {stats['photo_count']} photographs with "
-                    f"{stats['total_faces']} faces detected by AI. {stats['named_count']} people have "
-                    f"been positively identified so far, with {stats['needs_help']} faces still awaiting "
-                    f"identification.",
+                    archive_summary,
                     cls="text-slate-400 leading-relaxed italic",
                 ),
                 cls="about-section px-6 mb-10",
@@ -2539,6 +2610,18 @@ def get(
     Public access -- anyone can view. Action buttons shown only to admins.
     Logged-in users with no section go to the triage dashboard.
     """
+    # Never fall through to the cross-archive workstation on a scoped URL,
+    # including when a signed-in visitor follows a legacy ?section= link.
+    scope = current_scope()
+    if scope is not None and scope.mode == "scoped":
+        slug = request.state.community_slug
+        section_paths = {"photos": "/photos", "confirmed": "/people", "skipped": "/help"}
+        if section in section_paths:
+            return RedirectResponse(_main_mod.community_url_prefix(slug) + section_paths[section], status_code=302)
+        if getattr(request.state, "community_prefixed", False):
+            return _community_landing_page(scope.community, slug)
+        return _platform_root_page(auth_enabled=_main_mod.is_auth_enabled(), sess=sess)
+
     # Track user activity for SWR bot guard (egress reduction)
     _main_mod.touch_user_activity()
     user = _main_mod.get_current_user(sess or {})
@@ -4855,7 +4938,11 @@ def get(sess=None, request=None):
     community = getattr(request.state, "community", None) if request else None
     community_prefixed = getattr(request.state, "community_prefixed", False) if request else False
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    community_identity_ids = _main_mod._get_community_identity_ids(community if community_prefixed else None)
+    scope = current_scope()
+    community_identity_ids = (
+        scope.identity_ids() if scope is not None
+        else _main_mod._get_community_identity_ids(community if community_prefixed else None)
+    )
 
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
@@ -4876,6 +4963,8 @@ def get(sess=None, request=None):
         if state == "CONFIRMED" and not name.startswith("Unidentified"):
             continue
         face_ids = ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
+        if scope is not None:
+            face_ids = [f for f in face_ids if scope.face(f if isinstance(f, str) else f.get("face_id"))]
         if not face_ids:
             continue
         best_fid = _main_mod.get_best_face_id(face_ids)
@@ -4885,7 +4974,9 @@ def get(sess=None, request=None):
         if not crop_url:
             continue
         quality = _main_mod.get_face_quality(best_fid) or 0.0
-        photo_id = _main_mod.get_photo_id_for_face(best_fid)
+        photo_id = scope.faces.get(best_fid) if scope is not None else _main_mod.get_photo_id_for_face(best_fid)
+        if scope is not None:
+            photo_id = scope.aliases.get(photo_id, photo_id)
         collection = ""
         if photo_id and _main_mod._photo_cache:
             pm = _main_mod._photo_cache.get(photo_id, {})
@@ -4934,8 +5025,8 @@ def get(sess=None, request=None):
                         "Similar",
                         href=f"{nav_prefix}/people/{_iid}/similar",
                         cls="text-xs text-indigo-400 hover:text-indigo-300 py-2 px-3 inline-flex items-center min-h-[44px] sm:min-h-0 sm:py-0 sm:px-0",
-                    ),
-                    Span("|", cls="text-[10px] text-slate-600"),
+                    ) if scope is None else None,
+                    Span("|", cls="text-[10px] text-slate-600") if scope is None else None,
                     A(
                         "Profile",
                         href=f"{nav_prefix}/person/{_iid}",
@@ -5059,7 +5150,8 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
     identity = _main_mod._safe_get_identity(registry, person_id)
 
     # FB-153: Determine identity's actual community (may differ from URL community)
-    if identity and community:
+    scope = current_scope()
+    if identity and community and scope is None:
         comm_ids = _main_mod._get_community_identity_ids(community)
         if comm_ids is not None and person_id not in comm_ids:
             from app.supabase_data import get_community_by_slug, load_communities
@@ -5094,9 +5186,14 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
 
     # Get face crops and photos
     all_face_ids = identity.get("anchor_ids", []) + identity.get("candidate_ids", [])
+    if scope is not None:
+        all_face_ids = [f for f in all_face_ids if scope.face(f if isinstance(f, str) else f.get("face_id"))]
     face_id_strings = [f if isinstance(f, str) else f.get("face_id", "") for f in all_face_ids]
     photo_reg = _main_mod.load_photo_registry()
-    photo_ids = list(photo_reg.get_photos_for_faces(face_id_strings))
+    if scope is not None:
+        photo_ids = sorted(_visible_person_photos(identity, scope))
+    else:
+        photo_ids = list(photo_reg.get_photos_for_faces(face_id_strings))
     crop_files = _main_mod.get_crop_files()
     best_face_id = _main_mod.get_best_face_id(all_face_ids)
     avatar_url = _main_mod.resolve_face_image_url(best_face_id, crop_files) if best_face_id and crop_files else None
@@ -5136,7 +5233,9 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
     _seen_photo_ids = set()
     for fid_entry in all_face_ids:
         fid = fid_entry if isinstance(fid_entry, str) else fid_entry.get("face_id", "")
-        face_photo_id = _main_mod.get_photo_id_for_face(fid)
+        face_photo_id = scope.faces.get(fid) if scope is not None else _main_mod.get_photo_id_for_face(fid)
+        if scope is not None:
+            face_photo_id = scope.aliases.get(face_photo_id, face_photo_id)
         if not face_photo_id or face_photo_id in _seen_photo_ids:
             continue
         _seen_photo_ids.add(face_photo_id)
@@ -5209,7 +5308,7 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
     try:
         from core.neighbors import find_nearest_neighbors
 
-        if face_id_strings:
+        if scope is None and face_id_strings:
             neighbors = find_nearest_neighbors(face_id_strings[0], k=3)
             for n_face_id, dist in neighbors:
                 n_ident = _main_mod.get_identity_for_face(registry, n_face_id)
@@ -5494,7 +5593,7 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
         cls="text-center mt-6 mb-2 bg-amber-500/5 border border-amber-500/20 rounded-lg px-4 py-3",
     )
     explore_section = Div(
-        compare_suggestion,
+        compare_suggestion if scope is None else None,
         H3("Explore the Archive", cls="text-xl sm:text-lg font-serif font-semibold text-white text-center mb-4 mt-6"),
         P(
             f"Hundreds of photos from {community_name} await identification.",
@@ -5559,8 +5658,8 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
                     else None,
                     photos_section,
                     matches_section,
-                    form_section,
-                    admin_enrichment,
+                    form_section if scope is None else None,
+                    admin_enrichment if scope is None else None,
                     Div(share_btn, cls="flex justify-center mt-10 mb-6"),
                     explore_section,
                     cls="max-w-3xl mx-auto pt-12 pb-20 px-6",
@@ -8690,75 +8789,55 @@ def get(
         context: "on" (default) or "off" to toggle context events
         collection: collection name to filter by
     """
-    from app.browse_routes import _resolve_community_photo_scope
-
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    community_scope, scope_failed = _resolve_community_photo_scope(request)
+    scope = scope_for(request)
+    community_scope = None if scope.mode == "open" else scope.ids
+    scope_failed = scope.mode == "deny"
     if scope_failed:
-        community_scope = set()
+        # Scope creation may have failed while loading the registry. Retrying
+        # here could render a page from a different snapshot.
+        return Title("Timeline unavailable"), Main(
+            H1("Timeline unavailable"),
+            P("0 photos · 0 historical events"),
+            P("No photos or events match your filters."),
+        )
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
-    timeline_cache_rows = _main_mod._cache_registry_rows() if community_scope else {}
     photo_cache = _main_mod._photo_cache or {}
     registry = _main_mod.load_registry()
     photo_reg = _main_mod.load_photo_registry()
-    crop_files = _main_mod.get_crop_files()
 
     # Load data sources
-    search_docs = [] if scope_failed else _main_mod._load_search_index()
-    date_labels = {} if scope_failed else _main_mod._load_date_labels()
-    context_events = _main_mod._load_context_events() if context != "off" and not scope_failed else []
+    search_docs = _timeline_documents(scope)
+    date_labels = _main_mod._load_date_labels()
+    context_events = _timeline_context(scope, context)
+    archive_name = (scope.community or {}).get("name") or community_slug
+    rhodes_timeline = scope.mode == "open" or community_slug == "rhodes"
     timeline_eligible_photo_ids = _timeline_eligible_photo_ids(
         search_docs,
         photo_cache,
         start=start,
         end=end,
         collection=collection,
-        community_scope=community_scope,
-        cache_rows=timeline_cache_rows,
     )
 
     # Build person lookup for filter
     confirmed = [
         i
         for i in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED)
-        if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into")
+        if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into") and scope.identity(i.get("identity_id"))
     ]
     confirmed.sort(key=lambda x: (x.get("name") or "").lower())
 
-    # Resolve person filter — support both single and multi-person
-    person_ids = []
-    if people:
-        person_ids = [p.strip() for p in people.split(",") if p.strip()]
-    elif person:
-        person_ids = [person]
-
-    person_identities = []
-    person_photo_ids = None
-    # Map photo_id -> set of person names appearing in it (for multi-person cards)
-    photo_person_map = {}
-    if person_ids:
-        person_photo_ids = set()
-        for pid in person_ids:
-            try:
-                ident = registry.get_identity(pid)
-            except KeyError:
-                continue
-            if not ident:
-                continue
-            ident_photos = _timeline_person_photo_ids(ident, community_scope, timeline_cache_rows)
-            if community_scope is not None and not ident_photos:
-                continue  # not in this archive: do not reveal its name, dates or photos
-            person_identities.append(ident)
-            pname = ensure_utf8_display(ident.get("name", ""))
-            for photo_id in ident_photos:
-                person_photo_ids.add(photo_id)
-                photo_person_map.setdefault(photo_id, set()).add(pname)
-
-    # For backwards compat, keep person_identity for single-person features (age badge)
+    person_identities, person_photo_ids, photo_person_map = _timeline_people(registry, scope, person, people)
     person_identity = person_identities[0] if len(person_identities) == 1 else None
+    person_ids = [i["identity_id"] for i in person_identities]
+    if scope.mode != "open":
+        # Keep foreign IDs out of form handlers, links and lazy pagination.
+        person = person_ids[0] if len(person_ids) == 1 else ""
+        people = ",".join(person_ids) if len(person_ids) > 1 else ""
 
     # Build timeline entries from photos
     timeline_entries = []
@@ -8786,14 +8865,7 @@ def get(
         prob_range = label.get("probable_range", [])
         confidence = label.get("confidence", "medium")
 
-        # Count identified people in photo
-        faces = photo_data.get("faces", [])
-        people_names = []
-        for face in faces:
-            fid = face.get("face_id", "")
-            ident = _main_mod.get_identity_for_face(registry, fid)
-            if ident and ident.get("state") == "CONFIRMED" and not ident.get("name", "").startswith("Unidentified"):
-                people_names.append(ident["name"])
+        people_names = _timeline_names(photo_data, registry, scope)
 
         # For multi-person, note which filtered people appear in this photo
         highlighted_people = []
@@ -8885,19 +8957,8 @@ def get(
 
     # Build person filter options (checkboxes for multi-select)
     selected_person_ids = set(person_ids)
-    person_filter_photo_ids = timeline_eligible_photo_ids
-    if community_scope is not None:
-        # The photo registry returns registry IDs for faces in the filter options.
-        person_filter_photo_ids = timeline_eligible_photo_ids | {
-            registry_id
-            for registry_id, cache_id in (_main_mod._photo_id_aliases or {}).items()
-            if cache_id in timeline_eligible_photo_ids
-        }
     person_filter_items = _build_timeline_person_filter_items(
-        confirmed,
-        photo_reg,
-        person_filter_photo_ids,
-        selected_person_ids,
+        confirmed, photo_reg, timeline_eligible_photo_ids, selected_person_ids, scope
     )
 
     # Also build backwards-compatible <select> options for single-person
@@ -8913,7 +8974,7 @@ def get(
 
     # Build collection list for filter dropdown
     archive_photo_ids = (
-        _timeline_eligible_photo_ids(search_docs, photo_cache, community_scope=community_scope, cache_rows=timeline_cache_rows)
+        _timeline_eligible_photo_ids(search_docs, photo_cache)
         if community_scope is not None
         else None
     )  # options come from the archive, not from the current filters
@@ -8944,10 +9005,10 @@ def get(
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         story_subtitle = f"{photo_count} photos in this collection"
     elif start and end:
-        story_title = f"Rhodes, {start}\u2013{end}"
+        story_title = f"{'Rhodes' if rhodes_timeline else archive_name}, {start}\u2013{end}"
         story_subtitle = f"{len([e for e in timeline_entries if e['type'] == 'photo'])} photos in this period"
     else:
-        story_title = "A Century of Rhodes"
+        story_title = "A Century of Rhodes" if rhodes_timeline else f"{archive_name} timeline"
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         event_count = len([e for e in timeline_entries if e["type"] == "context"])
         story_subtitle = f"{photo_count} photos \u00b7 {event_count} historical events"
@@ -8981,7 +9042,7 @@ def get(
             params["collection"] = collection
         params.update({k: str(v) for k, v in overrides.items() if v})
         qs = _url_encode(params)
-        return f"/timeline?{qs}" if qs else "/timeline"
+        return f"{nav_prefix}/timeline?{qs}" if qs else f"{nav_prefix}/timeline"
 
     # Render decade sections
     decade_sections = []
@@ -9215,7 +9276,7 @@ def get(
         Title(f"{story_title} — Rhodesli Heritage Archive"),
         Meta(property="og:title", content=f"{story_title} — Rhodesli Heritage Archive"),
         Meta(property="og:description", content=story_subtitle),
-        Meta(name="description", content=f"Timeline of the Jewish community of Rhodes. {story_subtitle}"),
+        Meta(name="description", content=f"{story_title}. {story_subtitle}"),
         page_style,
         share_js,
         Main(
@@ -9245,7 +9306,7 @@ def get(
                             *person_options,
                             cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
                             data_testid="person-filter",
-                            onchange=f"window.location.href='{nav_prefix}/timeline?person=' + encodeURIComponent(this.value) + '&start={start or ''}&end={end or ''}&context={context}&collection=' + encodeURIComponent('{collection or ''}')",
+                            onchange=f"window.location.href='{nav_prefix}/timeline?person=' + encodeURIComponent(this.value) + '&start={start or ''}&end={end or ''}&context={_url_quote(context)}&collection={_url_quote(collection or '')}'",
                         ),
                         cls="flex items-center gap-2",
                     ),
@@ -9257,7 +9318,7 @@ def get(
                             *[Option(c, value=c, selected=(collection == c)) for c in all_collections],
                             cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5",
                             data_testid="collection-filter",
-                            onchange=f"window.location.href='{nav_prefix}/timeline?collection=' + encodeURIComponent(this.value) + '&person={person or ''}&people={people or ''}&start={start or ''}&end={end or ''}&context={context}'",
+                            onchange=f"window.location.href='{nav_prefix}/timeline?collection=' + encodeURIComponent(this.value) + '&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={_url_quote(context)}'",
                         ),
                         cls="flex items-center gap-2",
                     )
@@ -9298,11 +9359,11 @@ def get(
                             P("Loading more decades...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                             id="timeline-lazy-sentinel",
                             cls="flex flex-col items-center py-8",
-                            hx_get=f"/c/{community_slug}/api/timeline/more?offset={len(initial_decades)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={context}&collection={_url_quote(collection or '')}",
+                            hx_get=f"/c/{community_slug}/api/timeline/more?offset={len(initial_decades)}&person={_url_quote(person or '')}&people={_url_quote(people or '')}&start={start or ''}&end={end or ''}&context={_url_quote(context)}&collection={_url_quote(collection or '')}",
                             hx_trigger="revealed",
                             hx_swap="outerHTML",
                         )
-                        if len(initial_decades) < len(decade_sections)
+                        if len(initial_decades) < len(decade_sections) and (person_photo_ids is None or person_ids)
                         else None
                     ),
                     # Empty state
@@ -9377,53 +9438,22 @@ def get(
     Community-scoped like /timeline: the page requests it under its /c/{slug} prefix, so the
     middleware supplies the community; a failed scope returns nothing (fail closed).
     """
-    from app.browse_routes import _resolve_community_photo_scope
-
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-    community_scope, scope_failed = _resolve_community_photo_scope(request)
+    scope = scope_for(request)
+    community_scope = None if scope.mode == "open" else scope.ids
+    scope_failed = scope.mode == "deny"
     if scope_failed:
         return ""
 
     _main_mod._build_caches()
-    lazy_cache_rows = _main_mod._cache_registry_rows() if community_scope else {}
     registry = _main_mod.load_registry()
-    search_docs = _main_mod._load_search_index()
+    search_docs = _timeline_documents(scope)
     date_labels = _main_mod._load_date_labels()
-    context_events = _main_mod._load_context_events() if context != "off" else []
+    context_events = _timeline_context(scope, context)
 
-    # Resolve person filter
-    person_ids = []
-    if people:
-        person_ids = [p.strip() for p in people.split(",") if p.strip()]
-    elif person:
-        person_ids = [person]
-
-    person_photo_ids = None
-    photo_person_map = {}
-    if person_ids:
-        person_photo_ids = set()
-        for pid in person_ids:
-            try:
-                ident = registry.get_identity(pid)
-            except KeyError:
-                continue
-            if not ident:
-                continue
-            ident_photos = _timeline_person_photo_ids(ident, community_scope, lazy_cache_rows)
-            if community_scope is not None and not ident_photos:
-                continue
-            pname = ensure_utf8_display(ident.get("name", ""))
-            for photo_id in ident_photos:
-                person_photo_ids.add(photo_id)
-                photo_person_map.setdefault(photo_id, set()).add(pname)
-
-    person_identity = None
-    if len(person_ids) == 1 and (community_scope is None or person_photo_ids):
-        try:
-            person_identity = registry.get_identity(person_ids[0])
-        except KeyError:
-            pass
+    person_identities, person_photo_ids, photo_person_map = _timeline_people(registry, scope, person, people)
+    person_identity = person_identities[0] if len(person_identities) == 1 else None
 
     # Build timeline entries (same logic as /timeline)
     timeline_entries = []
@@ -9442,28 +9472,13 @@ def get(
             continue
         if person_photo_ids is not None and photo_id not in person_photo_ids:
             continue
-        if community_scope is not None and (
-            doc.get("photo_id") not in community_scope
-            or not _main_mod._cache_photo_in_scope(photo_id, community_scope, lazy_cache_rows)
-        ):
-            continue
         photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
         filename = photo_data.get("filename", "")
         photo_collection = photo_data.get("collection", "")
         if collection and photo_collection != collection:
             continue
         label = date_labels.get(photo_id, {})
-        faces = photo_data.get("faces", [])
-        people_names = []
-        for face in faces:
-            fid = face.get("face_id", "")
-            ident_for_face = _main_mod.get_identity_for_face(registry, fid)
-            if (
-                ident_for_face
-                and ident_for_face.get("state") == "CONFIRMED"
-                and not ident_for_face.get("name", "").startswith("Unidentified")
-            ):
-                people_names.append(ident_for_face["name"])
+        people_names = _timeline_names(photo_data, registry, scope)
         highlighted_people = sorted(photo_person_map.get(photo_id, set()))
         timeline_entries.append(
             {

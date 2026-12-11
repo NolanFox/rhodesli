@@ -12,6 +12,8 @@ from fasthtml.common import *
 from starlette.responses import RedirectResponse
 
 from app.main import rt
+from app.archive_scope import current_scope
+from app.supabase_data import get_supabase_client
 
 import app.main as _main_mod
 
@@ -211,6 +213,11 @@ def get_estimate_redirect(photo: str = "", sess=None):
 # --- Archive Search ---
 
 
+def _search_prefix():
+    scope = current_scope()
+    return _main_mod.community_url_prefix((scope.community or {}).get("slug")) if scope else ""
+
+
 @rt("/tools/search")
 def get(sess=None):
     """Archive Search — natural language query tool."""
@@ -248,7 +255,7 @@ def get(sess=None):
             ),
             cls="flex gap-3",
         ),
-        hx_post="/tools/search",
+        hx_post=_search_prefix() + "/tools/search",
         hx_target="#search-results",
         hx_swap="innerHTML",
         hx_indicator="#search-loading",
@@ -371,11 +378,17 @@ def post(q: str = "", sess=None, request=None):
 
     from rhodesli_ml.nl_query import parse_query_intent
     from app.nl_query_executor import execute_query
-    from app.supabase_data import get_supabase_client
 
     intent_result = parse_query_intent(q)
-    sb = get_supabase_client()
-    result = execute_query(intent_result, supabase_client=sb)
+    scope = current_scope()
+    if scope:
+        from app.nl_query_executor import execute_scoped_query
+
+        result = execute_scoped_query(
+            intent_result, scope, _main_mod.load_registry(), _main_mod._photo_cache, _main_mod._load_date_labels() or {}
+        )
+    else:
+        result = execute_query(intent_result, supabase_client=get_supabase_client())
 
     return _render_search_results(result, q)
 
@@ -420,7 +433,7 @@ def _render_search_results(result: dict, query: str):
                         ),
                         cls="p-4",
                     ),
-                    href=f"/person/{item['identity_id']}",
+                    href=f"{_search_prefix()}/person/{item['identity_id']}",
                     cls="block bg-slate-800/50 rounded-lg border border-slate-700/30 "
                     "hover:border-indigo-500/50 hover:bg-slate-800/70 transition-all",
                 )
@@ -463,7 +476,7 @@ def _render_search_results(result: dict, query: str):
                         ),
                         cls="flex items-center gap-4 p-3",
                     ),
-                    href=f"/photo/{item['photo_id']}",
+                    href=f"{_search_prefix()}/photo/{item['photo_id']}",
                     cls="block bg-slate-800/50 rounded-lg border border-slate-700/30 "
                     "hover:border-indigo-500/50 hover:bg-slate-800/70 transition-all",
                 )

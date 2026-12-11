@@ -1,4 +1,5 @@
 """PROPOSAL pending owner. One immutable set of ownership facts per archive request."""
+
 from contextvars import ContextVar
 from functools import cached_property
 import json
@@ -57,6 +58,7 @@ class ArchiveScope:
             self.aliases = dict(main._photo_id_aliases)
             self.faces = dict(main._face_to_photo_cache or {})
             self.keys = frozenset(main._photo_cache)
+
             def link(fid, pid):
                 if not fid:
                     return
@@ -141,6 +143,7 @@ class ArchiveScope:
     @cached_property
     def links(self):
         from app.event_routes import _event_ownership_maps
+
         return _event_ownership_maps(require_count=True)
 
     def event(self, eid, admin=False):
@@ -153,7 +156,14 @@ class ArchiveScope:
             return True
         if photos is not None and any(self.photo(pid) for pid in photos.get(eid, ())):
             return True
-        return bool(admin and self.event_setup and people is not None and photos is not None and not people.get(eid) and not photos.get(eid))
+        return bool(
+            admin
+            and self.event_setup
+            and people is not None
+            and photos is not None
+            and not people.get(eid)
+            and not photos.get(eid)
+        )
 
     def filter_events(self, events, admin=False):
         return [e for e in events if self.event(e.get("id"), admin)]
@@ -179,6 +189,7 @@ class ArchiveScope:
 
 def scope_for(request):
     from app.browse_routes import _resolve_community, _resolve_community_photo_scope
+
     if request is None:
         return current_scope() or ArchiveScope(None, None)
     cached = getattr(request.state, "archive_scope", None)

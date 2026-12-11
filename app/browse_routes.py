@@ -1062,7 +1062,7 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
                     cls="text-[10px] text-slate-500 mt-1",
                 ),
                 href=f"{nav_prefix}/person/{identity_id}",
-                cls="flex flex-col items-center p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-emerald-500/30 transition-colors group block",
+                cls="block flex flex-col items-center p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-emerald-500/30 transition-colors group",
             )
         )
 

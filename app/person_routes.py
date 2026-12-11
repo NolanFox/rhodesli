@@ -20,6 +20,7 @@ from core.ui_safety import ensure_utf8_display
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
+from app.supabase_data import get_supabase_client
 from app.utils import photo_url, _section_for_state
 
 # All other main.py functions accessed via module reference
@@ -1100,7 +1101,6 @@ def public_person_page(
     identity_suggestion_panel = None
     if is_admin and unscoped:
         try:
-            from app.supabase_data import get_supabase_client
 
             sb = get_supabase_client()
             if sb:

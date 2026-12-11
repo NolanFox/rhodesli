@@ -275,3 +275,97 @@ def _execute_unknown(intent_result: dict) -> dict[str, Any]:
         ),
         "query_summary": "Suggestions",
     }
+
+
+def execute_scoped_query(intent_result, scope, registry, photos, labels):
+    """Use the same authorized snapshot as browse, including before applying a result cap."""
+    from app.browse_routes import visible_face_entries
+    from core.photo_dates import capture_year
+
+    if scope.mode != "scoped":
+        raise ValueError("Scoped search requires a resolved archive")
+    intent = intent_result.get("intent")
+    if intent == "relationship":
+        return _execute_relationship(intent_result)
+    if intent not in {"aggregate", "person_search", "photo_filter"}:
+        return _execute_unknown(intent_result)
+
+    def people():
+        for row in registry.list_identities():
+            if row.get("merged_into") or row.get("state") == "MERGED" or not row.get("identity_id"):
+                continue
+            if scope.identity(row["identity_id"]):
+                yield row
+
+    if intent == "aggregate":
+        count = sum(scope.photo(pid) for pid in photos)
+        identities = sum(1 for _ in people())
+        return dict(
+            result_type="aggregate",
+            items=[],
+            query_summary="Archive statistics",
+            message=f"The archive contains {count} photos and {identities} people.",
+            counts={"photos": count, "identities": identities},
+        )
+
+    items = []
+    if intent == "person_search":
+        name = intent_result.get("entities", {}).get("name", "").strip()
+        for row in people():
+            if name and name.casefold() in (row.get("name") or "").casefold():
+                items.append(
+                    dict(
+                        identity_id=row["identity_id"],
+                        name=row["name"],
+                        state=row.get("state", "INBOX"),
+                        face_count=len(visible_face_entries(row, scope)),
+                    )
+                )
+            if len(items) == 50:
+                break
+        return dict(
+            result_type="persons",
+            items=items,
+            query_summary=f'People matching "{name}"',
+            message=f"Found {len(items)} matching people",
+        )
+
+    filters = intent_result.get("filters", {})
+    low = high = None
+    if "decade" in filters:
+        low = int(str(filters["decade"]).rstrip("s"))
+        high = low + 9
+    if "year" in filters:
+        low = high = int(filters["year"])
+    if "year_start" in filters:
+        low = int(filters["year_start"])
+    if "year_end" in filters:
+        high = int(filters["year_end"])
+    terms = [str(filters[key]).casefold() for key in ("location", "photo_type") if key in filters]
+    for pid, row in photos.items():
+        if not scope.photo(pid):
+            continue
+        category = f"{row.get('source', '')} {row.get('collection', '')}".casefold()
+        if any(term not in category for term in terms):
+            continue
+        label = labels.get(pid)
+        owners = scope.rows.get(pid, ())
+        if not label and len(owners) == 1:
+            label = labels.get(next(iter(owners)))
+        year = capture_year(row, label)
+        if low is not None and (year is None or year < low):
+            continue
+        if high is not None and (year is None or year > high):
+            continue
+        items.append(
+            dict(
+                photo_id=pid,
+                path=row.get("filename") or row.get("path", ""),
+                source=row.get("source", ""),
+                collection=row.get("collection", ""),
+                date_estimate=year,
+            )
+        )
+        if len(items) == 50:
+            break
+    return dict(result_type="photos", items=items, query_summary="Photos", message=f"Found {len(items)} photos")
