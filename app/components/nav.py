@@ -5,6 +5,8 @@ Includes OG tags, share buttons, nav bars, admin bar, mobile header,
 and inbox badge. Functions that depend on main.py state use lazy imports.
 """
 
+from urllib.parse import urlencode
+
 from fasthtml.common import (
     A,
     Button,
@@ -143,6 +145,38 @@ def mobile_header() -> Div:
     )
 
 
+class FilterLinks:
+    """Build links and keyboard/select handlers from the same archive path and filter values."""
+
+    def __init__(self, path: str, **filters):
+        self.path = path
+        self.params = {key: value for key, value in filters.items() if value}
+
+    def url(self, **changes) -> str:
+        # An empty override clears an active filter.
+        params = {**self.params, **changes}
+        query = urlencode({key: value for key, value in params.items() if value})
+        return f"{self.path}?{query}" if query else self.path
+
+    def on_change(self, field: str) -> str:
+        # Encode every retained value before embedding it in the handler. The
+        # changing field comes last so it can take the control's current value.
+        params = {key: value for key, value in self.params.items() if key != field}
+        params[field] = ""
+        return f"window.location.href='{self.path}?{urlencode(params)}' + encodeURIComponent(this.value)"
+
+
+def _nav_slug(community_slug):
+    """Tool pages can render shared navigation without passing an explicit slug."""
+    if community_slug is not None:
+        return community_slug
+
+    from app.archive_scope import current_scope
+
+    scope = current_scope()
+    return (scope.community or {}).get("slug") if scope is not None else None
+
+
 def _public_nav_links(active: str = "", user=None, community_slug: str | None = None) -> list:
     """Build standard navigation links for public pages."""
     # Lazy import to avoid circular dependency
@@ -153,7 +187,7 @@ def _public_nav_links(active: str = "", user=None, community_slug: str | None = 
     _inactive = "text-amber-200/80 hover:text-amber-100 font-serif tracking-wide text-sm transition-colors duration-300"
     _active = "text-amber-100 font-serif tracking-wide text-sm border-b border-amber-300 pb-0.5"
 
-    p = community_url_prefix(community_slug)
+    p = community_url_prefix(_nav_slug(community_slug))
 
     links = [
         # Core Archive
@@ -167,8 +201,8 @@ def _public_nav_links(active: str = "", user=None, community_slug: str | None = 
         # Tools
         A("Tree", href=f"{p}/tree", cls=_active if active == "tree" else _inactive),
         A("Connect", href=f"{p}/connect", cls=_active if active == "connect" else _inactive),
-        A("Compare", href="/tools/compare", cls=_active if active == "compare" else _inactive),
-        A("Estimate", href="/tools/estimate", cls=_active if active == "estimate" else _inactive),
+        A("Compare", href=f"{p}/tools/compare", cls=_active if active == "compare" else _inactive),
+        A("Estimate", href=f"{p}/tools/estimate", cls=_active if active == "estimate" else _inactive),
     ]
 
     # Help Identify CTA -- links to dedicated /help page
@@ -212,7 +246,7 @@ def _public_nav_links(active: str = "", user=None, community_slug: str | None = 
                     bell_svg,
                     Span(id="notification-badge"),
                     cls="relative",
-                    hx_get="/api/notifications/count",
+                    hx_get=f"{p}/api/notifications/count",
                     hx_trigger="load, every 30s",
                     hx_target="#notification-badge",
                     hx_swap="outerHTML",
@@ -336,9 +370,8 @@ def _public_page_nav(
 
     pos_cls = "sticky top-0" if sticky else ("fixed top-0 left-0 right-0" if fixed else "")
 
-    home_href = (
-        f"{community_url_prefix(community_slug)}/" if community_slug and community_url_prefix(community_slug) else "/"
-    )
+    community_slug = _nav_slug(community_slug)
+    home_href = f"{community_url_prefix(community_slug)}/"
 
     nav = Nav(
         Div(

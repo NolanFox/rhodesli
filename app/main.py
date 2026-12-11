@@ -133,6 +133,7 @@ from app.components.modals import (  # noqa: E402, F811
     login_modal,
 )
 from app.components.nav import (  # noqa: E402, F811
+    FilterLinks,
     og_tags,
     share_button,
     _SHARE_ICON_SVG,
@@ -733,18 +734,21 @@ app, rt = fast_app(
         # Skip-to-content link + main landmark injection (Session 128 a11y)
         Script("""
             document.addEventListener('DOMContentLoaded', function() {
+                var main = document.querySelector('main');
+                // Some layouts wrap their navigation inside main. Skip past it.
+                var heading = main && main.querySelector('nav ~ h1, nav ~ * h1');
+                var target = document.querySelector('#main-content') || heading || main || document.querySelector('h1');
+                if (!target) return;
+                if (!target.id) target.id = 'main-content';
+                if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
+                if (target === heading) target.style.scrollMarginTop = '5rem';
+
                 // Inject skip-to-content link as first child of body
                 var skip = document.createElement('a');
-                skip.href = '#main-content';
+                skip.href = '#' + target.id;
                 skip.textContent = 'Skip to main content';
-                skip.className = 'sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 focus:bg-indigo-600 focus:text-white focus:px-4 focus:py-2 focus:rounded-lg focus:shadow-lg';
+                skip.className = 'sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-[100] focus:bg-indigo-600 focus:text-white focus:px-4 focus:py-2 focus:rounded-lg focus:shadow-lg';
                 document.body.insertBefore(skip, document.body.firstChild);
-
-                // Set id="main-content" on the first <main> element
-                var main = document.querySelector('main');
-                if (main && !main.id) {
-                    main.id = 'main-content';
-                }
             });
         """),
         *_posthog_script(),
@@ -768,6 +772,13 @@ class CommunityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
         request.state.community_prefixed = False
+
+        # Liveness cannot depend on the community store being available.
+        if path == "/health":
+            request.state.community_slug = "rhodes"
+            request.state.community = None
+            request.state.community_explicit = False
+            return await call_next(request)
 
         # Skip static/API routes entirely
         for prefix in _COMMUNITY_SKIP_PREFIXES:
@@ -886,6 +897,7 @@ _community_photo_ids_cache: dict = {}  # community_id -> set[str]
 _community_registry_ids_cache: dict = {}  # community_id -> raw membership (registry IDs, no aliases)
 _community_identity_ids_cache: dict = {}  # community_id -> set[str]
 _community_ids_cache_ts: float = 0.0
+_community_membership_times: dict[str, float] = {}
 _COMMUNITY_IDS_CACHE_TTL: float = 600.0  # 10 min — single admin, staleness acceptable (egress reduction)
 
 
@@ -913,18 +925,25 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
     if not community_id:
         return None  # Can't scope without a community ID — fall back to no filtering
 
-    now = time.time()
-    if now - _community_ids_cache_ts < _COMMUNITY_IDS_CACHE_TTL and community_id in _community_photo_ids_cache:
-        return _community_photo_ids_cache[community_id]
-
+    from app import archive_scope
     from app.supabase_data import load_photos_for_community, get_supabase_client
 
-    # If Supabase is unavailable (local dev, tests), skip scoping to avoid empty results
+    now = time.time()
+    with archive_scope.publication_lock:
+        if now - _community_ids_cache_ts >= _COMMUNITY_IDS_CACHE_TTL:
+            _community_membership_times.clear()
+        age = now - _community_membership_times.get(community_id, 0)
+        if 0 <= age < _COMMUNITY_IDS_CACHE_TTL and community_id in _community_photo_ids_cache:
+            return _community_photo_ids_cache[community_id]
+
     if not get_supabase_client():
-        _community_photo_ids_cache[community_id] = None
-        _community_ids_cache_ts = now
         return None
 
+    # A cold display cache advances the generation. Complete that publication
+    # before the membership read whose result must match its generation.
+    _build_caches()
+    with archive_scope.publication_lock:
+        generation = archive_scope._generation
     photo_ids = load_photos_for_community(community_id)
     if photo_ids is None:
         # DO NOT cache None — transient Supabase errors would disable community
@@ -933,12 +952,10 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
         return None
 
     result = _DisplayPhotoIds(photo_ids)
-    _community_registry_ids_cache[community_id] = result.owners
 
     # Resolve aliases: community photos use inbox_* IDs in Supabase,
     # but _photo_cache uses SHA256(filename)[:16] IDs. Include both formats
     # so all callers (photos section, identity derivation) match correctly.
-    _build_caches()
     if _photo_id_aliases:
         aliases_to_add = set()
         for pid in result:
@@ -951,8 +968,13 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
                 aliases_to_add.add(alias_to)
         result.update(aliases_to_add)
 
-    _community_photo_ids_cache[community_id] = result
-    _community_ids_cache_ts = now
+    with archive_scope.publication_lock:
+        if generation != archive_scope._generation:
+            return None
+        _community_registry_ids_cache[community_id] = result.owners
+        _community_photo_ids_cache[community_id] = result
+        _community_membership_times[community_id] = now
+        _community_ids_cache_ts = now
     return result
 
 
@@ -1001,9 +1023,16 @@ def _cache_registry_rows() -> dict[str, set[str]] | None:
         registry_rows = None
     if not isinstance(registry_rows, dict):
         return None
-    for cache_id in cache or {}:
+    for cache_id, entry in (cache or {}).items():
         if cache_id in registry_rows:
             rows.setdefault(cache_id, set()).add(cache_id)
+            # A durable ID can itself equal a different file's generated ID.
+            # Neither half of a contradictory mapping can supply positive evidence.
+            stored = registry_rows[cache_id].get("path") or registry_rows[cache_id].get("filename")
+            filename = entry.get("filename") or entry.get("path")
+            if stored and filename and Path(stored).name != Path(filename).name:
+                rows[cache_id].add(None)
+                rows.setdefault(generate_photo_id(Path(stored).name), set()).add(None)
     return rows
 
 
@@ -1017,7 +1046,7 @@ def _cache_photo_in_scope(cache_id: str, scope: set[str], rows: dict[str, set[st
     if rows is None:
         return False
     mapped = rows.get(cache_id) or {cache_id}
-    return mapped <= scope
+    return None not in mapped and mapped <= scope
 
 
 def photo_visibility_predicate(request):
@@ -1518,6 +1547,7 @@ _reorder_routes_atomic()
 
 @app.exception_handler(404)
 async def custom_404_handler(request, exc):
+    prefix = community_url_prefix(getattr(request.state, "community_slug", None))
     page_html = (
         to_xml(
             Title("Page Not Found - Rhodesli"),
@@ -1530,7 +1560,7 @@ async def custom_404_handler(request, exc):
             Main(
                 Nav(
                     Div(
-                        A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                        A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{prefix}/", cls="hover:opacity-90"),
                         cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
                     ),
                     cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800",
@@ -1543,7 +1573,7 @@ async def custom_404_handler(request, exc):
                         Div(
                             A(
                                 "Explore the Archive",
-                                href="/",
+                                href=f"{prefix}/",
                                 cls="inline-block px-6 py-3 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-500 transition-colors",
                             ),
                             cls="flex flex-wrap gap-3 justify-center mb-4",
@@ -1551,13 +1581,13 @@ async def custom_404_handler(request, exc):
                         Div(
                             A(
                                 "Photos",
-                                href="/photos",
+                                href=f"{prefix}/photos",
                                 cls="text-slate-400 hover:text-indigo-400 transition-colors text-sm underline underline-offset-2",
                             ),
                             Span("·", cls="text-slate-600"),
                             A(
                                 "People",
-                                href="/people",
+                                href=f"{prefix}/people",
                                 cls="text-slate-400 hover:text-indigo-400 transition-colors text-sm underline underline-offset-2",
                             ),
                             Span("·", cls="text-slate-600"),
@@ -3634,27 +3664,29 @@ def _clear_caches():
     global _community_photo_ids_cache, _community_identity_ids_cache, _community_ids_cache_ts
     global _face_data_cache, _raw_embeddings_cache
     global _photo_dimensions_cache, _crop_files_cache
-    from app.archive_scope import invalidate
+    from app.archive_scope import invalidate, publication_lock
 
-    invalidate()
-    _community_registry_ids_cache.clear()
-    _photo_cache = None
-    _face_to_photo_cache = None
-    _photo_id_aliases = None
-    _date_labels_cache = None
-    _photo_locations_cache = None
-    _registry_cache = None
-    _registry_cache_ts = 0.0
-    _registry_cache_key = None
-    _photo_registry_cache = None
-    _face_data_cache = None
-    _raw_embeddings_cache = None
-    _photo_dimensions_cache = None
-    _crop_files_cache = None
-    _community_photo_ids_cache = {}
-    _community_identity_ids_cache = {}
-    _community_ids_cache_ts = 0.0
-    _best_face_cache.clear()
+    with publication_lock:
+        invalidate()
+        _community_membership_times.clear()
+        _community_registry_ids_cache.clear()
+        _photo_cache = None
+        _face_to_photo_cache = None
+        _photo_id_aliases = None
+        _date_labels_cache = None
+        _photo_locations_cache = None
+        _registry_cache = None
+        _registry_cache_ts = 0.0
+        _registry_cache_key = None
+        _photo_registry_cache = None
+        _face_data_cache = None
+        _raw_embeddings_cache = None
+        _photo_dimensions_cache = None
+        _crop_files_cache = None
+        _community_photo_ids_cache = {}
+        _community_identity_ids_cache = {}
+        _community_ids_cache_ts = 0.0
+        _best_face_cache.clear()
     # Also invalidate cluster_review_routes caches
     try:
         from app.cluster_review_routes import invalidate_cluster_review_caches
@@ -4605,7 +4637,7 @@ def sidebar(
             href=f"{prefix}/notifications",
             title="Notifications",
             onclick="closeSidebar()",
-            hx_get="/api/notifications/count?target=sidebar",
+            hx_get=f"{prefix}/api/notifications/count?target=sidebar",
             hx_trigger="load, every 30s",
             hx_target="#notification-badge-sidebar",
             hx_swap="innerHTML",
@@ -4641,7 +4673,7 @@ def sidebar(
             A(
                 Span("📝", cls="sidebar-icon text-base flex-shrink-0 w-5 text-center"),
                 Span("My Contributions", cls="sidebar-label ml-2 whitespace-nowrap"),
-                href="/my-contributions",
+                href=f"{prefix}/my-contributions",
                 title="View your submissions",
                 onclick="closeSidebar()",
                 cls=f"sidebar-nav-item flex items-center px-3 py-2 rounded-lg text-sm font-medium min-h-[44px] {'bg-slate-700 text-white' if current_section == 'my-contributions' else 'text-slate-300 hover:bg-slate-700/50'}",
@@ -4692,25 +4724,25 @@ def sidebar(
                 ),
             ]
         )
-    # Global tools (always shown, no community prefix)
+    # Tools can link back to records in the selected archive.
     browse_items.extend(
         [
             A(
                 Span("🔍", cls="text-base leading-none flex-shrink-0 w-5 text-center"),
                 Span("Compare", cls="sidebar-label ml-2"),
-                href="/tools/compare",
+                href=f"{prefix}/tools/compare",
                 cls="flex items-center px-5 py-4 sm:px-3 sm:py-1.5 text-sm text-slate-300 hover:bg-slate-700/50 rounded-lg transition-colors",
             ),
             A(
                 Span("📅", cls="text-base leading-none flex-shrink-0 w-5 text-center"),
                 Span("Estimate", cls="sidebar-label ml-2"),
-                href="/tools/estimate",
+                href=f"{prefix}/tools/estimate",
                 cls="flex items-center px-5 py-4 sm:px-3 sm:py-1.5 text-sm text-slate-300 hover:bg-slate-700/50 rounded-lg transition-colors",
             ),
             A(
                 Span("📖", cls="text-base leading-none flex-shrink-0 w-5 text-center"),
                 Span("About", cls="sidebar-label ml-2"),
-                href="/about",
+                href=f"{prefix}/about",
                 cls="flex items-center px-5 py-4 sm:px-3 sm:py-1.5 text-sm text-slate-300 hover:bg-slate-700/50 rounded-lg transition-colors",
             ),
         ]
@@ -6749,7 +6781,12 @@ def render_photos_section(
                     confirmed_count += 1
 
         face_count = len(photo_data.get("faces", []))
+        from app.archive_scope import current_scope
+
+        media_context = current_scope()
         has_back = bool(photo_data.get("back_image", ""))
+        if has_back and media_context:
+            has_back = bool(media_context.back_image(photo_id, photo_data["back_image"]))
         photos.append(
             {
                 "photo_id": photo_id,
@@ -6819,11 +6856,14 @@ def render_photos_section(
         subtitle = " \u2022 ".join(subtitle_parts)
 
     # Build filter/sort options
-    from urllib.parse import quote
-
-    _fc = quote(filter_collection)
-    _fs = quote(filter_source)
-    _mf = quote(media_filter)
+    filters = FilterLinks(
+        f"{nav_prefix}/",
+        section="photos",
+        filter_collection=filter_collection,
+        filter_source=filter_source,
+        sort_by=sort_by,
+        media_filter=media_filter,
+    )
 
     collection_options = [Option("All Collections", value="", selected=not filter_collection)]
     for c in collections:
@@ -6859,7 +6899,7 @@ def render_photos_section(
                 *collection_options,
                 cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5 "
                 "focus:ring-2 focus:ring-indigo-500 min-w-0 max-w-[10rem] sm:max-w-none truncate",
-                onchange=f"window.location.href='{nav_prefix}/?section=photos&filter_collection=' + encodeURIComponent(this.value) + '&filter_source={_fs}&sort_by={sort_by}&media_filter={_mf}'",
+                onchange=filters.on_change("filter_collection"),
             ),
             cls="flex items-center min-w-0",
         ),
@@ -6870,7 +6910,7 @@ def render_photos_section(
                 *source_options,
                 cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5 "
                 "focus:ring-2 focus:ring-indigo-500 min-w-0 max-w-[10rem] sm:max-w-none truncate",
-                onchange=f"window.location.href='{nav_prefix}/?section=photos&filter_collection={_fc}&filter_source=' + encodeURIComponent(this.value) + '&sort_by={sort_by}&media_filter={_mf}'",
+                onchange=filters.on_change("filter_source"),
             ),
             cls="flex items-center min-w-0",
         ),
@@ -6881,7 +6921,7 @@ def render_photos_section(
                 *sort_options,
                 cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5 "
                 "focus:ring-2 focus:ring-indigo-500 min-w-0",
-                onchange=f"window.location.href='{nav_prefix}/?section=photos&filter_collection={_fc}&filter_source={_fs}&sort_by=' + this.value + '&media_filter={_mf}'",
+                onchange=filters.on_change("sort_by"),
             ),
             cls="flex items-center min-w-0",
         ),
@@ -6892,7 +6932,7 @@ def render_photos_section(
                 *media_options,
                 cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-5 py-4 sm:px-3 sm:py-1.5 "
                 "focus:ring-2 focus:ring-indigo-500 min-w-0",
-                onchange=f"window.location.href='{nav_prefix}/?section=photos&filter_collection={_fc}&filter_source={_fs}&sort_by={sort_by}&media_filter=' + this.value",
+                onchange=filters.on_change("media_filter"),
             ),
             cls="flex items-center min-w-0",
         ),
@@ -7100,7 +7140,7 @@ def render_photos_section(
         for coll_name in sorted(collection_stats.keys()):
             stats = collection_stats[coll_name]
             stat_cards.append(
-                Div(
+                A(
                     Div(P(coll_name, cls="text-sm font-medium text-white leading-snug"), cls="mb-2"),
                     Div(
                         Span(
@@ -7117,7 +7157,7 @@ def render_photos_section(
                     ),
                     cls="bg-slate-800/50 border border-slate-700 rounded-lg p-3 cursor-pointer "
                     "hover:border-indigo-500/50 transition-colors",
-                    onclick=f"window.location.href='/?section=photos&filter_collection={quote(coll_name)}&sort_by={sort_by}'",
+                    href=filters.url(filter_collection=coll_name),
                 )
             )
         # Use horizontal scroll for 5+ collections, grid for fewer

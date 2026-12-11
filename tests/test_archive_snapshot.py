@@ -99,3 +99,18 @@ def test_archive_search_only_returns_own_evidence(monkeypatch, tmp_path, prefix,
     assert f"{foreign}_only" not in photos.text
     assert "hash_shared" not in photos.text
     legacy.assert_not_called()
+
+
+def test_membership_loader_repeated_page_stops_without_publishing(monkeypatch):
+    """The second page is a duplicate. A third call must never be required."""
+    from unittest.mock import MagicMock
+    from app import supabase_data
+
+    db = MagicMock()
+    monkeypatch.setattr(supabase_data, "get_supabase_client", lambda: db)
+    page = MagicMock(data=[{"photo_id": "a"}])
+    query = db.table.return_value.select.return_value.eq.return_value.order.return_value
+    execute = query.range.return_value.execute
+    execute.side_effect = [page, page, AssertionError("unbounded membership read")]
+    assert supabase_data.load_photos_for_community("archive") is None
+    assert execute.call_count == 2

@@ -1662,20 +1662,27 @@ def load_photos_for_community(community_id: str) -> list | None:
         all_rows = []
         page_size = 1000
         offset = 0
+        previous = None
         while True:
             result = (
                 sb.table("photo_communities")
                 .select("photo_id")
                 .eq("community_id", community_id)
+                .order("photo_id")
                 .range(offset, offset + page_size - 1)
                 .execute()
             )
+            if not isinstance(result.data, list):
+                return None
             if not result.data:
                 break
+            for row in result.data:
+                current = row.get("photo_id")
+                if not isinstance(current, str) or not current or (previous is not None and current <= previous):
+                    return None
+                previous = current
             all_rows.extend(result.data)
-            if len(result.data) < page_size:
-                break
-            offset += page_size
+            offset += len(result.data)
 
         photo_ids = [r["photo_id"] for r in all_rows]
         logger.info(f"Loaded {len(photo_ids)} photo IDs for community {community_id}")

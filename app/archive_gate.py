@@ -8,7 +8,7 @@ from starlette.responses import RedirectResponse, Response
 from starlette.routing import Match, Mount
 
 from app import archive_scope
-from app.archive_route_policy import POLICY
+from app.archive_route_policy import GRAPH_PATHS, PENDING_PATHS, POLICY
 
 
 def denied():
@@ -30,23 +30,32 @@ def _media(scope, request, path, params):
 
     if request.method not in {"GET", "HEAD"}:
         return False
-    key = request.scope["path"].removeprefix("/").removeprefix("static/")
     if path == "/photo/{photo_id}/download":
         if not scope.photo(params["photo_id"]):
             return False
         photo = main.get_photo_metadata(params["photo_id"])
-        if not photo:
+        if not photo or not isinstance(photo.get("filename"), str):
             return False
-        key = "photos/" + photo["filename"].rsplit("/", 1)[-1]
-    if any(part in {"", ".", ".."} for part in key.split("/")) or "\\" in key:
+        return scope.media("photos/" + photo["filename"].rsplit("/", 1)[-1])
+    if path == "/photos/{filename:path}":
+        return scope.media("photos/" + params["filename"])
+
+    # Both static servers share the crop directory, never the original photo root.
+    if path == "/static":
+        key = request.scope["path"].removeprefix("/static/")
+    elif path == "/{fname:path}.{ext:static}":
+        key = f"{params['fname']}.{params['ext']}"
+    else:
         return False
-    if key.startswith(("photos/", "crops/")):
+    if key.startswith("crops/"):
         return scope.media(key)
-    # Never fall through to an unrelated dotted image, user upload or data file.
-    return key.endswith((".css", ".js", ".woff", ".woff2", ".ico", ".svg"))
+    # An extension alone says nothing about whether an asset is application chrome.
+    return key in {"style.css", "js/family-chart.js", "js/family-tree.js"}
 
 
 def _permitted(scope, name, value, admin):
+    if name != "photo_ids" and not isinstance(value, str):
+        return not (name.endswith("_id") or name in {"photo", "face"})
     if name in {"photo_id", "prev_id", "next_id", "photo"}:
         return scope.photo(value)
     if name in {"face_id", "face"}:
@@ -113,18 +122,23 @@ class ArchiveGate(BaseHTTPMiddleware):
                     return Response("Photo not found", status_code=404, headers={"Cache-Control": "no-store"})
                 return denied()
         elif scope.mode == "open":
-            return await call_next(request)
-        elif scope.mode == "deny" and path == "/tools/search":
+            from core import storage
+
+            with storage.media_scope(scope):
+                return await call_next(request)
+        elif scope.mode == "deny" and (path == "/tools/search" or path in GRAPH_PATHS):
             return denied()
         elif scope.mode == "deny" and path in {"/timeline", "/api/timeline/more"}:
             pass  # Handlers render the empty state with this closed scope.
         elif scope.mode == "deny" and category == "SCOPED_LIST":
             if path in {"/collections", "/collection/{slug}"} and scope.ids:
-                from app.browse_routes import _scope_is_configured
                 from app.supabase_data import get_supabase_client
 
-                if not _scope_is_configured() and get_supabase_client() is None:
-                    return await call_next(request)  # local index fallback still filters raw owners
+                if not archive_scope.database_required() and get_supabase_client() is None:
+                    from core import storage
+
+                    with storage.media_scope(scope):
+                        return await call_next(request)  # Local index still filters raw owners.
 
             return Response(
                 "<main><h1>Archive unavailable</h1></main>",
@@ -137,10 +151,15 @@ class ArchiveGate(BaseHTTPMiddleware):
             auth = main.is_auth_enabled()
             user = main.get_current_user(request.scope.get("session", {})) if auth else None
             admin = bool(user and user.is_admin)
-            if category == "MUTATION" and not admin:
+            if path in PENDING_PATHS:
+                from app.archive_contributions import valid_submission
+
+                if not await valid_submission(request, scope, path):
+                    return denied()
+            elif category == "MUTATION" and not admin:
                 return Response(status_code=403 if user else 401)
             # A login-free local preview may exercise the read-only setup view.
-            setup = admin or (not auth and category != "MUTATION" and not main.os.getenv("SUPABASE_URL"))
+            setup = admin or (not auth and category != "MUTATION" and not main.os.getenv("SUPABASE_URL") and not main.os.getenv("RHODESLI_FIXTURE_DIR"))
             scope.event_setup = setup
             for key, value in params.items():
                 if not _permitted(scope, key, value, setup):
@@ -152,7 +171,28 @@ class ArchiveGate(BaseHTTPMiddleware):
                             qs = request.scope["query_string"].decode("latin-1")
                             return RedirectResponse(f"/c/{other}/person/{value}" + ("?" + qs if qs else ""), 302)
                     return denied()
+            # FastHTML binds cookies and hyphenated headers before queries and form
+            # fields. Check every such operand, including repeated headers. Do not
+            # allow alternate bindings for a pending-only submission.
+            implicit = list(request.cookies.items()) + [
+                (k.lower().replace("-", "_"), v) for k, v in request.headers.items()
+            ]
+            for key, value in implicit:
+                if path in PENDING_PATHS and key in {
+                    "target_type", "target_id", "annotation_type", "value", "confidence", "reason", "email", "password"
+                }:
+                    return denied()
+                if not _permitted(scope, key, value, setup):
+                    return denied()
             query = request.query_params.multi_items()
+            if path in GRAPH_PATHS:
+                # Traversal must not turn a merge or external genealogy reference into a local node.
+                local = scope.identity_ids()
+                for key, value in query:
+                    if key in {"person", "people", "person_id"} and value:
+                        ids = value.split(",") if key == "people" else [value]
+                        if any(item not in local or item.startswith("@") for item in ids):
+                            return denied()
             # FastHTML includes the incoming URL in page metadata. Remove foreign
             # values before rendering, preserving an explicit empty selection.
             if path in {"/", "/timeline", "/api/timeline/more"}:
@@ -172,7 +212,7 @@ class ArchiveGate(BaseHTTPMiddleware):
                     return denied()
                 keep = {"sort_by", "seq", "from_compare"}
                 request.scope["query_string"] = urlencode([(k, v) for k, v in query if k in keep]).encode()
-            if category == "MUTATION" and not await _valid_write(request, scope, admin):
+            if category == "MUTATION" and path not in PENDING_PATHS and not await _valid_write(request, scope, admin):
                 return denied()
 
         token = archive_scope._active.set(scope)
@@ -180,8 +220,10 @@ class ArchiveGate(BaseHTTPMiddleware):
             if scope.generation != archive_scope._generation:
                 return Response(status_code=503, headers={"Retry-After": "1"})
             response = await call_next(request)
-            if request.method in {"GET", "HEAD"} and scope.generation != archive_scope._generation:
+            if category != "MUTATION" and scope.generation != archive_scope._generation:
                 return Response(status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"})
+            if path == "/events/{event_id}" and response.status_code == 404:
+                return denied()
             response.headers["Cache-Control"] = "private, no-store"
             return response
         finally:

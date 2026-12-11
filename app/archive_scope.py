@@ -5,22 +5,46 @@ from functools import cached_property
 import json
 import os
 from pathlib import PurePosixPath
-from threading import Lock
+from threading import RLock
+from contextlib import contextmanager
 
 
 _active = ContextVar("archive_scope", default=None)
-_lock = Lock()
+publication_lock = RLock()
 _generation = 0
 
 
 def invalidate():
     global _generation
-    with _lock:
+    with publication_lock:
         _generation += 1
+
+
+def database_required() -> bool:
+    """Only an explicitly local runtime without any conflicting database hint may be unscoped."""
+    from app import main
+
+    # main defaults to postgres even when DATA_SOURCE is absent. A runtime
+    # override can choose local JSON, but disagreement always requires scope.
+    return (
+        main.DATA_SOURCE != "json"
+        or os.environ.get("DATA_SOURCE", main.DATA_SOURCE) != "json"
+        or any(os.getenv(key) for key in ("SUPABASE_URL", "RHODESLI_FIXTURE_DIR", "DATABASE_URL"))
+    )
 
 
 def current_scope():
     return _active.get()
+
+
+@contextmanager
+def write_access(*photo_ids):
+    """Recheck the request snapshot while excluding local invalidation through publication."""
+    with publication_lock:
+        scope = current_scope()
+        yield scope is None or (
+            scope.generation == _generation and all(scope.photo(pid) for pid in photo_ids)
+        )
 
 
 def _published():
@@ -153,47 +177,139 @@ class ArchiveScope:
 
         return _event_ownership_maps(require_count=True)
 
-    def event(self, eid, admin=False):
+    def can_setup_events(self):
+        """The gate may also allow a read-only preview in local JSON mode."""
         if self.mode == "open":
             return True
-        if self.mode == "deny" or not eid:
+        if self.mode != "scoped" or not self.event_setup:
+            return False
+        from app import main
+
+        return main.is_auth_enabled() or not database_required()
+
+    def event_creator(self, email):
+        """Qualify the actor in life_events.created_by (TEXT) in the draft's own insert.
+
+        Only authenticated admins can create or reopen these drafts.
+        """
+        from app import main
+
+        cid = (self.community or {}).get("id")
+        if self.mode != "scoped" or not isinstance(cid, str) or not cid.strip() or ":" in cid:
+            return None
+        if not main.is_auth_enabled() or not isinstance(email, str) or not email.strip():
+            return None
+        return f"archive:v1:{cid}:{email}"
+
+    def event(self, eid, admin=False, *, row=None):
+        if self.mode == "open":
+            return True
+        if self.mode == "deny" or not isinstance(eid, str) or not eid:
             return False
         people, photos = self.links
         if people is not None and people.get(eid, set()) & self._identities:
             return True
         if photos is not None and any(self.photo(pid) for pid in photos.get(eid, ())):
             return True
-        return bool(
-            admin
-            and self.event_setup
-            and people is not None
-            and photos is not None
-            and not people.get(eid)
-            and not photos.get(eid)
-        )
+        if not admin or not self.can_setup_events():
+            return False
+        if people is None or photos is None or people.get(eid) or photos.get(eid):
+            return False
+
+        # Empty link maps alone also match nonexistent events. The gate only
+        # has an ID, while lists and handlers already have the full row.
+        if row is None:
+            from app.event_routes import get_event
+
+            row = get_event(eid)
+        if not isinstance(row, dict) or row.get("id") != eid:
+            return False
+        creator = row.get("created_by")
+        # Preserve admin setup for legacy orphans with a plain creator or none.
+        # Unknown or malformed versions of a qualified creator fail closed.
+        if creator is None:
+            return True
+        if not isinstance(creator, str):
+            return False
+        if not creator.startswith("archive:"):
+            return True
+        parts = creator.split(":", 3)
+        return len(parts) == 4 and creator == self.event_creator(parts[3])
 
     def filter_events(self, events, admin=False):
-        return [e for e in events if self.event(e.get("id"), admin)]
+        return [e for e in events if self.event(e.get("id"), admin, row=e)]
 
-    def media(self, key):
+    @cached_property
+    def _photo_files(self):
+        from app import main
+        from app.archive_media import PhotoFiles
+
+        try:
+            return PhotoFiles(self.files, self.aliases, main.load_photo_registry()._photos, main._photo_cache)
+        except Exception:
+            return None
+
+    def back_image(self, photo_id, filename, *, write=False) -> str | None:
+        """Return an owned attachment name, independently of publication of its bytes."""
+        from app.archive_media import valid_filename
+
+        if self.generation != _generation or not self.photo(photo_id):
+            return None
+        if self.mode == "open":
+            return filename if valid_filename(filename) else None
+        if self._photo_files is None:
+            return None
+        parent = self.aliases.get(photo_id, photo_id)
+        if not write and not filename:
+            # The durable attachment may be newer than the displayed photo.
+            names = self._photo_files.back_names.get(parent, ())
+            if len(names) != 1:
+                return None
+            filename = next(iter(names))
+        if not valid_filename(filename):
+            return None
+        owner = self._photo_files.owner(filename, parent=parent, write=write)
+        return filename if self.photo(owner) else None
+
+    @cached_property
+    def _legacy_crops(self):
+        from app.archive_media import legacy_crops
+
+        return legacy_crops(self.faces)
+
+    def _crop_media(self, filename):
+        from app.archive_media import legacy_key
+
+        stem = PurePosixPath(filename).stem
+        candidates = {stem} if stem in self.faces else set()
+        key = legacy_key(filename)
+        if key is not None:
+            candidates.update(self._legacy_crops.get(key, ()))
+        return len(candidates) == 1 and self.face(next(iter(candidates)))
+
+    @cached_property
+    def _local_media_scope(self):
         from app import main
 
-        if key not in PUBLIC_MEDIA or self.mode == "deny":
+        # Single-corpus JSON still requires registration. Build once per request.
+        try:
+            return ArchiveScope(self.community, set(main.load_photo_registry()._photos))
+        except Exception:
+            return None
+
+    def media(self, key):
+        from app.archive_media import valid_filename
+
+        if self.mode == "deny" or self.generation != _generation or key not in PUBLIC_MEDIA:
             return False
         kind, _, filename = key.partition("/")
-        if not filename or "/" in filename or "\\" in filename or filename in {".", ".."}:
+        if not valid_filename(filename):
             return False
         if self.mode == "open":
-            # In local JSON mode the allowlist still does not prove registration.
-            try:
-                ids = set(main.load_photo_registry()._photos)
-            except Exception:
-                return False
-            return ArchiveScope(self.community, ids).media(key)
+            return self._local_media_scope is not None and self._local_media_scope.media(key)
         if kind == "crops":
-            return self.face(PurePosixPath(filename).stem)
-        owners = self.files.get(filename, ())
-        return kind == "photos" and len(owners) == 1 and self.photo(next(iter(owners)))
+            return self._crop_media(filename)
+        return kind == "photos" and self._photo_files is not None and self.photo(self._photo_files.owner(filename))
 
 
 def scope_for(request):

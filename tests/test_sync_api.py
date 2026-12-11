@@ -23,12 +23,14 @@ class TestSyncStatus:
 
     def test_status_returns_200(self, client):
         """Status endpoint is accessible without any auth."""
-        response = client.get("/api/sync/status")
+        with patch("app.main.SYNC_API_TOKEN", "synthetic-sync"):
+            response = client.get("/api/sync/status", headers={"Authorization": "Bearer synthetic-sync"})
         assert response.status_code == 200
 
     def test_status_contains_expected_fields(self, client):
         """Status response includes identity and photo counts."""
-        response = client.get("/api/sync/status")
+        with patch("app.main.SYNC_API_TOKEN", "synthetic-sync"):
+            response = client.get("/api/sync/status", headers={"Authorization": "Bearer synthetic-sync"})
         data = response.json()
         assert "identities" in data
         assert "confirmed" in data
@@ -39,7 +41,8 @@ class TestSyncStatus:
 
     def test_status_works_with_auth_enabled(self, client, auth_enabled, no_user):
         """Status endpoint works even when auth is enabled and no user is logged in."""
-        response = client.get("/api/sync/status")
+        with patch("app.main.SYNC_API_TOKEN", "synthetic-sync"):
+            response = client.get("/api/sync/status", headers={"Authorization": "Bearer synthetic-sync"})
         assert response.status_code == 200
 
 

@@ -446,11 +446,26 @@ def favicon_ico():
 
 
 @rt("/sitemap.xml")
-def sitemap_xml():
+def sitemap_xml(request):
     """Public XML sitemap for organic discovery."""
     global _sitemap_cache_body, _sitemap_cache_site_url, _sitemap_cache_ts
 
     site_url = _main_mod.SITE_URL.rstrip("/")
+    scope = scope_for(request)
+    if scope.mode != "open":
+        from app.archive_gate import denied
+        from app.archive_sitemap import archive_paths
+
+        community = scope.community or {}
+        slug = request.state.community_slug
+        if scope.mode != "scoped" or community.get("slug") != slug or community.get("privacy", "public") != "public":
+            return denied()
+
+        # Keep each sitemap under its own directory and outside the site-wide cache.
+        prefix = f"/c/{slug}" if request.state.community_prefixed else ""
+        paths = archive_paths(scope, _SITEMAP_URL_LIMIT)
+        return Response(content=_sitemap_xml(site_url + prefix, paths), media_type="application/xml")
+
     now = time.time()
     if (
         _sitemap_cache_body
@@ -482,9 +497,38 @@ def _prioritize_discovery_routes():
 _prioritize_discovery_routes()
 
 
-@rt("/health")
+def _public_supabase_status() -> str:
+    """Keep the throttled probe's signal without publishing transport exception text."""
+    try:
+        result = _main_mod._ping_supabase()
+    except Exception:
+        return "error:unavailable"
+    if result in ("ok", "skipped", "not_configured"):
+        return result
+    if isinstance(result, str) and re.fullmatch(r"error:[1-5][0-9]{2}", result):
+        return result
+    return "error:unavailable"
+
+
+@rt("/health", name="health")
+def health_endpoint(request):
+    """Report process and backend liveness independently of archive availability."""
+    from app.sync_routes import _check_sync_token
+
+    if (
+        request.method in {"GET", "HEAD"}
+        and getattr(request.state, "community_prefixed", True) is False
+        and _check_sync_token(request) is None
+    ):
+        payload = health()
+    else:
+        # Null distinguishes withheld counts from an empty archive.
+        payload = {"status": "ok", "supabase": _public_supabase_status(), "identities": None, "photos": None}
+    return JSONResponse(payload, headers={"Cache-Control": "private, no-store", "Vary": "Authorization"})
+
+
 def health():
-    """Health check endpoint for Railway deployment."""
+    """Collect platform diagnostics for internal callers and authorized health checks."""
     registry = _main_mod.load_registry()
 
     # Count photos from photo_index.json
@@ -861,13 +905,13 @@ def _community_landing_page(community: dict, slug: str):
                 Div(
                     A(
                         "Date & Location Estimator",
-                        href="/tools/estimate",
+                        href=f"{nav_prefix}/tools/estimate",
                         cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
                         "rounded-lg text-sm transition-colors",
                     ),
                     A(
                         "Face Compare",
-                        href="/tools/compare",
+                        href=f"{nav_prefix}/tools/compare",
                         cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
                         "rounded-lg text-sm transition-colors",
                     ),
@@ -938,7 +982,7 @@ def _community_landing_page(community: dict, slug: str):
             image_url=og_image_url,
             canonical_url=f"/c/{slug}/",
         ),
-        Div(
+        Main(
             # Hero section
             Div(
                 H1(title, cls="text-4xl md:text-5xl font-serif font-bold text-amber-100 mb-4"),
@@ -953,6 +997,8 @@ def _community_landing_page(community: dict, slug: str):
                 cls="text-center py-16 px-6",
             ),
             cls="min-h-screen bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900",
+            id="main-content",
+            tabindex="-1",
             data_testid="community-landing",
             data_community=slug,
         ),
@@ -1124,15 +1170,15 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
             @media (max-width: 640px) { .platform-mosaic { grid-template-columns: repeat(1, minmax(0, 1fr)); } }
             """
         ),
-        Main(
+        Nav(
             Div(
-                Div(
-                    A("Rhodesli", href="/", cls="text-xl font-bold text-white tracking-tight"),
-                    Div(*nav_items, cls="flex items-center gap-6 text-sm"),
-                    cls="mx-auto flex max-w-6xl items-center justify-between px-6 py-5",
-                ),
-                cls="border-b border-slate-800/80",
+                A("Rhodesli", href="/", cls="text-xl font-bold text-white tracking-tight"),
+                Div(*nav_items, cls="flex items-center gap-6 text-sm"),
+                cls="mx-auto flex max-w-6xl items-center justify-between px-6 py-5",
             ),
+            cls="border-b border-slate-800/80",
+        ),
+        Main(
             Section(
                 Div(
                     Div(
@@ -1216,6 +1262,8 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
                     cls="mx-auto max-w-6xl px-6 pb-16",
                 ),
             ),
+            id="main-content",
+            tabindex="-1",
             cls="landing-container",
         ),
     )
@@ -1296,8 +1344,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
         A("Timeline", href=f"{nav_prefix}/timeline", cls=_nav_cls),
         Span("|", cls="text-amber-900/40 hidden md:inline"),
         A("Tree", href=f"{nav_prefix}/tree", cls=_nav_cls),
-        A("Compare", href="/tools/compare", cls=_nav_cls),
-        A("About", href="/about", cls=_nav_cls),
+        A("Compare", href=f"{nav_prefix}/tools/compare", cls=_nav_cls),
+        A("About", href=f"{nav_prefix}/about", cls=_nav_cls),
         A(
             "Recognize Anyone?",
             href=f"{nav_prefix}/help",
@@ -1760,26 +1808,26 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
         Meta(name="description", content=_og_desc),
         landing_style,
         landing_script,
-        Div(
-            # Navigation
-            Nav(
+        # Navigation
+        Nav(
+            Div(
                 Div(
-                    Div(
-                        Span(
-                            "Rhodesli",
-                            cls="text-xl md:text-2xl font-bold text-amber-50 tracking-wide font-display ui99-title",
-                        ),
-                        Span(
-                            "Heritage Archive",
-                            cls="text-sm sm:text-xs text-amber-500/80 ml-2 hidden md:inline tracking-[0.2em] uppercase font-mono",
-                        ),
-                        cls="flex items-baseline",
+                    Span(
+                        "Rhodesli",
+                        cls="text-xl md:text-2xl font-bold text-amber-50 tracking-wide font-display ui99-title",
                     ),
-                    Div(*nav_items, cls="hidden sm:flex items-center gap-4 md:gap-6"),
-                    cls="max-w-6xl mx-auto px-4 md:px-6 py-5 flex items-center justify-between flex-wrap gap-3",
+                    Span(
+                        "Heritage Archive",
+                        cls="text-sm sm:text-xs text-amber-500/80 ml-2 hidden md:inline tracking-[0.2em] uppercase font-mono",
+                    ),
+                    cls="flex items-baseline",
                 ),
-                cls="border-b border-amber-900/20 bg-[#16120e]/95 backdrop-blur-md sticky top-0 z-50",
+                Div(*nav_items, cls="hidden sm:flex items-center gap-4 md:gap-6"),
+                cls="max-w-6xl mx-auto px-4 md:px-6 py-5 flex items-center justify-between flex-wrap gap-3",
             ),
+            cls="border-b border-amber-900/20 bg-[#16120e]/95 backdrop-blur-md sticky top-0 z-50",
+        ),
+        Main(
             # Hero section
             Section(
                 Div(
@@ -1801,8 +1849,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                             ),
                             # CTA buttons
                             Div(
-                                A("Start Exploring", href="/photos", cls="btn-ui99-primary"),
-                                A("Do you recognize anyone?", href="/help", cls="btn-ui99-secondary"),
+                                A("Start Exploring", href=f"{nav_prefix}/photos", cls="btn-ui99-primary"),
+                                A("Do you recognize anyone?", href=f"{nav_prefix}/help", cls="btn-ui99-secondary"),
                                 cls="mt-10 flex flex-col sm:flex-row flex-wrap gap-4 sm:gap-5 justify-center items-center",
                             ),
                             cls="text-center animate-fade-in-up",
@@ -1945,7 +1993,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 ),
                                 cls="text-center",
                             ),
-                            href="/tools/compare",
+                            href=f"{nav_prefix}/tools/compare",
                             cls="block px-8 py-6 bg-gradient-to-br from-amber-700/40 to-amber-900/30 hover:from-amber-700/60 hover:to-amber-800/40 text-amber-50 rounded-xl text-center transition-all duration-300 border border-amber-700/30 hover:border-amber-500/50 hover:shadow-lg hover:shadow-amber-900/20 hover:-translate-y-0.5",
                             data_testid="cta-compare-face",
                         ),
@@ -1988,7 +2036,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 ),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/photos",
+                            href=f"{nav_prefix}/photos",
                             cls="block",
                         ),
                         A(
@@ -2003,7 +2051,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 ),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/people",
+                            href=f"{nav_prefix}/people",
                             cls="block",
                         ),
                         A(
@@ -2015,7 +2063,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 P("See where families settled", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/map",
+                            href=f"{nav_prefix}/map",
                             cls="block",
                         ),
                         A(
@@ -2039,7 +2087,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 P("Interactive genealogy", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/tree",
+                            href=f"{nav_prefix}/tree",
                             cls="block",
                         ),
                         A(
@@ -2051,7 +2099,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                                 P("Upload a photo, find matches", cls="text-amber-100/40 text-sm sm:text-xs"),
                                 cls="p-5 bg-amber-900/10 rounded-lg border border-amber-900/20 hover:border-amber-500/40 hover:bg-amber-900/20 transition-all h-full",
                             ),
-                            href="/tools/compare",
+                            href=f"{nav_prefix}/tools/compare",
                             cls="block",
                         ),
                         cls="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4",
@@ -2085,10 +2133,10 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                     if mystery_faces
                     else None,
                     Div(
-                        A("Do you recognize anyone?", href="/help", cls="btn-ui99-primary mt-8 inline-block"),
+                        A("Do you recognize anyone?", href=f"{nav_prefix}/help", cls="btn-ui99-primary mt-8 inline-block"),
                         A(
                             f"See all {stats['needs_help']} →",
-                            href="/help",
+                            href=f"{nav_prefix}/help",
                             cls="text-amber-400/60 hover:text-amber-300 text-sm ml-4 mt-8 inline-block font-serif",
                         ),
                         cls="text-center",
@@ -2181,7 +2229,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                         ),
                         A(
                             "Read more about the project \u2192",
-                            href="/about",
+                            href=f"{nav_prefix}/about",
                             cls="text-amber-300/70 hover:text-amber-200 text-sm inline-block",
                         ),
                         cls="max-w-2xl mx-auto text-center",
@@ -2219,7 +2267,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                         cls="text-amber-100/25 text-sm sm:text-xs text-center mt-1",
                     ),
                     P(
-                        A("About Rhodesli", href="/about", cls="text-amber-200/40 hover:text-amber-200 underline"),
+                        A("About Rhodesli", href=f"{nav_prefix}/about", cls="text-amber-200/40 hover:text-amber-200 underline"),
                         " · Built with care. No generative AI -- only forensic face matching.",
                         cls="text-amber-100/20 text-sm sm:text-xs text-center mt-3",
                     ),
@@ -2227,6 +2275,8 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
                 ),
                 cls="border-t border-amber-900/20",
             ),
+            id="main-content",
+            tabindex="-1",
             cls="min-h-screen landing-bg landing-container overflow-x-hidden w-full",
         ),
     )
@@ -8467,6 +8517,23 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     photo_reg = _main_mod.load_photo_registry()
     date_labels = _main_mod._load_date_labels()
 
+    scope = current_scope()
+    if scope:
+        from app.archive_tree import archive_people, mapped_photos, person_photos
+
+        allowed_people = archive_people(scope, registry)
+        locations = {
+            pid: loc
+            for pid, loc in mapped_photos(locations, scope).items()
+            if {"lat", "lng", "location_name"} <= loc.keys()
+            and isinstance(((_main_mod._photo_cache or {}).get(pid) or photo_reg._photos.get(pid, {})).get("collection", ""), str)
+        }
+        date_labels = mapped_photos(date_labels, scope)
+        if person:
+            if person not in allowed_people:
+                return Response(status_code=404)
+            person_photo_ids = person_photos(allowed_people[person], scope)
+
     # Build markers with photo data
     markers = []
     location_groups = {}  # group photos by location key for clustering
@@ -8482,7 +8549,10 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             if collection.lower() not in photo_collection.lower():
                 continue
 
-        if person:
+        if person and scope:
+            if photo_id not in person_photo_ids:
+                continue
+        elif person:
             photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
             if not photo_data:
                 photo_data = photo_reg._photos.get(photo_id, {})
@@ -8520,6 +8590,8 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
         if not photo_data:
             photo_data = photo_reg._photos.get(photo_id, {})
         photo_path = photo_data.get("path", photo_data.get("filename", ""))
+        if scope and not scope.media(f"photos/{_Path(photo_path).name}"):
+            photo_path = ""
         photo_url_val = _main_mod.storage.get_photo_url(photo_path) if photo_path else ""
 
         # Get date info
@@ -8549,7 +8621,7 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             }
         )
 
-    markers_json = json.dumps(markers)
+    markers_json = json.dumps(markers).replace("<", "\\u003c")
 
     # Build filter options
     all_collections = set()
@@ -8569,6 +8641,8 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     # People options
     all_people = []
     for ident in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED):
+        if scope and ident.get("identity_id") not in allowed_people:
+            continue
         if not ident.get("name", "").startswith("Unidentified"):
             all_people.append({"id": ident.get("identity_id", ""), "name": ensure_utf8_display(ident.get("name", ""))})
     all_people.sort(key=lambda x: x["name"].lower())
@@ -8590,10 +8664,10 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     if collection:
         share_params.append(f"collection={quote(collection)}")
     if person:
-        share_params.append(f"person={person}")
+        share_params.append(f"person={quote(person)}")
     if decade:
-        share_params.append(f"decade={decade}")
-    share_url = "/map" + ("?" + "&".join(share_params) if share_params else "")
+        share_params.append(f"decade={quote(decade)}")
+    share_url = f"{nav_prefix}/map" + ("?" + "&".join(share_params) if share_params else "")
 
     # Summary text
     total_photos = sum(m["total"] for m in markers)
@@ -8649,20 +8723,28 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             }}
         }});
 
+        function escapeHtml(value) {{
+            var span = document.createElement("span");
+            span.textContent = value;
+            return span.innerHTML.replace(/"/g, "&quot;");
+        }}
+
         markers.forEach(function(m) {{
             var photosHtml = '';
             if (m.photos && m.photos.length > 0) {{
                 photosHtml = '<div class="photo-preview-grid">';
                 m.photos.forEach(function(p) {{
-                    photosHtml += '<img src="' + p.url + '" alt="" onclick="window.location.href=\\'__NAV_PREFIX__/photo/' + p.photo_id + '\\'" onerror="this.style.display=\\'none\\'">';
+                    var link = '__NAV_PREFIX__/photo/' + encodeURIComponent(p.photo_id);
+                    var preview = p.url ? '<img src="' + escapeHtml(p.url) + '" alt="View photo">' : 'View photo';
+                    photosHtml += '<a href="' + link + '">' + preview + '</a>';
                 }});
                 photosHtml += '</div>';
             }}
             var moreText = m.total > 8 ? '<div style="text-align:center;margin-top:6px;"><a href="__NAV_PREFIX__/photos?q=' + encodeURIComponent(m.name) + '" style="color:#818cf8;font-size:12px;">See all ' + m.total + ' photos &rarr;</a></div>' : '';
 
             var popupContent = '<div>' +
-                '<strong style="font-size:14px;">' + m.name + '</strong>' +
-                '<div style="color:#94a3b8;font-size:12px;margin-top:2px;">' + m.region + ' &middot; ' + m.count + ' photo' + (m.count !== 1 ? 's' : '') + '</div>' +
+                '<strong style="font-size:14px;">' + escapeHtml(m.name) + '</strong>' +
+                '<div style="color:#94a3b8;font-size:12px;margin-top:2px;">' + escapeHtml(m.region) + ' &middot; ' + m.count + ' photo' + (m.count !== 1 ? 's' : '') + '</div>' +
                 photosHtml + moreText +
                 '</div>';
 
@@ -8705,7 +8787,7 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
         Div(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{nav_prefix}/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
                 ),
@@ -8748,7 +8830,7 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
                             data_share_url=share_url,
                         ),
                         method="get",
-                        action="/map",
+                        action=f"{nav_prefix}/map",
                         cls="flex flex-wrap items-center gap-2",
                     ),
                     cls="mb-4",
@@ -10329,6 +10411,14 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
     if people_list and not person:
         person = people_list[0]
 
+    scope = current_scope()
+    if scope:
+        from app.archive_tree import archive_people
+
+        allowed_people = archive_people(scope, _main_mod.load_registry())
+        if (person and person not in allowed_people) or any(pid not in allowed_people for pid in people_list):
+            return Response(status_code=404)
+
     # Person name for title/OG
     person_name = ""
     if person:
@@ -10341,8 +10431,12 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
             pass
 
     community_prefix = _main_mod.community_url_prefix(community_slug)
+    tree_args = ", ".join(
+        json.dumps(value).replace("<", "\\u003c")
+        for value in (person, "false" if show_theory == "false" else "true", people_list, community_prefix)
+    )
     title_text = f"{person_name}'s Family Tree" if person_name else "Family Tree"
-    share_url = f"{community_prefix}/tree?person={person}" if person else f"{community_prefix}/tree"
+    share_url = f"{community_prefix}/tree?person={quote(person)}" if person else f"{community_prefix}/tree"
     nav_links = _main_mod._public_nav_links(active="tree", user=user, community_slug=community_slug)
 
     page_style = Style("""
@@ -10389,14 +10483,14 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
         Meta(property="og:title", content=f"{title_text} — Rhodesli"),
         Meta(
             property="og:description",
-            content="Explore the Rhodes-Capeluto family tree — generations of a Sephardic Jewish family from Rhodes.",
+            content="Explore family relationships in this archive.",
         ),
         Meta(property="og:url", content=f"{_main_mod.SITE_URL}{share_url}"),
         page_style,
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{community_prefix}/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
@@ -10488,10 +10582,10 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
             Div(id="tree-node-popup", cls="tree-node-popup hidden"),
             # family-chart library
             Script(src="https://d3js.org/d3.v7.min.js"),
-            Script(src="/static/js/family-tree.js?v=83a"),
+            Script(src="/static/js/family-tree.js?v=83b"),
             Script(f"""
                 document.addEventListener('DOMContentLoaded', function() {{
-                    window.initRhodesliTree('{person}', '{show_theory}', {json.dumps(people_list)}, '{community_prefix}');
+                    window.initRhodesliTree({tree_args});
                 }});
             """),
         ),
@@ -10812,7 +10906,8 @@ def _compute_shared_photos(person_ids, registry):
 
 
 def _make_tree_node(
-    pid, lookup, ptc, ctp, pts, included, crop_files, registry, shared_photos_map=None, nav_prefix: str = ""
+    pid, lookup, ptc, ctp, pts, included, crop_files, registry, shared_photos_map=None, nav_prefix: str = "",
+    *, visible_faces=None,
 ):
     """Create a single family-chart node with expansion indicators."""
     from rhodesli_ml.graph.relationship_graph import parse_gedcom_year, format_lifespan
@@ -10827,10 +10922,10 @@ def _make_tree_node(
     br = meta.get("birth_date") or meta.get("birth_year") or meta.get("birth_year_estimate") or ""
     dr = meta.get("death_date") or meta.get("death_year") or ""
     lifespan = format_lifespan(str(br) if br else None, str(dr) if dr else None)
-    avatar = ""
-    all_faces = []
+    all_faces = visible_faces or []
+    avatar = all_faces[0]["url"] if all_faces else ""
     try:
-        ri = registry.get_identity(pid)
+        ri = registry.get_identity(pid) if visible_faces is None else None
         if ri:
             fids = ri.get("anchor_ids", []) + ri.get("candidate_ids", [])
             for fid in fids:
@@ -11064,6 +11159,10 @@ def get(person_id: str = "", depth: int = 1, show_theory: str = "true", people: 
     group of people in the photo.
     """
     people_list = [p.strip() for p in people.split(",") if p.strip()] if people else []
+    if scope := current_scope():
+        from app.archive_tree import tree_response
+
+        return tree_response(scope, person_id, show_theory == "true", depth=depth, group=people_list)
     registry = _main_mod.load_registry()
     crop_files = _main_mod.get_crop_files()
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
@@ -11163,6 +11262,10 @@ def get(person_id: str = "", depth: int = 1, show_theory: str = "true", people: 
 @rt("/api/tree/expand")
 def get(person_id: str, direction: str = "parents", show_theory: str = "true", request=None):
     """Return additional tree nodes for expansion in a given direction."""
+    if scope := current_scope():
+        from app.archive_tree import tree_response
+
+        return tree_response(scope, person_id, show_theory == "true", direction=direction)
     registry = _main_mod.load_registry()
     crop_files = _main_mod.get_crop_files()
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
@@ -11217,6 +11320,10 @@ def get(q: str = ""):
     """Search all people (identities + GEDCOM) by name for tree type-ahead."""
     if not q or len(q) < 2:
         return JSONResponse({"results": []})
+    if scope := current_scope():
+        from app.archive_tree import search_people
+
+        return search_people(scope, q)
     lookup = _build_tree_person_lookup()
     q_lower = q.lower()
     results = []
@@ -11243,12 +11350,40 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
 
     registry = _main_mod.load_registry()
 
-    # Build person selector options (confirmed identities with real names)
-    confirmed = [
-        i
-        for i in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED)
-        if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into")
-    ]
+    scope = current_scope()
+    if scope:
+        from app.archive_connect import connection_graph, connection_people
+        from app.archive_gate import denied
+
+        people, photos = connection_people(scope, registry)
+        if any(pid and pid not in people for pid in (person_a, person_b)):
+            return denied()
+        for key, value in request.query_params.multi_items():
+            if key in {"person_a", "person_b"} and value and value not in people:
+                return denied()
+        confirmed = list(people.values())
+        social = connection_graph(scope, people, photos)
+        photo_counts = {iid: len(ids) for iid, ids in photos.items()}
+    else:
+        confirmed = [
+            i
+            for i in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED)
+            if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into")
+        ]
+        social = _load_social_graph()
+        _main_mod._build_caches()
+        photo_reg = _main_mod.load_photo_registry()
+        photo_counts = {}
+        for ident in confirmed:
+            iid = ident.get("identity_id", "")
+            faces = ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
+            photos = set()
+            for fid in faces:
+                pid = photo_reg.get_photo_for_face(fid)
+                if pid:
+                    photos.add(pid)
+            photo_counts[iid] = len(photos)
+
     confirmed.sort(key=lambda x: (x.get("name") or "").lower())
 
     # Person selector options
@@ -11267,9 +11402,8 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     # Build connection results if both people selected
     results_html = ""
     if person_a and person_b:
-        from rhodesli_ml.graph.social_graph import find_all_paths, export_for_d3
+        from rhodesli_ml.graph.social_graph import find_all_paths
 
-        social = _load_social_graph()
         paths = find_all_paths(social, person_a, person_b)
 
         name_a = ensure_utf8_display(_main_mod._safe_get_identity(registry, person_a).get("name", "Unknown"))
@@ -11330,7 +11464,7 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
                 Div(
                     A(
                         "View in Family Tree →",
-                        href=f"{nav_prefix}/tree?person={person_a}",
+                        href=f"{nav_prefix}/tree?person={quote(person_a)}",
                         cls="text-sm text-indigo-400 hover:text-indigo-300",
                         data_testid="tree-link",
                     ),
@@ -11343,30 +11477,18 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     # Build D3 graph data for visualization
     from rhodesli_ml.graph.social_graph import export_for_d3
 
-    social = _load_social_graph()
-
-    # Count photos per person
-    _main_mod._build_caches()
-    photo_reg = _main_mod.load_photo_registry()
-    photo_counts = {}
-    for ident in confirmed:
-        iid = ident.get("identity_id", "")
-        faces = ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-        photos = set()
-        for fid in faces:
-            pid = photo_reg.get_photo_for_face(fid)
-            if pid:
-                photos.add(pid)
-        photo_counts[iid] = len(photos)
-
     identities_dict = {i["identity_id"]: i for i in confirmed}
     d3_data = export_for_d3(social, identities_dict, photo_counts)
-    d3_json = json.dumps(d3_data)
+    d3_json = json.dumps(d3_data).replace("<", "\\u003c")
+    selected_a = json.dumps(person_a).replace("<", "\\u003c")
+    selected_b = json.dumps(person_b).replace("<", "\\u003c")
 
     # Navigation
     nav_links = _main_mod._public_nav_links(active="connect", user=user, community_slug=community_slug)
 
-    share_url = f"/connect?person_a={person_a}&person_b={person_b}" if person_a and person_b else "/connect"
+    share_url = f"{nav_prefix}/connect"
+    if person_a and person_b:
+        share_url += "?" + urlencode({"person_a": person_a, "person_b": person_b})
 
     page_style = Style("""
         html, body { margin: 0; }
@@ -11388,14 +11510,14 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
         Meta(property="og:title", content="Connect People — Rhodesli"),
         Meta(
             property="og:description",
-            content="Find how two people in the Rhodes-Capeluto family are connected through family and photos.",
+            content="Explore family relationships and shared photographs in this archive.",
         ),
         Meta(property="og:url", content=f"{_main_mod.SITE_URL}{share_url}"),
         page_style,
         Div(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{nav_prefix}/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
                 ),
@@ -11444,7 +11566,7 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
                         cls="flex flex-col sm:flex-row gap-4 items-end",
                     ),
                     method="get",
-                    action="/connect",
+                    action=f"{nav_prefix}/connect",
                     cls="bg-slate-800/50 rounded-xl p-6 border border-slate-700/50",
                     data_testid="connection-form",
                 ),
@@ -11546,22 +11668,22 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
         .attr('r', function(d) {{ return Math.max(8, Math.min(20, 5 + (d.photo_count || 0))); }})
         .attr('fill', function(d) {{
             // Highlight selected people
-            if (d.id === '{person_a}') return '#818cf8';
-            if (d.id === '{person_b}') return '#818cf8';
+            if (d.id === {selected_a}) return '#818cf8';
+            if (d.id === {selected_b}) return '#818cf8';
             return '#64748b';
         }})
         .attr('stroke', function(d) {{
-            if (d.id === '{person_a}' || d.id === '{person_b}') return '#c7d2fe';
+            if (d.id === {selected_a} || d.id === {selected_b}) return '#c7d2fe';
             return '#475569';
         }})
         .attr('stroke-width', function(d) {{
-            if (d.id === '{person_a}' || d.id === '{person_b}') return 3;
+            if (d.id === {selected_a} || d.id === {selected_b}) return 3;
             return 1.5;
         }})
         .attr('class', 'node-circle')
         .on('click', function(event, d) {{
             // Navigate to person on click
-            window.location.href = '{nav_prefix}/person/' + d.id;
+            window.location.href = '{nav_prefix}/person/' + encodeURIComponent(d.id);
         }});
 
     node.append('text')
@@ -11572,8 +11694,8 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     /* Highlight path if both selected */
     var pathNodes = new Set();
     var pathLinks = new Set();
-    var selectedA = '{person_a}';
-    var selectedB = '{person_b}';
+    var selectedA = {selected_a};
+    var selectedB = {selected_b};
 
     simulation.on('tick', function() {{
         link
@@ -11777,6 +11899,9 @@ def public_photo_page(
     # Check for back image (front/back flip feature)
     back_image = photo.get("back_image", "")
     back_transcription = photo.get("back_transcription", "")
+    if back_image and (media_context := current_scope()) and not media_context.back_image(photo_id, back_image):
+        back_image = back_transcription = ""
+        photo = {**photo, "back_image": "", "back_transcription": ""}
     has_back = bool(back_image)
 
     # Non-destructive transforms (CSS-based, never modifies original)

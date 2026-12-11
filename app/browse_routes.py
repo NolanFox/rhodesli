@@ -20,9 +20,10 @@ from core.ui_safety import ensure_utf8_display
 from core import storage
 
 # Import route decorator only (bound once, never reassigned)
-from app.components.nav import _archive_brand, _archive_name
+from app.components.nav import FilterLinks, _archive_brand, _archive_name
 from app.components.photo_analysis import _indexed_photo_date
 from app.main import rt
+from app.archive_scope import database_required as _scope_is_configured
 from app.utils import make_css_id, photo_url
 
 # All other main.py functions accessed via module reference
@@ -279,11 +280,6 @@ def _collection_from_slug(slug: str, collections: dict) -> str:
     return ""
 
 
-def _scope_is_configured() -> bool:
-    """True when a real or fixture database is configured, so community scoping must work."""
-    return bool(os.environ.get("SUPABASE_URL") or os.environ.get("RHODESLI_FIXTURE_DIR"))
-
-
 def _resolve_community(request) -> dict | None:
     """The request's community, resolving the default archive for root and bare /api/ requests."""
     from app.supabase_data import get_community_by_slug
@@ -524,7 +520,7 @@ def get(
                 "created_at": photo_data.get("created_at", ""),
                 "updated_at": photo_data.get("updated_at", ""),
                 "photo_index_order": photo_data.get("photo_index_order"),
-                "back_image": photo_data.get("back_image", ""),
+                "back_image": scope.back_image(photo_id_val, photo_data.get("back_image")) if scope.mode == "scoped" else photo_data.get("back_image", ""),
                 "media_role": photo_data.get("media_role", "front"),
             }
         )
@@ -545,22 +541,18 @@ def get(
     _is_admin = user and user.is_admin if user else not _main_mod.is_auth_enabled()
     photo_cards = _build_photo_cards(photos[:PHOTOS_PER_PAGE], masonry=True, nav_prefix=nav_prefix, is_admin=_is_admin)
 
+    filters = FilterLinks(
+        f"{nav_prefix}/photos",
+        filter_collection=filter_collection,
+        sort_by=sort_by,
+        search_q=search_q,
+        tag=tag,
+        media_filter=media_filter,
+        decade=decade,
+    )
     # Lazy loading sentinel: loads next page when scrolled into view
     total_pages = (len(photos) + PHOTOS_PER_PAGE - 1) // PHOTOS_PER_PAGE
     if total_pages > 1:
-        from urllib.parse import urlencode as _ue
-
-        _lazy_params = {
-            "page": 2,
-            "filter_collection": filter_collection,
-            "sort_by": sort_by,
-            "search_q": search_q,
-            "tag": tag,
-            "media_filter": media_filter,
-        }
-        if decade:
-            _lazy_params["decade"] = decade
-        _lazy_params = {k: v for k, v in _lazy_params.items() if v and v != "all"}
         photo_cards.append(
             Div(
                 Div(cls="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto"),
@@ -568,32 +560,21 @@ def get(
                 id="photos-lazy-sentinel",
                 cls="flex flex-col items-center py-8",
                 style="break-inside: avoid; column-span: all; grid-column: 1/-1;",
-                hx_get=f"{nav_prefix}/api/photos/more?{_ue(_lazy_params)}",
+                hx_get=FilterLinks(f"{nav_prefix}/api/photos/more", page=2, **filters.params).url(),
                 hx_trigger="revealed",
                 hx_swap="outerHTML",
             )
         )
 
-    # Build filter URL helper
-    from urllib.parse import urlencode as _url_encode
-
-    def _filter_url(**overrides):
-        """Build /photos URL preserving current filters with overrides."""
-        params = {
-            "filter_collection": filter_collection,
-            "sort_by": sort_by,
-            "search_q": search_q,
-            "tag": tag,
-            "media_filter": media_filter,
-        }
-        if decade:
-            params["decade"] = str(decade)
-        params.update(overrides)  # Empty overrides clear the selected decade or tag.
-        # Remove empty/None params
-        params = {k: v for k, v in params.items() if v}
-        qs = _url_encode(params)
-        photos_path = f"{nav_prefix}/photos" if nav_prefix else "/photos"
-        return f"{photos_path}?{qs}" if qs else photos_path
+    def select_filter(field):
+        # A changed search box is newer than the server-rendered filter URL.
+        # Submit the linked form in that case so a dropdown never discards typed text.
+        return (
+            "const q = this.form.elements.search_q; "
+            "if (q.value !== q.defaultValue) { this.form.requestSubmit(); } else { "
+            + filters.on_change(field)
+            + " }"
+        )
 
     # Collection + sort dropdowns
     collection_options = [Option("All Collections", value="")]
@@ -620,7 +601,7 @@ def get(
     decade_pills = [
         A(
             "All",
-            href=_filter_url(decade=""),
+            href=filters.url(decade=""),
             cls="inline-flex items-center min-h-11 sm:min-h-8 px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
             + (
                 "bg-amber-700 text-white"
@@ -634,7 +615,7 @@ def get(
         decade_pills.append(
             A(
                 f"{dec}s ({count})",
-                href=_filter_url(decade=str(dec)),
+                href=filters.url(decade=str(dec)),
                 cls="inline-flex items-center min-h-11 sm:min-h-8 px-3 py-1 text-sm sm:text-xs rounded-full transition-colors font-serif "
                 + (
                     "bg-amber-700 text-white"
@@ -654,7 +635,7 @@ def get(
         tag_pills.append(
             A(
                 f"{display_name} ({tag_count})",
-                href=_filter_url(tag=tag_name if not is_active else ""),
+                href=filters.url(tag=tag_name if not is_active else ""),
                 cls="px-4 py-3 sm:px-2.5 sm:py-1 text-[11px] rounded-full transition-colors "
                 + (
                     "bg-indigo-600 text-white"
@@ -675,6 +656,7 @@ def get(
         active_filters.append(tag.replace("_", " "))
     if search_q:
         active_filters.append(f'"{search_q}"')
+    has_filters = bool(active_filters or filter_collection or media_filter != "all")
     subtitle = f"Showing {len(photos)} photo{'s' if len(photos) != 1 else ''}"
     if active_filters:
         subtitle += f" matching {' + '.join(active_filters)}"
@@ -731,8 +713,7 @@ def get(
                 Div(
                     # Decade timeline pills
                     Div(*decade_pills, cls="flex flex-wrap gap-2 mb-3") if decade_pills else None,
-                    # One GET form for typing, touch, and linked selectors. Browser encoding keeps
-                    # filter values out of JavaScript, including apostrophes in collection names.
+                    # Touch and no-script submissions use the same archive path as the keyboard handlers.
                     Div(
                         Form(
                             Input(type="hidden", name="decade", value=decade) if decade else None,
@@ -745,6 +726,9 @@ def get(
                                 placeholder="Search scenes, text, people...",
                                 cls="min-w-0 flex-1 sm:w-64 sm:flex-none bg-slate-800 border border-slate-600 text-slate-200 rounded-lg px-3 min-h-11 sm:text-sm placeholder-slate-400",
                                 data_testid="photo-search",
+                                onkeydown="if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); "
+                                + filters.on_change("search_q")
+                                + " }",
                             ),
                             Button(
                                 "Search",
@@ -753,7 +737,7 @@ def get(
                             ),
                             id="photo-filters",
                             method="get",
-                            action=f"{nav_prefix}/photos",
+                            action=filters.path,
                             role="search",
                             cls="flex w-full sm:w-auto gap-2",
                         ),
@@ -774,7 +758,7 @@ def get(
                             name="filter_collection",
                             aria_label="Collection",
                             form="photo-filters",
-                            onchange="this.form.requestSubmit()",
+                            onchange=select_filter("filter_collection"),
                         ),
                         Select(
                             *sort_options,
@@ -782,7 +766,7 @@ def get(
                             name="sort_by",
                             aria_label="Sort photos",
                             form="photo-filters",
-                            onchange="this.form.requestSubmit()",
+                            onchange=select_filter("sort_by"),
                         ),
                         Div(
                             Span("Media:", cls="text-sm text-slate-400 mr-1"),
@@ -792,7 +776,7 @@ def get(
                                 name="media_filter",
                                 aria_label="Media",
                                 form="photo-filters",
-                                onchange="this.form.requestSubmit()",
+                                onchange=select_filter("media_filter"),
                             ),
                             cls="flex items-center",
                         ),
@@ -827,13 +811,12 @@ def get(
                             ),
                             cls="bg-slate-800/50 rounded-xl border border-slate-700/50 p-8 mt-8",
                         )
-                        if community_slug != "rhodes"
-                        and not (active_filters or filter_collection or media_filter != "all")
+                        if community_slug != "rhodes" and not has_filters
                         else Div(
                             P("No photos match your filters.", cls="text-slate-300 text-center pt-8 pb-2"),
                             A(
                                 "Clear filters",
-                                href=f"{_main_mod.community_url_prefix(community_slug)}/photos",
+                                href=filters.path,
                                 cls="text-indigo-300 hover:text-white text-sm block text-center mx-auto w-fit px-4 py-3 min-h-11 underline underline-offset-4",
                             ),
                         )
@@ -871,8 +854,6 @@ def photos_more(
     request=None,
 ):
     """HTMX endpoint for infinite scroll — returns next batch of photo cards."""
-    from urllib.parse import urlencode as _ue
-
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     _is_admin = user and user.is_admin if user else not _main_mod.is_auth_enabled()
 
@@ -942,7 +923,7 @@ def photos_more(
                 "created_at": photo_data.get("created_at", ""),
                 "updated_at": photo_data.get("updated_at", ""),
                 "photo_index_order": photo_data.get("photo_index_order"),
-                "back_image": photo_data.get("back_image", ""),
+                "back_image": scope.back_image(photo_id_val, photo_data.get("back_image")) if scope.mode == "scoped" else photo_data.get("back_image", ""),
                 "media_role": photo_data.get("media_role", "front"),
             }
         )
@@ -970,17 +951,16 @@ def photos_more(
     # Add sentinel for next page if there are more
     total_pages = (len(photos) + PHOTOS_PER_PAGE - 1) // PHOTOS_PER_PAGE
     if page < total_pages:
-        _lazy_params = {
-            "page": page + 1,
-            "filter_collection": filter_collection,
-            "sort_by": sort_by,
-            "search_q": search_q,
-            "tag": tag,
-            "media_filter": media_filter,
-        }
-        if decade:
-            _lazy_params["decade"] = decade
-        _lazy_params = {k: v for k, v in _lazy_params.items() if v and v != "all"}
+        next_page = FilterLinks(
+            f"{nav_prefix}/api/photos/more",
+            page=page + 1,
+            filter_collection=filter_collection,
+            sort_by=sort_by,
+            search_q=search_q,
+            tag=tag,
+            media_filter=media_filter,
+            decade=decade,
+        )
         cards.append(
             Div(
                 Div(cls="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto"),
@@ -988,7 +968,7 @@ def photos_more(
                 id="photos-lazy-sentinel",
                 cls="flex flex-col items-center py-8",
                 style="break-inside: avoid; column-span: all; grid-column: 1/-1;",
-                hx_get=f"{nav_prefix}/api/photos/more?{_ue(_lazy_params)}",
+                hx_get=next_page.url(),
                 hx_trigger="revealed",
                 hx_swap="outerHTML",
             )
@@ -1134,14 +1114,7 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
         Option("Newest", value="newest", selected=(sort_by == "newest")),
     ]
 
-    from urllib.parse import urlencode as _url_encode
-
-    def _people_url(**overrides):
-        params = {"name_filter": name_filter, "sort_by": sort_by, "q": q}
-        params.update({k: v for k, v in overrides.items() if v is not None})
-        params = {k: v for k, v in params.items() if v}
-        qs = _url_encode(params)
-        return f"{nav_prefix}/people?{qs}" if qs else f"{nav_prefix}/people"
+    filters = FilterLinks(f"{nav_prefix}/people", name_filter=name_filter, sort_by=sort_by, q=q)
 
     # Build filter tabs
     def _filter_tab(label, value, count, active):
@@ -1153,7 +1126,7 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
         return A(
             label,
             Span(f" ({count})", cls="text-xs opacity-70") if count is not None else "",
-            href=_people_url(name_filter=value),
+            href=filters.url(name_filter=value),
             cls=cls,
         )
 
@@ -1251,7 +1224,8 @@ def get(sort_by: str = "name", name_filter: str = "all", q: str = "", sess=None,
                         Select(
                             *sort_options,
                             cls="bg-slate-700 border border-slate-600 text-slate-200 text-sm rounded-lg px-3 py-2.5",
-                            onchange=f"window.location.href='{nav_prefix}/people?name_filter={name_filter}&q={quote(q)}&sort_by=' + this.value",
+                            aria_label="Sort people",
+                            onchange=filters.on_change("sort_by"),
                         ),
                         cls="flex items-center gap-2 mb-6",
                     ),

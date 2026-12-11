@@ -34,9 +34,10 @@ def tools_nav_bar(active_tool=None):
     _inactive_cls = "text-slate-400 hover:text-indigo-400 transition-colors"
 
     links = []
+    prefix = _search_prefix()
     for label, href, key in tools:
         cls = _active_cls if key == active_tool else _inactive_cls
-        links.append(A(label, href=href, cls=f"text-sm py-3 {cls}"))
+        links.append(A(label, href=prefix + href, cls=f"text-sm py-3 {cls}"))
 
     return Div(
         *links,
@@ -172,7 +173,7 @@ def get(sess=None):
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href="/"),
+                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href=_search_prefix() + "/"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
@@ -312,7 +313,7 @@ def get(sess=None):
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href="/"),
+                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href=_search_prefix() + "/"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
                 ),

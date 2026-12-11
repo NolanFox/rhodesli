@@ -216,9 +216,11 @@ change bucketing or filtering.
 
 **2026-12-11 · Proposed for review**
 
-A visitor searching a collection should stay in that archive. The photo grid
-now uses a native GET form with one archive-scoped action for the search box,
-submit button and all three selectors. Resetting a filter clears that value.
+A visitor searching a collection should stay in that archive. The combined
+round-two grid uses the same archive path for the GET form, keyboard controls,
+filter links and later pages. Changing a selector submits any newly typed
+search text with the form, since a link built at page load would lose it.
+Resetting a filter clears that value.
 An empty search offers a way back to the selected archive. Its name stays
 visible in the header and in the footer where one is present.
 

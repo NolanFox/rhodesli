@@ -122,7 +122,6 @@ _allow(
     "DENY",
     "GET",
     *"""
-/activity
 /admin/approvals
 /admin/audit
 /admin/cluster-batch
@@ -173,25 +172,15 @@ _allow(
 /api/identity/{target_id}/co-occurrence-preview/{neighbor_id}
 /api/identity/{target_id}/compare/{neighbor_id}
 /api/match/next-pair
-/api/notifications/count
 /api/onboarding/discover
 /api/proposed-matches
-/api/tree/data
-/api/tree/expand
-/api/tree/search
 /compare/pair
 /compare/result/{result_id}
-/connect
 /create-archive
 /discoveries
 /facecompare/result/{result_id}
 /identify/{person_a}/match/{person_b}
-/map
-/my-contributions
-/notifications
 /people/{identity_id}/similar
-/sitemap.xml
-/tree
 /upload
 /upload/status/{job_id}
 /uploads/facecompare/{filename:path}
@@ -227,10 +216,6 @@ _allow(
 /api/admin/recluster
 /api/admin/reconcile
 /api/admin/run-migrations
-/api/annotations/guest-submit
-/api/annotations/login-and-submit
-/api/annotations/stash-and-login
-/api/annotations/submit
 /api/cluster-review/batch-confirm
 /api/cluster-review/confirm
 /api/cluster-review/confirm-all
@@ -339,3 +324,19 @@ _allow(
     "/compare",
     "/facecompare",
 )
+
+GRAPH_PATHS = frozenset({"/connect", "/tree", "/map", "/api/tree/data", "/api/tree/search", "/api/tree/expand"})
+_allow("SCOPED_LIST", "GET", *GRAPH_PATHS)
+
+_allow("SCOPED_LIST", "GET", "/activity")
+PENDING_PATHS = frozenset(
+    [
+        "/api/annotations/submit",
+        "/api/annotations/guest-submit",
+        "/api/annotations/stash-and-login",
+        "/api/annotations/login-and-submit",
+    ]
+)
+_allow("MUTATION", "POST", *PENDING_PATHS)
+
+_allow("SCOPED_LIST", "GET", "/sitemap.xml", "/notifications", "/api/notifications/count", "/my-contributions")

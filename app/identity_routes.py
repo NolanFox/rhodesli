@@ -1948,6 +1948,7 @@ def get(identity_id: str, request=None):
         neg.replace("identity:", "") for neg in identity.get("negative_ids", []) if neg.startswith("identity:")
     ]
 
+    rejected_ids = [iid for iid in rejected_ids if scope.identity(iid)]
     if not rejected_ids:
         return Div(
             P("No hidden matches.", cls="text-slate-400 text-sm sm:text-xs italic"),
@@ -3904,21 +3905,26 @@ def post(photo_ids: str = "[]", collection: str = "", source: str = "", source_u
     if not ids:
         return _main_mod.toast("No photos selected.", "warning")
 
-    photo_registry = _main_mod.load_photo_registry()
-    updated = 0
-    for pid in ids:
-        if collection.strip():
-            photo_registry.set_collection(pid, collection.strip())
-        if source.strip():
-            photo_registry.set_source(pid, source.strip())
-        if source_url.strip():
-            photo_registry.set_source_url(pid, source_url.strip())
-        updated += 1
-    _main_mod.save_photo_registry(photo_registry)
+    from app.archive_scope import write_access
 
-    # Invalidate photo cache so grid reflects changes
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    with write_access(*ids) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_registry = _main_mod.load_photo_registry()
+        updated = 0
+        for pid in ids:
+            if collection.strip():
+                photo_registry.set_collection(pid, collection.strip())
+            if source.strip():
+                photo_registry.set_source(pid, source.strip())
+            if source_url.strip():
+                photo_registry.set_source_url(pid, source_url.strip())
+            updated += 1
+        _main_mod.save_photo_registry(photo_registry)
+
+        # Invalidate photo cache so grid reflects changes
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
 
     fields = []
     if collection.strip():

@@ -243,6 +243,7 @@ class TestSearchAggregateQuery:
         # Should contain the word "photos" and "people" in the response
         assert "photos" in resp.text.lower()
         assert "people" in resp.text.lower()
+        assert "971" in resp.text and "1654" in resp.text.replace(",", "")
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +277,7 @@ class TestSearchPhotoTypeQuery:
 
         assert resp.status_code == 200
         assert "wedding" in resp.text.lower()
+        assert "wed123" in resp.text
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +297,7 @@ class TestSearchUnknownQuery:
 
         assert resp.status_code == 200
         assert "not sure" in resp.text.lower() or "try" in resp.text.lower()
+        assert "not sure" in resp.text.lower()
 
 
 # ---------------------------------------------------------------------------

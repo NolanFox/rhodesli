@@ -19,6 +19,7 @@ from core.ui_safety import ensure_utf8_display
 from app.main import rt
 
 import app.main as _main_mod
+from app import archive_contributions as _contributions, archive_scope
 
 logger = logging.getLogger(__name__)
 
@@ -561,7 +562,7 @@ def _load_annotations() -> dict:
     return _annotations_cache
 
 
-def _save_annotations(data: dict):
+def _save_annotations(data: dict, *, changed_id=None):
     """Save annotations atomically + sync to Supabase (AD-135)."""
     global _annotations_cache
     ann_path = _main_mod.data_path / "annotations.json"
@@ -582,7 +583,7 @@ def _save_annotations(data: dict):
     try:
         from app.supabase_data import sync_annotations
 
-        sync_annotations(data.get("annotations", {}))
+        sync_annotations({changed_id: data["annotations"][changed_id]} if changed_id else data.get("annotations", {}))
     except Exception as e:
         logging.warning(f"Supabase annotation sync failed (degraded mode): {e}")
 
@@ -684,14 +685,14 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
     # Get approved annotations for this photo
     photo_anns = [
         ann
-        for ann in annotations.get("annotations", {}).values()
+        for ann in _contributions.visible_rows(annotations)
         if ann.get("target_type") == "photo" and ann.get("target_id") == photo_id and ann.get("status") == "approved"
     ]
 
     # Also get pending count for admin badge (includes guest submissions)
     pending_count = sum(
         1
-        for ann in annotations.get("annotations", {}).values()
+        for ann in _contributions.visible_rows(annotations)
         if ann.get("target_type") == "photo"
         and ann.get("target_id") == photo_id
         and ann.get("status") in ("pending", "pending_unverified")
@@ -759,7 +760,7 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
                     ),
                     cls="mt-1 flex gap-2 items-center",
                 ),
-                hx_post="/api/annotations/submit",
+                hx_post=f"{_contributions.prefix()}/api/annotations/submit",
                 hx_target=f"#photo-annotations-{photo_id}",
                 hx_swap="outerHTML",
                 cls="mt-2",
@@ -907,7 +908,7 @@ def _identity_annotations_section(identity_id: str, is_admin: bool = False):
     # Get approved annotations for this identity
     identity_anns = [
         ann
-        for ann in annotations.get("annotations", {}).values()
+        for ann in _contributions.visible_rows(annotations)
         if ann.get("target_type") == "identity"
         and ann.get("target_id") == identity_id
         and ann.get("status") == "approved"
@@ -916,7 +917,7 @@ def _identity_annotations_section(identity_id: str, is_admin: bool = False):
     # Pending count for admin badge (includes guest submissions)
     pending_count = sum(
         1
-        for ann in annotations.get("annotations", {}).values()
+        for ann in _contributions.visible_rows(annotations)
         if ann.get("target_type") == "identity"
         and ann.get("target_id") == identity_id
         and ann.get("status") in ("pending", "pending_unverified")
@@ -983,7 +984,7 @@ def _identity_annotations_section(identity_id: str, is_admin: bool = False):
                     ),
                     cls="mt-1 flex gap-2 items-center",
                 ),
-                hx_post="/api/annotations/submit",
+                hx_post=f"{_contributions.prefix()}/api/annotations/submit",
                 hx_target=f"#identity-annotations-{identity_id}",
                 hx_swap="outerHTML",
                 cls="mt-2",
@@ -1123,7 +1124,9 @@ def post(
     existing_ann = None
     for existing in annotations["annotations"].values():
         if (
-            existing.get("target_id") == target_id
+            existing.get("target_type") == target_type
+            and all(existing.get(k) == v for k, v in _contributions.provenance().items())
+            and existing.get("target_id") == target_id
             and existing.get("type") == annotation_type
             and existing.get("value", "").strip().lower() == value.strip().lower()
             and existing.get("status") in ("pending", "pending_unverified")
@@ -1146,10 +1149,11 @@ def post(
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
             )
-        _main_mod._save_annotations(annotations)
         ann_id = existing_ann["annotation_id"]
+        _save_proposal(annotations, ann_id)
     else:
         annotations["annotations"][ann_id] = {
+            **_contributions.provenance(),
             "annotation_id": ann_id,
             "type": annotation_type,
             "target_type": target_type,  # "identity" or "photo"
@@ -1164,7 +1168,7 @@ def post(
             "reviewed_at": None,
             "confirmations": [],
         }
-        _main_mod._save_annotations(annotations)
+        _save_proposal(annotations, ann_id)
 
     # If submitted from face tag dropdown, return inline confirmation + OOB toast
     if reason and reason.startswith("face_tag:") and annotation_type == "name_suggestion":
@@ -1192,16 +1196,29 @@ def post(
     )
 
 
-def _submit_pending_annotation(sess, user) -> bool:
+def _save_proposal(annotations, ann_id):
+    if "community_id" in annotations["annotations"][ann_id]:
+        _main_mod._save_annotations(annotations, changed_id=ann_id)
+    else:
+        _main_mod._save_annotations(annotations)
+
+
+def _submit_pending_annotation(sess, user, request=None) -> bool:
     """Submit a stashed annotation from session. Returns True if submitted."""
     pending = sess.get("pending_annotation")
     if not pending:
+        return False
+    scope = _contributions.original_scope(request, pending)
+    email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
+    if scope is None or not email:
+        sess.pop("pending_annotation", None)
         return False
 
     ann_id = str(uuid.uuid4())
 
     annotations = _main_mod._load_annotations()
     annotations["annotations"][ann_id] = {
+        **_contributions.provenance(scope),
         "annotation_id": ann_id,
         "type": pending.get("annotation_type", "name_suggestion"),
         "target_type": pending.get("target_type", "identity"),
@@ -1209,13 +1226,13 @@ def _submit_pending_annotation(sess, user) -> bool:
         "value": pending.get("value", "").strip(),
         "confidence": pending.get("confidence", "likely"),
         "reason": pending.get("reason", "").strip(),
-        "submitted_by": user.email,
+        "submitted_by": email,
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "status": "pending",
         "reviewed_by": None,
         "reviewed_at": None,
     }
-    _main_mod._save_annotations(annotations)
+    _save_proposal(annotations, ann_id)
     del sess["pending_annotation"]
     return True
 
@@ -1236,6 +1253,7 @@ def post(
 
     annotations = _main_mod._load_annotations()
     annotations["annotations"][ann_id] = {
+        **_contributions.provenance(),
         "annotation_id": ann_id,
         "type": annotation_type,
         "target_type": target_type,
@@ -1249,7 +1267,7 @@ def post(
         "reviewed_by": None,
         "reviewed_at": None,
     }
-    _main_mod._save_annotations(annotations)
+    _save_proposal(annotations, ann_id)
 
     # Clear the modal and show toast
     return Response(
@@ -1277,6 +1295,7 @@ def post(
     """Stash annotation in session and show login form."""
     if sess is not None:
         sess["pending_annotation"] = {
+            **_contributions.provenance(),
             "target_type": target_type,
             "target_id": target_id,
             "annotation_type": annotation_type,
@@ -1333,7 +1352,7 @@ def post(
                 cls="w-full p-2 bg-blue-600 hover:bg-blue-700 rounded text-white font-medium",
             ),
             Div(id="guest-login-error", cls="text-red-400 text-sm mt-2"),
-            hx_post="/api/annotations/login-and-submit",
+            hx_post=f"{_contributions.prefix()}/api/annotations/login-and-submit",
             hx_target="#guest-login-error",
             hx_swap="innerHTML",
         ),
@@ -1385,20 +1404,26 @@ async def post(email: str, password: str, sess):
 @rt("/my-contributions")
 def get(request=None, sess=None):
     """User's contribution history — annotations AND uploads."""
+    from app.archive_account import account_scope, has_account, owns_annotation, owns_upload
+
     denied = _main_mod._check_login(sess)
     if denied:
         return RedirectResponse("/login", status_code=303)
 
     user = _main_mod.get_current_user(sess)
-    if not user:
+    scope = account_scope()
+    if not user or (scope and (not _main_mod.is_auth_enabled() or not has_account(user))):
         return RedirectResponse("/login", status_code=303)
 
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     # --- Annotation contributions ---
-    annotations = _main_mod._load_annotations()
-    my_anns = [a for a in annotations["annotations"].values() if a.get("submitted_by") == user.email]
+    annotations = _main_mod._load_annotations()["annotations"].values()
+    if scope:
+        my_anns = [a for a in annotations if owns_annotation(scope, user, a)]
+    else:
+        my_anns = [a for a in annotations if a.get("submitted_by") == user.email]
     my_anns.sort(key=lambda a: a.get("submitted_at", ""), reverse=True)
 
     ann_rows = []
@@ -1428,12 +1453,13 @@ def get(request=None, sess=None):
         )
 
     # --- Upload contributions ---
-    pending = _main_mod._load_pending_uploads()
-    my_uploads = [
-        u
-        for u in pending.get("uploads", {}).values()
-        if u.get("uploader_email") == user.email or u.get("uploaded_by") == user.email
-    ]
+    uploads = _main_mod._load_pending_uploads().get("uploads", {}).values()
+    if scope:
+        my_uploads = [u for u in uploads if owns_upload(scope, user, u)]
+    else:
+        my_uploads = [
+            u for u in uploads if u.get("uploader_email") == user.email or u.get("uploaded_by") == user.email
+        ]
     my_uploads.sort(key=lambda u: u.get("submitted_at", ""), reverse=True)
 
     upload_rows = []
@@ -1522,7 +1548,7 @@ def get(request=None, sess=None):
                     ),
                     A(
                         "Compare Faces",
-                        href="/tools/compare",
+                        href=f"{nav_prefix}/tools/compare" if scope else "/tools/compare",
                         cls="px-4 py-2 bg-slate-700 text-white rounded-lg hover:bg-slate-600 text-sm",
                     ),
                     A(
@@ -1552,7 +1578,7 @@ def get(sess=None):
     Public activity feed showing recent identifications and contributions.
     Shows what's happening in the archive — motivates contributors.
     """
-    actions = _main_mod._load_activity_feed(limit=50)
+    actions = _contributions.public_activity() if archive_scope.current_scope() else _main_mod._load_activity_feed(limit=50)
 
     rows = []
     for a in actions:
@@ -1586,7 +1612,7 @@ def get(sess=None):
     return Title("Activity — Rhodesli"), Div(
         Div(
             H1("Recent Activity", cls="text-2xl font-bold text-white"),
-            A("Back to Archive", href="/", cls="text-sm text-indigo-400 hover:text-indigo-300"),
+            A("Back to Archive", href=f"{_contributions.prefix()}/", cls="text-sm text-indigo-400 hover:text-indigo-300"),
             cls="flex items-center justify-between mb-6",
         ),
         Div(*rows, cls="space-y-0"),

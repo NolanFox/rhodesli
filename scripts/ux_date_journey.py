@@ -349,6 +349,22 @@ def journey(page, out, phone, steps):
     chips = page.get_by_test_id("decade-pill").all_inner_texts()
     step("11-decades", chips == ["1900s (20)", "1910s (1)", "1920s (1)", "1930s (1)"], chips=chips)
 
+    visit("/photos?search_q=panel&decade=1930")
+    page.get_by_test_id("photo-search").fill("Ivory disk")
+    with page.expect_navigation(wait_until="load"):
+        page.locator('select[name="media_filter"]').select_option("front_only")
+    parsed = urlparse(page.url)
+    params = parse_qs(parsed.query)
+    step(
+        "12-pending-search",
+        parsed.path == ARCHIVE + "/photos"
+        and params.get("search_q") == ["Ivory disk"]
+        and params.get("decade") == ["1930"]
+        and params.get("media_filter") == ["front_only"]
+        and card_links() == [photo_path(61)],
+        cards=card_links(),
+    )
+
     for key, value in (("filter_collection", "Test Prints"), ("sort_by", "oldest"), ("media_filter", "front_only")):
         visit("/photos?search_q=Ivory%20disk")
         with page.expect_navigation(wait_until="load"):
