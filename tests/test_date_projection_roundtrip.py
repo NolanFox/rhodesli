@@ -172,3 +172,40 @@ def test_short_date_pages_continue_and_repeats_abort():
     execute.side_effect = [page("a"), page("a"), AssertionError("unbounded read")]
     with pytest.raises(ValueError, match="repeated"):
         db.load_photo_dates(store)
+
+
+@pytest.mark.parametrize("payload", [None, {}, "unavailable"])
+def test_non_list_read_aborts_before_any_date_upsert(payload, monkeypatch, caplog):
+    from unittest.mock import MagicMock
+
+    store = MagicMock()
+    monkeypatch.setattr(db, "get_supabase_client", lambda: store)
+    table = store.table.return_value
+    select = table.select.return_value
+    select.in_.return_value = select
+    select.order.return_value.range.return_value.execute.return_value = MagicMock(data=payload)
+    with pytest.raises(ConnectionError, match="Missing date label"):
+        db.load_photo_dates(store)
+    with pytest.raises(ConnectionError, match="Missing date label"):
+        db._write_photo_dates(store, [{"photo_id": "p", "date_taken": "1960"}])
+    assert db.load_date_labels_from_supabase() is None
+    db.sync_date_label("p", {"best_year_estimate": 1900})
+    assert "Missing date label query result" in caplog.text
+    assert db.sync_date_labels_batch([{"photo_id": "p", "best_year_estimate": 1900}]) == 0
+    table.upsert.assert_not_called()
+
+
+def test_unbounded_distinct_pages_raise_instead_of_publishing_partial_results(monkeypatch):
+    from unittest.mock import MagicMock
+
+    store = MagicMock()
+    table = store.table.return_value
+    query = table.select.return_value.order.return_value
+    monkeypatch.setattr(db, "_MAX_DATE_PAGES", 3)
+    query.range.return_value.execute.side_effect = [
+        MagicMock(data=[{"photo_id": str(i), "data": {"_photo_date": {"date_taken": "1950"}}}])
+        for i in range(3)
+    ] + [AssertionError("fourth read should be refused")]
+    with pytest.raises(ConnectionError, match="page limit"):
+        db.load_photo_dates(store)
+    assert query.range.return_value.execute.call_count == 3

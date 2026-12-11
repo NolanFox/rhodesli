@@ -29,3 +29,5 @@ This adds a date read during registry loading. Consumers that bypass these helpe
 ## Reproduce locally
 
 Use the offline command in [the original report](LOCAL_RESULTS.md) to run `local_probe.py`. The corrected backup, restore and date test modules passed 92 cases. An isolated in-memory substitution of the old unverified copy behavior made each of the truncation, altered-byte and missing-manifest controls fail.
+
+The final default-environment run (`env -u DATA_SOURCE`) passed 208 focused checks. The ordered query shares the original mock transport, so injected errors still reach the loader. A missing or non-list result blocks upserts, a repeated identifier stops pagination, and a 10,000-page limit catches a server returning endlessly distinct pages. Reaching the limit raises a read failure. The fast suite passed 4,852 with five known upload failures, 17 skips and one expected failure. The ML suite passed 784 with two skips. The offline full application run stopped while starting the browser test server.

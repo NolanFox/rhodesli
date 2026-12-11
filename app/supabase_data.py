@@ -965,6 +965,7 @@ def shadow_write_identities_batch(identities_list: list[dict], strict: bool = Fa
 # The photos table has no capture-date columns. Keep literal registry values
 # separate from the estimate in the existing per-photo date_labels.data JSONB.
 _PHOTO_DATE_KEY = "_photo_date"
+_MAX_DATE_PAGES = 10_000  # Fail explicitly if even a changing server never signals EOF.
 _PHOTO_DATE_FIELDS = ("date_taken", "date_taken_source", "exif_datetime", "exif_datetime_tag", "date_estimate")
 
 
@@ -973,7 +974,7 @@ def _date_documents(client, photo_ids=None):
     page_size = 1000
     offset = 0
     seen = set()
-    while True:
+    for _ in range(_MAX_DATE_PAGES):
         query = client.table("date_labels").select("photo_id, data")
         if photo_ids is not None and hasattr(query, "in_"):
             query = query.in_("photo_id", list(photo_ids))
@@ -1000,6 +1001,8 @@ def _date_documents(client, photo_ids=None):
                 continue
             yield photo_id, data
         offset += len(rows)
+    else:
+        raise ConnectionError("Date label page limit exceeded without a terminal read")
 
 
 def _photo_date_fields(photo):
