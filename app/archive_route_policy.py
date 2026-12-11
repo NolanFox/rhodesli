@@ -176,9 +176,6 @@ _allow(
 /api/notifications/count
 /api/onboarding/discover
 /api/proposed-matches
-/api/tree/data
-/api/tree/expand
-/api/tree/search
 /compare/pair
 /compare/result/{result_id}
 /connect
@@ -186,12 +183,10 @@ _allow(
 /discoveries
 /facecompare/result/{result_id}
 /identify/{person_a}/match/{person_b}
-/map
 /my-contributions
 /notifications
 /people/{identity_id}/similar
 /sitemap.xml
-/tree
 /upload
 /upload/status/{job_id}
 /uploads/facecompare/{filename:path}
@@ -339,3 +334,6 @@ _allow(
     "/compare",
     "/facecompare",
 )
+
+GRAPH_PATHS = frozenset({"/tree", "/map", "/api/tree/data", "/api/tree/search", "/api/tree/expand"})
+_allow("SCOPED_LIST", "GET", *GRAPH_PATHS)

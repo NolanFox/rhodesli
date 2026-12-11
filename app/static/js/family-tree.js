@@ -1384,6 +1384,13 @@
         });
     }
 
+    // D3 renders labels as text. Popup and search results use HTML strings.
+    function escapeHtml(value) {
+        var span = document.createElement("span");
+        span.textContent = value;
+        return span.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
     // --- Node Action Popup ---
     function showNodePopup(event, nodeData, nodeId) {
         var popup = document.getElementById("tree-node-popup");
@@ -1397,37 +1404,37 @@
 
         var html = '<div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #1e293b;margin-bottom:6px">';
         if (photoUrl) {
-            html += '<img src="' + photoUrl + '" style="width:56px;height:56px;border-radius:22%;object-fit:cover;border:3px solid ' + ringColor + '" />';
+            html += '<img src="' + escapeHtml(photoUrl) + '" style="width:56px;height:56px;border-radius:22%;object-fit:cover;border:3px solid ' + ringColor + '" />';
         } else {
-            html += '<div style="width:56px;height:56px;border-radius:22%;background:#1a2336;border:3px solid ' + ringColor + ';display:flex;align-items:center;justify-content:center;color:#4b5e7a;font-family:Georgia,serif;font-size:22px">' + (name[0] || "?").toUpperCase() + '</div>';
+            html += '<div style="width:56px;height:56px;border-radius:22%;background:#1a2336;border:3px solid ' + ringColor + ';display:flex;align-items:center;justify-content:center;color:#4b5e7a;font-family:Georgia,serif;font-size:22px">' + escapeHtml((name[0] || "?").toUpperCase()) + '</div>';
         }
-        html += '<div><span style="font-weight:600;color:#f1f5f9;font-size:16px;font-family:Georgia,serif;display:block">' + name + '</span>';
+        html += '<div><span style="font-weight:600;color:#f1f5f9;font-size:16px;font-family:Georgia,serif;display:block">' + escapeHtml(name) + '</span>';
         if (faceCount > 1) {
             html += '<span style="font-size:12px;color:#d4a574">' + faceCount + ' photos</span>';
         }
         var lifespan = nodeData.lifespan || "";
         if (lifespan) {
-            html += '<span style="font-size:11px;color:#8b9ab5;display:block;margin-top:2px">' + lifespan + '</span>';
+            html += '<span style="font-size:11px;color:#8b9ab5;display:block;margin-top:2px">' + escapeHtml(lifespan) + '</span>';
         }
         html += '</div></div>';
 
         // Always show View Profile and Focus Tree
         if (nodeData.identity_url)
-            html += '<a href="' + nodeData.identity_url + '">View Profile</a>';
-        html += '<button data-action="tree-focus" data-person-id="' + nodeId + '">Focus Tree Here</button>';
+            html += '<a href="' + escapeHtml(nodeData.identity_url) + '">View Profile</a>';
+        html += '<button data-action="tree-focus" data-person-id="' + escapeHtml(nodeId) + '">Focus Tree Here</button>';
 
         // Expand buttons — show when there's more to load
         var hasExpandOptions = false;
         if (nodeData["has_more_parents"]) {
-            html += '<button data-action="tree-expand" data-person-id="' + nodeId + '" data-direction="parents">\u25B2 Show Parents</button>';
+            html += '<button data-action="tree-expand" data-person-id="' + escapeHtml(nodeId) + '" data-direction="parents">\u25B2 Show Parents</button>';
             hasExpandOptions = true;
         }
         if (nodeData["has_more_children"]) {
-            html += '<button data-action="tree-expand" data-person-id="' + nodeId + '" data-direction="children">\u25BC Show Children</button>';
+            html += '<button data-action="tree-expand" data-person-id="' + escapeHtml(nodeId) + '" data-direction="children">\u25BC Show Children</button>';
             hasExpandOptions = true;
         }
         if (nodeData["has_more_siblings"]) {
-            html += '<button data-action="tree-expand" data-person-id="' + nodeId + '" data-direction="siblings">\u25C0 Show Siblings</button>';
+            html += '<button data-action="tree-expand" data-person-id="' + escapeHtml(nodeId) + '" data-direction="siblings">\u25C0 Show Siblings</button>';
             hasExpandOptions = true;
         }
         // If no expand options, show a hint
@@ -1522,8 +1529,8 @@
                         var html = "";
                         data.results.forEach(function(r) {
                             var badge = r.has_photo ? "Archive" : "GEDCOM";
-                            html += '<div class="result-item" data-person-id="' + r.id + '">'
-                                + '<span class="name">' + r.name + '</span> '
+                            html += '<div class="result-item" data-person-id="' + escapeHtml(r.id) + '">'
+                                + '<span class="name">' + escapeHtml(r.name) + '</span> '
                                 + '<span class="badge">(' + badge + ')</span></div>';
                         });
                         results.innerHTML = html;

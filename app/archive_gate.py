@@ -8,7 +8,7 @@ from starlette.responses import RedirectResponse, Response
 from starlette.routing import Match, Mount
 
 from app import archive_scope
-from app.archive_route_policy import POLICY
+from app.archive_route_policy import GRAPH_PATHS, POLICY
 
 
 def denied():
@@ -114,7 +114,7 @@ class ArchiveGate(BaseHTTPMiddleware):
                 return denied()
         elif scope.mode == "open":
             return await call_next(request)
-        elif scope.mode == "deny" and path == "/tools/search":
+        elif scope.mode == "deny" and (path == "/tools/search" or path in GRAPH_PATHS):
             return denied()
         elif scope.mode == "deny" and path in {"/timeline", "/api/timeline/more"}:
             pass  # Handlers render the empty state with this closed scope.
@@ -153,6 +153,14 @@ class ArchiveGate(BaseHTTPMiddleware):
                             return RedirectResponse(f"/c/{other}/person/{value}" + ("?" + qs if qs else ""), 302)
                     return denied()
             query = request.query_params.multi_items()
+            if path in GRAPH_PATHS:
+                # Traversal must not turn a merge or external genealogy reference into a local node.
+                local = scope.identity_ids()
+                for key, value in query:
+                    if key in {"person", "people", "person_id"} and value:
+                        ids = value.split(",") if key == "people" else [value]
+                        if any(item not in local or item.startswith("@") for item in ids):
+                            return denied()
             # FastHTML includes the incoming URL in page metadata. Remove foreign
             # values before rendering, preserving an explicit empty selection.
             if path in {"/", "/timeline", "/api/timeline/more"}:

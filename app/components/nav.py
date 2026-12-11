@@ -167,8 +167,8 @@ def _public_nav_links(active: str = "", user=None, community_slug: str | None = 
         # Tools
         A("Tree", href=f"{p}/tree", cls=_active if active == "tree" else _inactive),
         A("Connect", href=f"{p}/connect", cls=_active if active == "connect" else _inactive),
-        A("Compare", href="/tools/compare", cls=_active if active == "compare" else _inactive),
-        A("Estimate", href="/tools/estimate", cls=_active if active == "estimate" else _inactive),
+        A("Compare", href=f"{p}/tools/compare", cls=_active if active == "compare" else _inactive),
+        A("Estimate", href=f"{p}/tools/estimate", cls=_active if active == "estimate" else _inactive),
     ]
 
     # Help Identify CTA -- links to dedicated /help page

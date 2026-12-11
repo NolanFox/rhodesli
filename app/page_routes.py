@@ -8452,6 +8452,23 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     photo_reg = _main_mod.load_photo_registry()
     date_labels = _main_mod._load_date_labels()
 
+    scope = current_scope()
+    if scope:
+        from app.archive_tree import archive_people, mapped_photos, person_photos
+
+        allowed_people = archive_people(scope, registry)
+        locations = {
+            pid: loc
+            for pid, loc in mapped_photos(locations, scope).items()
+            if {"lat", "lng", "location_name"} <= loc.keys()
+            and isinstance(((_main_mod._photo_cache or {}).get(pid) or photo_reg._photos.get(pid, {})).get("collection", ""), str)
+        }
+        date_labels = mapped_photos(date_labels, scope)
+        if person:
+            if person not in allowed_people:
+                return Response(status_code=404)
+            person_photo_ids = person_photos(allowed_people[person], scope)
+
     # Build markers with photo data
     markers = []
     location_groups = {}  # group photos by location key for clustering
@@ -8467,7 +8484,10 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             if collection.lower() not in photo_collection.lower():
                 continue
 
-        if person:
+        if person and scope:
+            if photo_id not in person_photo_ids:
+                continue
+        elif person:
             photo_data = (_main_mod._photo_cache or {}).get(photo_id, {})
             if not photo_data:
                 photo_data = photo_reg._photos.get(photo_id, {})
@@ -8505,6 +8525,8 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
         if not photo_data:
             photo_data = photo_reg._photos.get(photo_id, {})
         photo_path = photo_data.get("path", photo_data.get("filename", ""))
+        if scope and not scope.media(f"photos/{_Path(photo_path).name}"):
+            photo_path = ""
         photo_url_val = _main_mod.storage.get_photo_url(photo_path) if photo_path else ""
 
         # Get date info
@@ -8534,7 +8556,7 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             }
         )
 
-    markers_json = json.dumps(markers)
+    markers_json = json.dumps(markers).replace("<", "\\u003c")
 
     # Build filter options
     all_collections = set()
@@ -8554,6 +8576,8 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     # People options
     all_people = []
     for ident in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED):
+        if scope and ident.get("identity_id") not in allowed_people:
+            continue
         if not ident.get("name", "").startswith("Unidentified"):
             all_people.append({"id": ident.get("identity_id", ""), "name": ensure_utf8_display(ident.get("name", ""))})
     all_people.sort(key=lambda x: x["name"].lower())
@@ -8575,10 +8599,10 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
     if collection:
         share_params.append(f"collection={quote(collection)}")
     if person:
-        share_params.append(f"person={person}")
+        share_params.append(f"person={quote(person)}")
     if decade:
-        share_params.append(f"decade={decade}")
-    share_url = "/map" + ("?" + "&".join(share_params) if share_params else "")
+        share_params.append(f"decade={quote(decade)}")
+    share_url = f"{nav_prefix}/map" + ("?" + "&".join(share_params) if share_params else "")
 
     # Summary text
     total_photos = sum(m["total"] for m in markers)
@@ -8634,20 +8658,28 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             }}
         }});
 
+        function escapeHtml(value) {{
+            var span = document.createElement("span");
+            span.textContent = value;
+            return span.innerHTML.replace(/"/g, "&quot;");
+        }}
+
         markers.forEach(function(m) {{
             var photosHtml = '';
             if (m.photos && m.photos.length > 0) {{
                 photosHtml = '<div class="photo-preview-grid">';
                 m.photos.forEach(function(p) {{
-                    photosHtml += '<img src="' + p.url + '" alt="" onclick="window.location.href=\\'__NAV_PREFIX__/photo/' + p.photo_id + '\\'" onerror="this.style.display=\\'none\\'">';
+                    var link = '__NAV_PREFIX__/photo/' + encodeURIComponent(p.photo_id);
+                    var preview = p.url ? '<img src="' + escapeHtml(p.url) + '" alt="View photo">' : 'View photo';
+                    photosHtml += '<a href="' + link + '">' + preview + '</a>';
                 }});
                 photosHtml += '</div>';
             }}
             var moreText = m.total > 8 ? '<div style="text-align:center;margin-top:6px;"><a href="__NAV_PREFIX__/photos?q=' + encodeURIComponent(m.name) + '" style="color:#818cf8;font-size:12px;">See all ' + m.total + ' photos &rarr;</a></div>' : '';
 
             var popupContent = '<div>' +
-                '<strong style="font-size:14px;">' + m.name + '</strong>' +
-                '<div style="color:#94a3b8;font-size:12px;margin-top:2px;">' + m.region + ' &middot; ' + m.count + ' photo' + (m.count !== 1 ? 's' : '') + '</div>' +
+                '<strong style="font-size:14px;">' + escapeHtml(m.name) + '</strong>' +
+                '<div style="color:#94a3b8;font-size:12px;margin-top:2px;">' + escapeHtml(m.region) + ' &middot; ' + m.count + ' photo' + (m.count !== 1 ? 's' : '') + '</div>' +
                 photosHtml + moreText +
                 '</div>';
 
@@ -8690,7 +8722,7 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
         Div(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{nav_prefix}/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
                 ),
@@ -8733,7 +8765,7 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
                             data_share_url=share_url,
                         ),
                         method="get",
-                        action="/map",
+                        action=f"{nav_prefix}/map",
                         cls="flex flex-wrap items-center gap-2",
                     ),
                     cls="mb-4",
@@ -10342,6 +10374,14 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
     if people_list and not person:
         person = people_list[0]
 
+    scope = current_scope()
+    if scope:
+        from app.archive_tree import archive_people
+
+        allowed_people = archive_people(scope, _main_mod.load_registry())
+        if (person and person not in allowed_people) or any(pid not in allowed_people for pid in people_list):
+            return Response(status_code=404)
+
     # Person name for title/OG
     person_name = ""
     if person:
@@ -10354,8 +10394,12 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
             pass
 
     community_prefix = _main_mod.community_url_prefix(community_slug)
+    tree_args = ", ".join(
+        json.dumps(value).replace("<", "\\u003c")
+        for value in (person, "false" if show_theory == "false" else "true", people_list, community_prefix)
+    )
     title_text = f"{person_name}'s Family Tree" if person_name else "Family Tree"
-    share_url = f"{community_prefix}/tree?person={person}" if person else f"{community_prefix}/tree"
+    share_url = f"{community_prefix}/tree?person={quote(person)}" if person else f"{community_prefix}/tree"
     nav_links = _main_mod._public_nav_links(active="tree", user=user, community_slug=community_slug)
 
     page_style = Style("""
@@ -10402,14 +10446,14 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
         Meta(property="og:title", content=f"{title_text} — Rhodesli"),
         Meta(
             property="og:description",
-            content="Explore the Rhodes-Capeluto family tree — generations of a Sephardic Jewish family from Rhodes.",
+            content="Explore family relationships in this archive.",
         ),
         Meta(property="og:url", content=f"{_main_mod.SITE_URL}{share_url}"),
         page_style,
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{community_prefix}/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
@@ -10501,10 +10545,10 @@ def get(person: str = "", show_theory: str = "true", photo_id: str = "", people:
             Div(id="tree-node-popup", cls="tree-node-popup hidden"),
             # family-chart library
             Script(src="https://d3js.org/d3.v7.min.js"),
-            Script(src="/static/js/family-tree.js?v=83a"),
+            Script(src="/static/js/family-tree.js?v=83b"),
             Script(f"""
                 document.addEventListener('DOMContentLoaded', function() {{
-                    window.initRhodesliTree('{person}', '{show_theory}', {json.dumps(people_list)}, '{community_prefix}');
+                    window.initRhodesliTree({tree_args});
                 }});
             """),
         ),
@@ -10825,7 +10869,8 @@ def _compute_shared_photos(person_ids, registry):
 
 
 def _make_tree_node(
-    pid, lookup, ptc, ctp, pts, included, crop_files, registry, shared_photos_map=None, nav_prefix: str = ""
+    pid, lookup, ptc, ctp, pts, included, crop_files, registry, shared_photos_map=None, nav_prefix: str = "",
+    *, visible_faces=None,
 ):
     """Create a single family-chart node with expansion indicators."""
     from rhodesli_ml.graph.relationship_graph import parse_gedcom_year, format_lifespan
@@ -10840,10 +10885,10 @@ def _make_tree_node(
     br = meta.get("birth_date") or meta.get("birth_year") or meta.get("birth_year_estimate") or ""
     dr = meta.get("death_date") or meta.get("death_year") or ""
     lifespan = format_lifespan(str(br) if br else None, str(dr) if dr else None)
-    avatar = ""
-    all_faces = []
+    all_faces = visible_faces or []
+    avatar = all_faces[0]["url"] if all_faces else ""
     try:
-        ri = registry.get_identity(pid)
+        ri = registry.get_identity(pid) if visible_faces is None else None
         if ri:
             fids = ri.get("anchor_ids", []) + ri.get("candidate_ids", [])
             for fid in fids:
@@ -11077,6 +11122,10 @@ def get(person_id: str = "", depth: int = 1, show_theory: str = "true", people: 
     group of people in the photo.
     """
     people_list = [p.strip() for p in people.split(",") if p.strip()] if people else []
+    if scope := current_scope():
+        from app.archive_tree import tree_response
+
+        return tree_response(scope, person_id, show_theory == "true", depth=depth, group=people_list)
     registry = _main_mod.load_registry()
     crop_files = _main_mod.get_crop_files()
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
@@ -11176,6 +11225,10 @@ def get(person_id: str = "", depth: int = 1, show_theory: str = "true", people: 
 @rt("/api/tree/expand")
 def get(person_id: str, direction: str = "parents", show_theory: str = "true", request=None):
     """Return additional tree nodes for expansion in a given direction."""
+    if scope := current_scope():
+        from app.archive_tree import tree_response
+
+        return tree_response(scope, person_id, show_theory == "true", direction=direction)
     registry = _main_mod.load_registry()
     crop_files = _main_mod.get_crop_files()
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
@@ -11230,6 +11283,10 @@ def get(q: str = ""):
     """Search all people (identities + GEDCOM) by name for tree type-ahead."""
     if not q or len(q) < 2:
         return JSONResponse({"results": []})
+    if scope := current_scope():
+        from app.archive_tree import search_people
+
+        return search_people(scope, q)
     lookup = _build_tree_person_lookup()
     q_lower = q.lower()
     results = []
