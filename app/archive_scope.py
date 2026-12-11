@@ -20,6 +20,19 @@ def invalidate():
         _generation += 1
 
 
+def database_required() -> bool:
+    """Only an explicitly local runtime without any conflicting database hint may be unscoped."""
+    from app import main
+
+    # main defaults to postgres even when DATA_SOURCE is absent. A runtime
+    # override can choose local JSON, but disagreement always requires scope.
+    return (
+        main.DATA_SOURCE != "json"
+        or os.environ.get("DATA_SOURCE", main.DATA_SOURCE) != "json"
+        or any(os.getenv(key) for key in ("SUPABASE_URL", "RHODESLI_FIXTURE_DIR", "DATABASE_URL"))
+    )
+
+
 def current_scope():
     return _active.get()
 
@@ -171,9 +184,8 @@ class ArchiveScope:
         if self.mode != "scoped" or not self.event_setup:
             return False
         from app import main
-        from app.browse_routes import _scope_is_configured
 
-        return main.is_auth_enabled() or (main.DATA_SOURCE == "json" and not _scope_is_configured())
+        return main.is_auth_enabled() or not database_required()
 
     def event_creator(self, email):
         """Qualify the actor in life_events.created_by (TEXT) in the draft's own insert.

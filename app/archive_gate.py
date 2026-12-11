@@ -132,10 +132,9 @@ class ArchiveGate(BaseHTTPMiddleware):
             pass  # Handlers render the empty state with this closed scope.
         elif scope.mode == "deny" and category == "SCOPED_LIST":
             if path in {"/collections", "/collection/{slug}"} and scope.ids:
-                from app.browse_routes import _scope_is_configured
                 from app.supabase_data import get_supabase_client
 
-                if not _scope_is_configured() and get_supabase_client() is None:
+                if not archive_scope.database_required() and get_supabase_client() is None:
                     from core import storage
 
                     with storage.media_scope(scope):

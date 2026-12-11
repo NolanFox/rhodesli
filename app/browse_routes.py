@@ -21,6 +21,7 @@ from core import storage
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
+from app.archive_scope import database_required as _scope_is_configured
 from app.components.nav import FilterLinks
 from app.utils import make_css_id, photo_url
 
@@ -242,14 +243,6 @@ def _collection_from_slug(slug: str, collections: dict) -> str:
         if _collection_slug(name) == slug:
             return name
     return ""
-
-
-def _scope_is_configured() -> bool:
-    """True when a real or fixture database is configured, so community scoping must work."""
-    return bool(
-        os.environ.get("SUPABASE_URL") or os.environ.get("RHODESLI_FIXTURE_DIR")
-        or os.environ.get("DATABASE_URL") or os.environ.get("DATA_SOURCE") != "json"
-    )
 
 
 def _resolve_community(request) -> dict | None:
