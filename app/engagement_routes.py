@@ -20,6 +20,7 @@ from app.main import rt
 
 import app.main as _main_mod
 from app import archive_contributions as _contributions, archive_scope
+from app.archive_gate import denied
 
 logger = logging.getLogger(__name__)
 
@@ -672,7 +673,7 @@ def _photo_metadata_display(photo: dict):
     return Div(*items, cls="mt-2 space-y-0.5")
 
 
-def _photo_annotations_section(photo_id: str, is_admin: bool = False):
+def _photo_annotations_section(photo_id: str, is_admin: bool = False, *, expanded: bool = False):
     """
     AN-002–AN-006: Show approved photo annotations and a form to add new ones.
     Displays captions, dates, locations, stories, source attributions.
@@ -682,21 +683,9 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
     except Exception:
         annotations = {"annotations": {}}
 
-    # Get approved annotations for this photo
-    photo_anns = [
-        ann
-        for ann in _contributions.visible_rows(annotations)
-        if ann.get("target_type") == "photo" and ann.get("target_id") == photo_id and ann.get("status") == "approved"
-    ]
-
-    # Also get pending count for admin badge (includes guest submissions)
-    pending_count = sum(
-        1
-        for ann in _contributions.visible_rows(annotations)
-        if ann.get("target_type") == "photo"
-        and ann.get("target_id") == photo_id
-        and ann.get("status") in ("pending", "pending_unverified")
-    )
+    rows = _contributions.visible_rows(annotations, target_type="photo", target_id=photo_id)
+    photo_anns = [ann for ann in rows if _contributions.approved(ann)]
+    pending_count = sum(ann.get("status") in ("pending", "pending_unverified") for ann in rows)
 
     # Display approved annotations grouped by type
     type_labels = {
@@ -707,8 +696,8 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
         "source": "Source",
     }
     ann_items = []
-    for ann in sorted(photo_anns, key=lambda a: a.get("submitted_at", "")):
-        label = type_labels.get(ann["type"], ann["type"].title())
+    for ann in sorted(photo_anns, key=lambda a: str(a.get("submitted_at") or "")):
+        label = type_labels[ann["type"]]
         ann_items.append(
             Div(
                 Span(f"{label}: ", cls="text-slate-400 text-xs font-medium"),
@@ -717,10 +706,14 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
             )
         )
 
-    # Annotation submission form (available to any logged-in user)
+    action = f"{_contributions.prefix()}/api/annotations/submit"
     form = Div(
         Details(
-            Summary("Add annotation", cls="text-xs text-indigo-400 hover:text-indigo-300 cursor-pointer"),
+            Summary(
+                "Share what you know about this photo" if expanded else "Add annotation",
+                cls="text-sm text-indigo-300 hover:text-indigo-200 cursor-pointer",
+            ),
+            P("Share a detail or story about this photo for review.", cls="mt-2 text-sm text-slate-300"),
             Form(
                 Input(type="hidden", name="target_type", value="photo"),
                 Input(type="hidden", name="target_id", value=photo_id),
@@ -732,15 +725,17 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
                         Option("Story", value="story"),
                         Option("Source/Donor", value="source"),
                         name="annotation_type",
-                        cls="bg-slate-700 text-white text-xs rounded px-2 py-1 w-full",
+                        aria_label="Type of contribution",
+                        cls="bg-slate-700 text-white text-sm rounded px-2 py-2 w-full",
                     ),
                     cls="mt-2",
                 ),
                 Div(
                     Textarea(
                         name="value",
-                        placeholder="Enter annotation...",
-                        cls="bg-slate-700 text-white text-xs rounded px-2 py-1 w-full h-16 resize-none",
+                        aria_label="Photo detail or story",
+                        placeholder="What do you remember about this photo?",
+                        cls="bg-slate-700 text-white text-sm rounded px-2 py-2 w-full h-24",
                         required=True,
                     ),
                     cls="mt-1",
@@ -751,20 +746,25 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False):
                         Option("Likely", value="likely", selected=True),
                         Option("Guess", value="guess"),
                         name="confidence",
-                        cls="bg-slate-700 text-white text-xs rounded px-2 py-1",
+                        aria_label="How certain are you?",
+                        cls="bg-slate-700 text-white text-sm rounded px-2 py-2",
                     ),
                     Button(
-                        "Submit",
+                        "Send for review",
                         type="submit",
-                        cls="bg-indigo-600 hover:bg-indigo-500 text-white text-xs px-3 py-1 rounded",
+                        cls="bg-indigo-600 hover:bg-indigo-500 text-white text-sm min-h-[44px] px-3 py-2 rounded",
                     ),
                     cls="mt-1 flex gap-2 items-center",
                 ),
-                hx_post=f"{_contributions.prefix()}/api/annotations/submit",
-                hx_target=f"#photo-annotations-{photo_id}",
+                action=action,
+                method="post",
+                hx_post=action,
+                hx_target="this",
+                hx_disabled_elt="find button",
                 hx_swap="outerHTML",
                 cls="mt-2",
             ),
+            open=expanded,
             cls="mt-2",
         ),
         cls="mt-2",
@@ -905,23 +905,14 @@ def _identity_annotations_section(identity_id: str, is_admin: bool = False):
     except Exception:
         annotations = {"annotations": {}}
 
-    # Get approved annotations for this identity
+    rows = _contributions.visible_rows(annotations, target_type="identity", target_id=identity_id)
+    scoped = archive_scope.current_scope() is not None
     identity_anns = [
         ann
-        for ann in _contributions.visible_rows(annotations)
-        if ann.get("target_type") == "identity"
-        and ann.get("target_id") == identity_id
-        and ann.get("status") == "approved"
+        for ann in rows
+        if ann.get("status") == "approved" and (not scoped or _contributions.approved(ann))
     ]
-
-    # Pending count for admin badge (includes guest submissions)
-    pending_count = sum(
-        1
-        for ann in _contributions.visible_rows(annotations)
-        if ann.get("target_type") == "identity"
-        and ann.get("target_id") == identity_id
-        and ann.get("status") in ("pending", "pending_unverified")
-    )
+    pending_count = sum(ann.get("status") in ("pending", "pending_unverified") for ann in rows)
 
     # Display approved annotations grouped by type
     type_labels = {
@@ -932,7 +923,7 @@ def _identity_annotations_section(identity_id: str, is_admin: bool = False):
         "caption": "Caption",
     }
     ann_items = []
-    for ann in sorted(identity_anns, key=lambda a: a.get("submitted_at", "")):
+    for ann in sorted(identity_anns, key=lambda a: str(a.get("submitted_at") or "")):
         label = type_labels.get(ann["type"], ann["type"].title())
         ann_items.append(
             Div(
@@ -985,7 +976,7 @@ def _identity_annotations_section(identity_id: str, is_admin: bool = False):
                     cls="mt-1 flex gap-2 items-center",
                 ),
                 hx_post=f"{_contributions.prefix()}/api/annotations/submit",
-                hx_target=f"#identity-annotations-{identity_id}",
+                hx_target="this",
                 hx_swap="outerHTML",
                 cls="mt-2",
             ),
@@ -1089,6 +1080,7 @@ def post(
     confidence: str = "likely",
     reason: str = "",
     sess=None,
+    request=None,
 ):
     """
     Submit an annotation. Saves directly for all users — no modal interruption.
@@ -1103,72 +1095,45 @@ def post(
             headers={"HX-Reswap": "beforeend", "HX-Retarget": "#toast-container"},
         )
 
-    user = _main_mod.get_current_user(sess) if sess is not None else None
+    scoped = archive_scope.current_scope() is not None
+    auth_enabled = _main_mod.is_auth_enabled()
+    user = _main_mod.get_current_user(sess) if sess is not None and (auth_enabled or not scoped) else None
 
     ann_id = str(uuid.uuid4())
 
-    # Determine status and submitter based on auth state
+    # Local preview privileges never verify an anonymous archive visitor.
     if user:
         submitted_by = user.email
         status = "pending"
-    elif _main_mod.is_auth_enabled():
+    elif auth_enabled or scoped:
         submitted_by = "anonymous"
         status = "pending_unverified"
     else:
         submitted_by = "local_dev"
         status = "pending"
 
-    annotations = _main_mod._load_annotations()
+    proposal = {
+        **_contributions.provenance(),
+        "annotation_id": ann_id,
+        "type": annotation_type,
+        "target_type": target_type,
+        "target_id": target_id,
+        "value": value.strip(),
+        "confidence": confidence,
+        "reason": reason.strip() if reason else "",
+        "submitted_by": submitted_by,
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+        "reviewed_by": None,
+        "reviewed_at": None,
+        "confirmations": [],
+    }
+    if not _save_proposal(request, proposal, deduplicate=True):
+        return denied()
 
-    # Dedup: check for existing annotation with same target + value + type (still pending)
-    existing_ann = None
-    for existing in annotations["annotations"].values():
-        if (
-            existing.get("target_type") == target_type
-            and all(existing.get(k) == v for k, v in _contributions.provenance().items())
-            and existing.get("target_id") == target_id
-            and existing.get("type") == annotation_type
-            and existing.get("value", "").strip().lower() == value.strip().lower()
-            and existing.get("status") in ("pending", "pending_unverified")
-        ):
-            existing_ann = existing
-            break
-
-    if existing_ann:
-        # Add a confirmation to the existing annotation instead of creating a new one
-        if "confirmations" not in existing_ann:
-            existing_ann["confirmations"] = []
-        # Prevent same user from confirming twice
-        already_confirmed = any(c.get("by") == submitted_by for c in existing_ann["confirmations"])
-        # Also check if they are the original submitter
-        is_original_submitter = existing_ann.get("submitted_by") == submitted_by
-        if not already_confirmed and not is_original_submitter:
-            existing_ann["confirmations"].append(
-                {
-                    "by": submitted_by,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-        ann_id = existing_ann["annotation_id"]
-        _save_proposal(annotations, ann_id)
-    else:
-        annotations["annotations"][ann_id] = {
-            **_contributions.provenance(),
-            "annotation_id": ann_id,
-            "type": annotation_type,
-            "target_type": target_type,  # "identity" or "photo"
-            "target_id": target_id,
-            "value": value.strip(),
-            "confidence": confidence,
-            "reason": reason.strip() if reason else "",
-            "submitted_by": submitted_by,
-            "submitted_at": datetime.now(timezone.utc).isoformat(),
-            "status": status,
-            "reviewed_by": None,
-            "reviewed_at": None,
-            "confirmations": [],
-        }
-        _save_proposal(annotations, ann_id)
+    if scoped:
+        # Standalone pages and modal fragments do not all have a toast container.
+        return P("Thank you. Your contribution is pending review.", role="status", cls="text-sm text-emerald-300")
 
     # If submitted from face tag dropdown, return inline confirmation + OOB toast
     if reason and reason.startswith("face_tag:") and annotation_type == "name_suggestion":
@@ -1196,11 +1161,47 @@ def post(
     )
 
 
-def _save_proposal(annotations, ann_id):
-    if "community_id" in annotations["annotations"][ann_id]:
-        _main_mod._save_annotations(annotations, changed_id=ann_id)
-    else:
-        _main_mod._save_annotations(annotations)
+def _record_confirmation(rows, proposal):
+    """Return the key of a matching pending row in this archive, if any."""
+    for key, row in rows.items():
+        if (
+            not isinstance(row, dict)
+            or row.get("status") not in ("pending", "pending_unverified")
+            or row.get("annotation_id") != key
+            or not all(row.get(k) == proposal[k] for k in ("target_type", "target_id", "type"))
+            or any(row.get(k) != proposal.get(k) for k in ("community_id", "community_slug"))
+            or not isinstance(row.get("value"), str)
+            or row["value"].strip().lower() != proposal["value"].lower()
+        ):
+            continue
+        confirmations = row.setdefault("confirmations", [])
+        author = proposal["submitted_by"]
+        if row.get("submitted_by") != author and not any(c.get("by") == author for c in confirmations):
+            confirmations.append({"by": author, "timestamp": proposal["submitted_at"]})
+        return key
+    return None
+
+
+def _save_proposal(request, proposal, *, deduplicate=False, scope=None):
+    """Recheck after the potentially slow read and before touching even a cached row."""
+    scope = scope or archive_scope.current_scope()
+    annotations = _main_mod._load_annotations()
+    with archive_scope.mutation_scope(request, target_scope=scope) as authorized:
+        if not authorized:
+            return False
+        if scope is not None and scope.mode != "open":
+            if not _contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
+                return False
+        rows = annotations["annotations"]
+        ann_id = _record_confirmation(rows, proposal) if deduplicate else None
+        if ann_id is None:
+            ann_id = proposal["annotation_id"]
+            rows[ann_id] = proposal
+        if "community_id" in proposal:
+            _main_mod._save_annotations(annotations, changed_id=ann_id)
+        else:
+            _main_mod._save_annotations(annotations)
+        return True
 
 
 def _submit_pending_annotation(sess, user, request=None) -> bool:
@@ -1216,8 +1217,7 @@ def _submit_pending_annotation(sess, user, request=None) -> bool:
 
     ann_id = str(uuid.uuid4())
 
-    annotations = _main_mod._load_annotations()
-    annotations["annotations"][ann_id] = {
+    proposal = {
         **_contributions.provenance(scope),
         "annotation_id": ann_id,
         "type": pending.get("annotation_type", "name_suggestion"),
@@ -1232,14 +1232,20 @@ def _submit_pending_annotation(sess, user, request=None) -> bool:
         "reviewed_by": None,
         "reviewed_at": None,
     }
-    _save_proposal(annotations, ann_id)
-    del sess["pending_annotation"]
-    return True
+    saved = _save_proposal(request, proposal, scope=scope)
+    sess.pop("pending_annotation", None)
+    return saved
 
 
 @rt("/api/annotations/guest-submit")
 def post(
-    target_type: str, target_id: str, annotation_type: str, value: str, confidence: str = "likely", reason: str = ""
+    target_type: str,
+    target_id: str,
+    annotation_type: str,
+    value: str,
+    confidence: str = "likely",
+    reason: str = "",
+    request=None,
 ):
     """Save an annotation as anonymous guest. No auth required."""
     if not value or not value.strip():
@@ -1251,8 +1257,7 @@ def post(
 
     ann_id = str(uuid.uuid4())
 
-    annotations = _main_mod._load_annotations()
-    annotations["annotations"][ann_id] = {
+    proposal = {
         **_contributions.provenance(),
         "annotation_id": ann_id,
         "type": annotation_type,
@@ -1267,7 +1272,8 @@ def post(
         "reviewed_by": None,
         "reviewed_at": None,
     }
-    _save_proposal(annotations, ann_id)
+    if not _save_proposal(request, proposal):
+        return denied()
 
     # Clear the modal and show toast
     return Response(
@@ -1391,13 +1397,14 @@ def post(
 
 
 @rt("/api/annotations/login-and-submit")
-async def post(email: str, password: str, sess):
+async def post(email: str, password: str, sess, request=None):
     """Authenticate and submit the stashed annotation."""
     user, error = await _main_mod.login_with_supabase(email, password)
     if error:
         return error
     sess["auth"] = user
-    _main_mod._submit_pending_annotation(sess, user)
+    if not _main_mod._submit_pending_annotation(sess, user, request=request):
+        return denied()
     return Response("", headers={"HX-Refresh": "true"})
 
 

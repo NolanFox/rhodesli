@@ -12,6 +12,13 @@ from contextlib import contextmanager
 _active = ContextVar("archive_scope", default=None)
 publication_lock = RLock()
 _generation = 0
+_DATABASE_HINTS = (
+    "DATABASE_URL",
+    "RHODESLI_FIXTURE_DIR",
+    "SUPABASE_URL",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+)
 
 
 def invalidate():
@@ -21,16 +28,25 @@ def invalidate():
 
 
 def database_required() -> bool:
-    """Only an explicitly local runtime without any conflicting database hint may be unscoped."""
-    from app import main
+    """Allow unscoped reads only for an unambiguous local JSON runtime."""
+    from app import auth, main, supabase_data
 
-    # main defaults to postgres even when DATA_SOURCE is absent. A runtime
-    # override can choose local JSON, but disagreement always requires scope.
-    return (
+    # An empty setting still indicates partial configuration. Auth also
+    # retains its import-time settings after an environment change.
+    if (
         main.DATA_SOURCE != "json"
         or os.environ.get("DATA_SOURCE", main.DATA_SOURCE) != "json"
-        or any(os.getenv(key) for key in ("SUPABASE_URL", "RHODESLI_FIXTURE_DIR", "DATABASE_URL"))
-    )
+        or any(key in os.environ for key in _DATABASE_HINTS)
+        or any(key.startswith("RAILWAY_") for key in os.environ)
+        or auth.SUPABASE_URL != ""
+        or auth.SUPABASE_ANON_KEY != ""
+    ):
+        return True
+    try:
+        return supabase_data.get_supabase_client() is not None
+    except Exception:
+        # A failed client lookup cannot establish that the archive is local.
+        return True
 
 
 def current_scope():
@@ -38,13 +54,44 @@ def current_scope():
 
 
 @contextmanager
-def write_access(*photo_ids):
-    """Recheck the request snapshot while excluding local invalidation through publication."""
+def mutation_scope(request=None, *, target_scope=None, photos=(), identities=(), event_id=None):
+    """Serialize the final ownership check and synchronous publication in this process.
+
+    Never hold this lock across an await. A fresh link map is decisive for event
+    writes because another request can change those links without rebuilding
+    the photo registry. Cross-process isolation still requires a store transaction.
+    """
+    scope = target_scope or current_scope()
+    if scope is None and request is not None:
+        scope = scope_for(request)
+    if scope is None or scope.mode == "open":
+        yield True  # Unscoped local JSON or a non-request caller.
+        return
     with publication_lock:
-        scope = current_scope()
-        yield scope is None or (
-            scope.generation == _generation and all(scope.photo(pid) for pid in photo_ids)
+        from app.archive_visibility import visible
+
+        allowed = (
+            scope.mode == "scoped" and scope.generation == _generation
+            and visible(scope.community, getattr(scope, "viewer", None), "")
         )
+        if allowed and event_id is not None:
+            scope.__dict__.pop("links", None)
+            from app.event_routes import get_event
+
+            event = get_event(event_id)
+            allowed = bool(
+                event and event.get("id") == event_id and scope.event(event_id, admin=True, row=event)
+            )
+        yield (
+            allowed
+            and all(scope.photo(pid) for pid in photos)
+            and all(scope.identity(iid) for iid in identities)
+            and scope.generation == _generation
+        )
+
+
+def write_access(*photo_ids):
+    return mutation_scope(photos=photo_ids)
 
 
 def _published():

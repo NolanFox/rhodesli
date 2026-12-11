@@ -59,8 +59,8 @@ def main():
         sys.exit(1)
 
     # Get community IDs
-    rhodes = sb.table("communities").select("id").eq("slug", "rhodes").execute()
-    fox = sb.table("communities").select("id").eq("slug", "fox-family").execute()
+    rhodes = sb.table("communities").select("id,privacy").eq("slug", "rhodes").execute()
+    fox = sb.table("communities").select("id,privacy").eq("slug", "fox-family").execute()
 
     if not rhodes.data:
         print("ERROR: Rhodes community not found")

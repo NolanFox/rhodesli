@@ -22,20 +22,50 @@ def provenance(scope=None):
     return {"community_id": scope.community["id"], "community_slug": scope.community["slug"]}
 
 
+def story_target(scope, person_id):
+    """A public person story needs a named, confirmed profile and an anchor in this archive."""
+    from app import main
+    from core.registry import IdentityState
+
+    try:
+        registry = main.load_registry()
+        person = registry.get_identity(person_id)
+        name = person.get("name")
+        return (
+            person.get("identity_id") == person_id
+            and not person.get("merged_into")
+            and person.get("state") == IdentityState.CONFIRMED.value
+            and isinstance(name, str)
+            and bool(name.strip())
+            and not name.strip().startswith("Unidentified")
+            and any(scope.face(fid) for fid in registry.get_anchor_face_ids(person_id))
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
+        return False
+
+
 def belongs(scope, row):
+    if not isinstance(row, dict):
+        return False
     if not scope or scope.mode == "open":
         return True
-    if scope.mode != "scoped" or not isinstance(row, dict):
+    if scope.mode != "scoped":
         return False
     for key, required in provenance(scope).items():
-        if key in row and row[key] != required:
+        if not isinstance(required, str) or not required.strip() or (key in row and row[key] != required):
             return False
     target, kind = row.get("target_id"), row.get("target_type")
     if not isinstance(target, str) or not target:
         return False
     if kind == "photo":
         return scope.photo(target)
-    return kind == "identity" and target in scope.identity_ids()
+    # An identity may span several archives. A face establishes visibility of
+    # the person, never the origin of a contribution about that person.
+    if kind != "identity" or "community_id" not in row or target not in scope.identity_ids():
+        return False
+    if row.get("type") == "story" or row.get("annotation_type") == "story":
+        return story_target(scope, target)
+    return True
 
 
 def pending_allowed(scope, row):
@@ -85,9 +115,28 @@ def original_scope(request, pending):
     return scope if pending_allowed(scope, pending) else None
 
 
-def visible_rows(data):
+def visible_rows(data, *, target_type=None, target_id=None):
     scope = archive_scope.current_scope()
-    return [row for row in data.get("annotations", {}).values() if belongs(scope, row)]
+    return [
+        row
+        for row in data.get("annotations", {}).values()
+        if isinstance(row, dict)
+        and (target_type is None or row.get("target_type") == target_type)
+        and (target_id is None or row.get("target_id") == target_id)
+        and belongs(scope, row)
+    ]
+
+
+def approved(row):
+    """Public notes have a supported type and plain text, never structured review data."""
+    return (
+        row.get("status") == "approved"
+        and isinstance(row.get("target_type"), str)
+        and isinstance(row.get("type"), str)
+        and row["type"] in ALLOWED_TYPES.get(row["target_type"], ())
+        and isinstance(row.get("value"), str)
+        and bool(row["value"].strip())
+    )
 
 
 def public_activity():
@@ -95,13 +144,14 @@ def public_activity():
 
     entries = []
     for row in visible_rows(main._load_annotations()):
-        if row.get("status") != "approved" or row.get("type") not in ALLOWED_TYPES.get(row.get("target_type"), ()):
+        if not approved(row):
             continue
+        timestamp = row.get("reviewed_at") or row.get("submitted_at")
         entries.append(
             {
                 "type": "annotation_approved",
                 "description": f"{row['type'].capitalize()} approved — {row.get('value', '')}",
-                "timestamp": row.get("reviewed_at") or row.get("submitted_at") or "",
+                "timestamp": timestamp if isinstance(timestamp, str) else "",
             }
         )
     return sorted(entries, key=lambda item: item["timestamp"], reverse=True)[:50]

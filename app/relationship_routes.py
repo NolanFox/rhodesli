@@ -1478,12 +1478,17 @@ async def post(photo_id: str, sess=None):
         "status": "confirmed",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    log = _main_mod._load_corrections_log()
-    log["corrections"].append(correction_entry)
-    _main_mod._save_corrections_log(log)
+    from app.archive_scope import mutation_scope
 
-    # Update in-memory label
-    label["source"] = "human"
+    with mutation_scope(photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        log = _main_mod._load_corrections_log()
+        log["corrections"].append(correction_entry)
+        _main_mod._save_corrections_log(log)
+
+        # Update in-memory label
+        label["source"] = "human"
 
     return Div(
         Span("\u2713 Confirmed", cls="text-emerald-400 text-sm"),

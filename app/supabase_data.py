@@ -743,6 +743,27 @@ def shadow_write_identity(identity_data: dict, strict: bool = False) -> None:
             raise
 
 
+def write_photo_metadata_batch(changes: dict[str, dict]) -> None:
+    """Upsert only selected photo metadata. Keep failures visible to the caller."""
+    client = get_supabase_client()
+    if not client:
+        raise ConnectionError("Supabase client not available for photo metadata write")
+
+    # The insert side of upsert requires path. Group equal column sets so an
+    # optional field on one photo never clears it on another in the batch.
+    groups = {}
+    for pid, fields in changes.items():
+        row = {"photo_id": pid, "path": fields["path"]}
+        for key in ("collection", "source", "source_url", "back_image", "back_transcription"):
+            if key in fields:
+                row[key] = fields[key]
+        groups.setdefault(tuple(row), []).append(row)
+
+    for rows in groups.values():
+        for start in range(0, len(rows), 100):
+            client.table("photos").upsert(rows[start : start + 100]).execute()
+
+
 def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> int:
     """Shadow-write a batch of photos to Supabase. Returns count written.
 
@@ -1590,6 +1611,24 @@ def _default_rhodes_community() -> dict:
     }
 
 
+def _community_row(client, row: dict) -> dict | None:
+    """Only local fixture rows may inherit the public schema default.
+
+    Normalize the decoded response before any caller can apply a missing-key
+    default. An omitted database column has the same deny-by-default meaning
+    as an explicit NULL. Preserve every explicit value for the access check.
+    """
+    if not isinstance(row, dict):
+        return None
+    if "privacy" not in row:
+        if getattr(client, "is_fixture", False) is True:
+            row["privacy"] = "public"
+        else:
+            logger.warning("Community response omitted privacy")
+            row["privacy"] = None
+    return row
+
+
 def load_communities() -> list | None:
     """Load all communities from Supabase. Returns list of dicts or None."""
     sb = get_supabase_client()
@@ -1598,7 +1637,10 @@ def load_communities() -> list | None:
 
     try:
         result = sb.table("communities").select("*").order("created_at").execute()
-        return result.data or []
+        if not isinstance(result.data, list):
+            return None
+        rows = [_community_row(sb, row) for row in result.data]
+        return rows if all(row is not None for row in rows) else None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase communities load failed: {e}")
         return None
@@ -1610,45 +1652,36 @@ def get_community_by_slug(slug: str) -> dict | None:
 
     global _community_cache, _community_cache_ts
 
-    now = time.time()
-    if now - _community_cache_ts < _COMMUNITY_CACHE_TTL and slug in _community_cache:
-        return _community_cache[slug]
-
     sb = get_supabase_client()
     if not sb:
-        if slug == "rhodes":
-            community = _default_rhodes_community()
-            _community_cache[slug] = community
-            _community_cache_ts = now
-            return community
-        # Only cache a non-rhodes miss when Supabase is genuinely UNCONFIGURED
-        # (local dev). If it is configured but the client is transiently
-        # unavailable (init failure), do NOT cache None — that would take a real
-        # archive offline for the full TTL (Fable fix-audit P2-2, Lesson 151).
-        import os as _os
+        from app.archive_scope import database_required
 
-        if not _os.getenv("SUPABASE_URL"):
-            _community_cache[slug] = None
-            _community_cache_ts = now
-        return None
+        # Never publish the synthetic default into the database lookup cache.
+        return _default_rhodes_community() if slug == "rhodes" and not database_required() else None
 
+    now = time.time()
+    if now - _community_cache_ts < _COMMUNITY_CACHE_TTL and slug in _community_cache:
+        cached = _community_cache[slug]
+        if not isinstance(cached, dict) or "privacy" not in cached:
+            return None
+        # A previously public row is never evidence of present visibility.
+        # Refresh successful lookups, retaining the negative-cache behavior.
+
+    # A later refresh of another slug advances the shared cache timestamp.
+    # It must not revive an expired row after a failed or incomplete read.
+    _community_cache.pop(slug, None)
     try:
         result = sb.table("communities").select("*").eq("slug", slug).limit(1).execute()
-        if result.data:
-            community = result.data[0]
-            _community_cache[slug] = community
-            _community_cache_ts = now
-            return community
-        _community_cache[slug] = None
+        if not isinstance(result.data, list):
+            return None
+        row = _community_row(sb, result.data[0]) if result.data else None
+        if result.data and (row is None or row["privacy"] is None):
+            return row  # Retry unknown privacy on the next lookup.
+        _community_cache[slug] = row
         _community_cache_ts = now
-        return None
+        return row
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase community lookup failed for '{slug}': {e}")
-        if slug == "rhodes":
-            community = _default_rhodes_community()
-            _community_cache[slug] = community
-            _community_cache_ts = now
-            return community
         return None
 
 
@@ -1735,7 +1768,7 @@ def create_community(data: dict) -> dict | None:
         if result.data:
             logger.info(f"Created community: {data.get('slug')}")
             _invalidate_community_cache()
-            return result.data[0]
+            return _community_row(sb, result.data[0])
         return None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase community create failed: {e}")
@@ -1760,7 +1793,7 @@ def create_personal_archive(user_id: str, email: str) -> dict | None:
         # Idempotency check
         existing = sb.table("communities").select("*").eq("owner_id", user_id).eq("is_personal", True).execute()
         if existing.data:
-            return existing.data[0]
+            return _community_row(sb, existing.data[0])
 
         # Create personal archive
         result = (
@@ -1783,7 +1816,7 @@ def create_personal_archive(user_id: str, email: str) -> dict | None:
 
         if result.data:
             _invalidate_community_cache()
-            return result.data[0]
+            return _community_row(sb, result.data[0])
         return None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Failed to create personal archive for {email}: {e}")
@@ -1801,7 +1834,7 @@ def update_community(community_id: str, data: dict) -> dict | None:
         if result.data:
             logger.info(f"Updated community: {community_id}")
             _invalidate_community_cache()
-            return result.data[0]
+            return _community_row(sb, result.data[0])
         return None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase community update failed: {e}")

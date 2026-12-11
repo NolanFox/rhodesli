@@ -3263,8 +3263,13 @@ def post(identity_id: str, name: str = "", sess=None, request=None):
         )
 
     try:
-        previous_name = registry.rename_identity(identity_id, name, user_source="web")
-        _main_mod.save_registry(registry, changed_ids={identity_id})
+        from app.archive_scope import mutation_scope
+
+        with mutation_scope(identities=(identity_id,)) as permitted:
+            if not permitted:
+                return Response(status_code=404)
+            previous_name = registry.rename_identity(identity_id, name, user_source="web")
+            _main_mod.save_registry(registry, changed_ids={identity_id})
         user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
         _main_mod.log_user_action(
             "RENAME_IDENTITY",
@@ -3377,8 +3382,13 @@ def post(identity_id: str, text: str = "", sess=None, request=None):
 
     try:
         registry = _main_mod.load_registry()
-        registry.add_note(identity_id, text, author=user_email)
-        _main_mod.save_registry(registry, changed_ids={identity_id})
+        from app.archive_scope import mutation_scope
+
+        with mutation_scope(identities=(identity_id,)) as permitted:
+            if not permitted:
+                return Response(status_code=404)
+            registry.add_note(identity_id, text, author=user_email)
+            _main_mod.save_registry(registry, changed_ids={identity_id})
     except KeyError:
         return _main_mod.toast("Identity not found.", "error")
     except Exception as e:
@@ -3620,8 +3630,13 @@ def post(
     if display_name.strip():
         try:
             registry = _main_mod.load_registry()
-            previous_name = registry.rename_identity(identity_id, display_name.strip(), user_source="admin_web")
-            _main_mod.save_registry(registry, changed_ids={identity_id})
+            from app.archive_scope import mutation_scope
+
+            with mutation_scope(identities=(identity_id,)) as permitted:
+                if not permitted:
+                    return Response(status_code=404)
+                previous_name = registry.rename_identity(identity_id, display_name.strip(), user_source="admin_web")
+                _main_mod.save_registry(registry, changed_ids={identity_id})
             user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
             _main_mod.log_user_action(
                 "RENAME_IDENTITY",
@@ -3673,8 +3688,13 @@ def post(
     try:
         registry = _main_mod.load_registry() if not renamed else registry
         if metadata:
-            registry.set_metadata(identity_id, metadata, user_source="admin_web")
-            _main_mod.save_registry(registry, changed_ids={identity_id})
+            from app.archive_scope import mutation_scope
+
+            with mutation_scope(identities=(identity_id,)) as permitted:
+                if not permitted:
+                    return Response(status_code=404)
+                registry.set_metadata(identity_id, metadata, user_source="admin_web")
+                _main_mod.save_registry(registry, changed_ids={identity_id})
         # Return updated display with success toast
         identity = registry.get_identity(identity_id)
         display = _main_mod._identity_metadata_display(identity, is_admin=True)
@@ -3753,9 +3773,14 @@ def post(
         return _main_mod.toast("No metadata provided.", "warning")
 
     photo_registry = _main_mod.load_photo_registry()
-    if not photo_registry.set_metadata(photo_id, metadata):
-        return _main_mod.toast("Photo not found.", "error")
-    _main_mod.save_photo_registry(photo_registry)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        if not photo_registry.set_metadata(photo_id, metadata):
+            return _main_mod.toast("Photo not found.", "error")
+        _main_mod.save_photo_registry(photo_registry, changed_ids={photo_id})
 
     return _main_mod.toast(f"Photo metadata updated ({len(metadata)} field(s)).", "success")
 
@@ -3827,9 +3852,14 @@ def post(photo_id: str, back_transcription: str = "", sess=None):
         return _main_mod.toast("No transcription provided.", "warning")
 
     photo_registry = _main_mod.load_photo_registry()
-    if not photo_registry.set_metadata(photo_id, {"back_transcription": back_transcription.strip()}):
-        return _main_mod.toast("Photo not found.", "error")
-    _main_mod.save_photo_registry(photo_registry)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        if not photo_registry.set_metadata(photo_id, {"back_transcription": back_transcription.strip()}):
+            return _main_mod.toast("Photo not found.", "error")
+        _main_mod.save_photo_registry(photo_registry, changed_ids={photo_id})
 
     return _main_mod.toast("Transcription saved.", "success")
 
@@ -3920,7 +3950,7 @@ def post(photo_ids: str = "[]", collection: str = "", source: str = "", source_u
             if source_url.strip():
                 photo_registry.set_source_url(pid, source_url.strip())
             updated += 1
-        _main_mod.save_photo_registry(photo_registry)
+        _main_mod.save_photo_registry(photo_registry, changed_ids=set(ids))
 
         # Invalidate photo cache so grid reflects changes
         _main_mod._photo_cache = None

@@ -100,13 +100,53 @@ async def _valid_write(request, scope, admin):
         return False
 
 
+async def _valid_read(request, path, scope):
+    """FastHTML can bind a body even on GET. Support only four legacy selectors."""
+    if not await request.body():
+        return True
+    key = {
+        "/photo/{photo_id}": "identity_id",
+        "/photo/{photo_id}/partial": "identity_id",
+        "/compare": "photo_id",
+        "/estimate": "photo",
+    }.get(path)
+    if not key or request.method != "GET" or len(request.headers.getlist("content-type")) != 1:
+        return False
+    kind = request.headers["content-type"].split(";")[0]
+    try:
+        if kind == "application/json":
+            fields = json.loads(await request.body(), object_pairs_hook=tuple)
+            if not isinstance(fields, tuple):
+                return False
+        elif kind in {"application/x-www-form-urlencoded", "multipart/form-data"}:
+            fields = (await request.form()).multi_items()
+        else:
+            return False
+        if len(fields) != 1:
+            return False
+        name, value = fields[0]
+        return name == key and isinstance(value, str) and _permitted(scope, name, value, False)
+    except (TypeError, ValueError):
+        return False
+
+
 class ArchiveGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         from app import main
 
         category, path, params = _match(request)
         if path is None:
-            return await call_next(request)
+            # Starlette would construct a redirect using the untrusted Host and
+            # the path after community-prefix removal. Dispatch the canonical
+            # spelling in this same scope, preserving query, method and body.
+            original = request.scope["path"]
+            if original == "/" or original.startswith("//"):
+                return denied()
+            request.scope["path"] = original.rstrip("/") if original.endswith("/") else original + "/"
+            category, path, params = _match(request)
+            if path is None:
+                request.scope["path"] = original
+                return await call_next(request)
         if category is None:
             return denied()
         if category == "PUBLIC_NO_ARCHIVE_DATA":
@@ -115,7 +155,27 @@ class ArchiveGate(BaseHTTPMiddleware):
             if getattr(request.state, "community_prefixed", False):
                 return denied()
             return await call_next(request)  # existing bearer check remains mandatory
+        from app.archive_visibility import visible
+
+        from app.browse_routes import _resolve_community
+
+        community = _resolve_community(request)
+        request.state.community = community
+        auth = main.is_auth_enabled()
+        user = main.get_current_user(request.scope.get("session", {})) if auth else None
+        # A private archive still needs the same application styles and scripts.
+        if community is not None and not visible(community, user, path):
+            if category != "MEDIA" or path not in {"/static", "/{fname:path}.{ext:static}"}:
+                return denied()
+            asset = request.scope["path"].removeprefix("/static/").lstrip("/")
+            if asset not in {"style.css", "js/family-chart.js", "js/family-tree.js"}:
+                return denied()
         scope = archive_scope.scope_for(request)
+        if scope.community != community:
+            return denied()
+        scope.viewer = user
+        if request.method in {"GET", "HEAD"} and scope.mode != "open" and not await _valid_read(request, path, scope):
+            return denied()
         if category == "MEDIA":
             if not _media(scope, request, path, params):
                 if path == "/photo/{photo_id}/download":
@@ -131,14 +191,11 @@ class ArchiveGate(BaseHTTPMiddleware):
         elif scope.mode == "deny" and path in {"/timeline", "/api/timeline/more"}:
             pass  # Handlers render the empty state with this closed scope.
         elif scope.mode == "deny" and category == "SCOPED_LIST":
-            if path in {"/collections", "/collection/{slug}"} and scope.ids:
-                from app.supabase_data import get_supabase_client
+            if path in {"/collections", "/collection/{slug}"} and scope.ids and not archive_scope.database_required():
+                from core import storage
 
-                if not archive_scope.database_required() and get_supabase_client() is None:
-                    from core import storage
-
-                    with storage.media_scope(scope):
-                        return await call_next(request)  # Local index still filters raw owners.
+                with storage.media_scope(scope):
+                    return await call_next(request)  # Local index still filters raw owners.
 
             return Response(
                 "<main><h1>Archive unavailable</h1></main>",
@@ -148,8 +205,6 @@ class ArchiveGate(BaseHTTPMiddleware):
         elif scope.mode == "deny" or category == "DENY":
             return denied()
         else:
-            auth = main.is_auth_enabled()
-            user = main.get_current_user(request.scope.get("session", {})) if auth else None
             admin = bool(user and user.is_admin)
             if path == "/api/person/{person_id}/comment":
                 from app.person_routes import valid_story_form
@@ -179,7 +234,7 @@ class ArchiveGate(BaseHTTPMiddleware):
             elif category == "MUTATION" and not admin:
                 return Response(status_code=403 if user else 401)
             # A login-free local preview may exercise the read-only setup view.
-            setup = admin or (not auth and category != "MUTATION" and not main.os.getenv("SUPABASE_URL") and not main.os.getenv("RHODESLI_FIXTURE_DIR"))
+            setup = admin or (not auth and category != "MUTATION" and not archive_scope.database_required())
             scope.event_setup = setup
             for key, value in params.items():
                 if not _permitted(scope, key, value, setup):

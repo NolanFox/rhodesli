@@ -195,16 +195,21 @@ async def post(photo_id: str, correction_year: int = None, sess=None):
     }
 
     # Save correction log
-    log = _load_corrections_log()
-    log["corrections"].append(correction_entry)
-    _save_corrections_log(log)
+    from app.archive_scope import mutation_scope
 
-    # Update the in-memory label cache
-    label["estimated_decade"] = new_decade
-    label["best_year_estimate"] = correction_year
-    label["confidence"] = "high"
-    label["source"] = "human"
-    label["probable_range"] = [correction_year - 2, correction_year + 2]
+    with mutation_scope(photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        log = _load_corrections_log()
+        log["corrections"].append(correction_entry)
+        _save_corrections_log(log)
+
+        # Update the in-memory label cache
+        label["estimated_decade"] = new_decade
+        label["best_year_estimate"] = correction_year
+        label["confidence"] = "high"
+        label["source"] = "human"
+        label["probable_range"] = [correction_year - 2, correction_year + 2]
 
     # Return updated date section with verified styling
     return Div(
@@ -543,7 +548,7 @@ def post(
         photo_registry = _main_mod.load_photo_registry()
         if not photo_registry.set_metadata(photo_id, metadata):
             return _main_mod.toast("Photo not found.", "error")
-        _main_mod.save_photo_registry(photo_registry)
+        _main_mod.save_photo_registry(photo_registry, changed_ids={photo_id})
 
     return _main_mod.toast(f"Photo metadata updated ({len(metadata)} field(s)).", "success")
 
@@ -562,7 +567,16 @@ def get(photo_id: str):
             status_code=404,
         )
 
+    from app.archive_scope import current_scope
+
+    scope = current_scope()
     group_id = photo.get("media_group_id", photo_id)
+    if scope and scope.mode == "scoped":
+        # Older registries used an opaque group label. Keep a label derived
+        # from this front only when it cannot name another catalog record.
+        legacy = group_id == f"group-{photo_id}" and group_id not in scope.keys and group_id not in scope.aliases
+        if not legacy and (not isinstance(group_id, str) or not scope.photo(group_id)):
+            group_id = photo_id
     items = [
         {
             "photo_id": photo_id,
@@ -684,9 +698,14 @@ def post(photo_id: str, back_transcription: str = "", sess=None):
         return _main_mod.toast("No transcription provided.", "warning")
 
     photo_registry = _main_mod.load_photo_registry()
-    if not photo_registry.set_metadata(photo_id, {"back_transcription": back_transcription.strip()}):
-        return _main_mod.toast("Photo not found.", "error")
-    _main_mod.save_photo_registry(photo_registry)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        if not photo_registry.set_metadata(photo_id, {"back_transcription": back_transcription.strip()}):
+            return _main_mod.toast("Photo not found.", "error")
+        _main_mod.save_photo_registry(photo_registry, changed_ids={photo_id})
 
     return _main_mod.toast("Transcription saved.", "success")
 
@@ -768,12 +787,17 @@ async def post(photo_id: str, sess=None):
         "status": "confirmed",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    log = _load_corrections_log()
-    log["corrections"].append(correction_entry)
-    _save_corrections_log(log)
+    from app.archive_scope import mutation_scope
 
-    # Update in-memory label
-    label["source"] = "human"
+    with mutation_scope(photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        log = _load_corrections_log()
+        log["corrections"].append(correction_entry)
+        _save_corrections_log(log)
+
+        # Update in-memory label
+        label["source"] = "human"
 
     return Div(
         Span("\u2713 Confirmed", cls="text-emerald-400 text-sm"),

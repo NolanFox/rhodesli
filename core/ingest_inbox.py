@@ -1638,7 +1638,7 @@ def main():
             sb = get_supabase_client()
             community_id = None
             if sb:
-                resp = sb.table("communities").select("id").eq("slug", args.community).execute()
+                resp = sb.table("communities").select("id,privacy").eq("slug", args.community).execute()
                 if resp.data:
                     community_id = resp.data[0]["id"]
 

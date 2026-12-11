@@ -1001,10 +1001,12 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
     scope = current_scope()
     directory_only = scope is not None and scope.mode == "scoped"
     communities = load_communities() or []
-    by_slug = {c.get("slug"): c for c in communities if c.get("slug")}
+    from app.archive_visibility import listed
+
+    by_slug = {c["slug"]: c for c in communities if listed(c) and c.get("slug")}
     if "rhodes" not in by_slug:
         rhodes = get_community_by_slug("rhodes")
-        if rhodes:
+        if listed(rhodes):
             by_slug["rhodes"] = rhodes
 
     ordered = sorted(
@@ -3691,10 +3693,15 @@ def post(photo_id: str, sess, collection: str = ""):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     previous_collection = (_main_mod.get_photo_metadata(photo_id) or {}).get("collection", "")
     updated_collection = collection.strip()
-    photo_reg.set_collection(registry_photo_id, updated_collection)
-    _main_mod.save_photo_registry(photo_reg)
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id, registry_photo_id)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_reg.set_collection(registry_photo_id, updated_collection)
+        _main_mod.save_photo_registry(photo_reg, changed_ids={registry_photo_id})
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
     _main_mod.log_user_action(
         "UPDATE_PHOTO_COLLECTION",
         photo_id=photo_id,
@@ -3726,10 +3733,15 @@ def post(photo_id: str, sess, source: str = ""):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     previous_source = (_main_mod.get_photo_metadata(photo_id) or {}).get("source", "")
     updated_source = source.strip()
-    photo_reg.set_source(registry_photo_id, updated_source)
-    _main_mod.save_photo_registry(photo_reg)
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id, registry_photo_id)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_reg.set_source(registry_photo_id, updated_source)
+        _main_mod.save_photo_registry(photo_reg, changed_ids={registry_photo_id})
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
     _main_mod.log_user_action(
         "UPDATE_PHOTO_SOURCE",
         photo_id=photo_id,
@@ -3761,10 +3773,15 @@ def post(photo_id: str, sess, source_url: str = ""):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     previous_source_url = (_main_mod.get_photo_metadata(photo_id) or {}).get("source_url", "")
     updated_source_url = source_url.strip()
-    photo_reg.set_source_url(registry_photo_id, updated_source_url)
-    _main_mod.save_photo_registry(photo_reg)
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id, registry_photo_id)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_reg.set_source_url(registry_photo_id, updated_source_url)
+        _main_mod.save_photo_registry(photo_reg, changed_ids={registry_photo_id})
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
     _main_mod.log_user_action(
         "UPDATE_PHOTO_SOURCE_URL",
         photo_id=photo_id,
@@ -5207,8 +5224,10 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
             from app.supabase_data import get_community_by_slug, load_communities
 
             all_communities = load_communities() or []
+            from app.archive_visibility import listed
+
             for c in all_communities:
-                if c.get("slug") == community_slug:
+                if not listed(c) or c.get("slug") == community_slug:
                     continue
                 other_ids = _main_mod._get_community_identity_ids(c)
                 if other_ids and person_id in other_ids:
@@ -13289,6 +13308,12 @@ def public_photo_page(
                 cls="px-4 sm:px-6 py-6 border-t border-slate-800/50",
             )
             if face_info_list
+            else None,
+            Section(
+                _main_mod._photo_annotations_section(photo_id, is_admin, expanded=True),
+                cls="max-w-[900px] mx-auto px-4 sm:px-6 py-6 border-t border-slate-800",
+            )
+            if (annotation_scope := current_scope()) and annotation_scope.mode == "scoped" and annotation_scope.photo(photo_id)
             else None,
             # Prominent date estimate badge (PRD-022: Photo Detective UX)
             _main_mod._build_photo_date_badge(photo_id),

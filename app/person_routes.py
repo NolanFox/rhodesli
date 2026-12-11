@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from fasthtml.common import *
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from app import archive_contributions
 from app.auth import get_current_user
 from core.photo_dates import capture_year
 from core.ui_safety import ensure_utf8_display
@@ -40,7 +41,11 @@ def _detect_person_community(person_id: str) -> str | None:
         from app.supabase_data import load_communities
 
         communities = load_communities() or []
+        from app.archive_visibility import listed
+
         for comm in communities:
+            if not listed(comm):
+                continue
             slug = comm.get("slug", "")
             if slug == "rhodes":
                 continue  # Skip default — no redirect needed
@@ -239,7 +244,58 @@ def _person_comments_section(person_id: str, is_admin: bool = False, nav_prefix:
         ),
         Div(form, cls="mt-6"),
         cls="mt-10 pt-8 border-t border-slate-800",
+        id="annotations",
         data_testid="comments-section",
+    )
+
+
+def _story_form(person_id: str, nav_prefix: str, store: str):
+    """Use the verified story insert on connected archives, never the legacy comments list."""
+    # Scoped JSON archives have the annotation proposal form but no comment store.
+    if store == "postgres":
+        action = f"{nav_prefix}/api/person/{person_id}/comment"
+        fields = ()
+        text_field = "text"
+    elif store == "json":
+        action = f"{nav_prefix}/api/annotations/submit"
+        fields = (
+            Input(type="hidden", name="target_type", value="identity"),
+            Input(type="hidden", name="target_id", value=person_id),
+            Input(type="hidden", name="annotation_type", value="story"),
+        )
+        text_field = "value"
+    else:
+        return None
+
+    return Form(
+        *fields,
+        Label("Share a story", fr="person-story", cls="block text-xl font-serif text-white"),
+        P(
+            "What do you remember about this person? We review submissions before they appear here.",
+            id="person-story-hint",
+            cls="mt-2 text-sm text-slate-300",
+        ),
+        Textarea(
+            id="person-story",
+            name=text_field,
+            aria_describedby="person-story-hint",
+            required=True,
+            maxlength=10000,
+            rows=4,
+            cls="mt-3 w-full rounded-lg bg-slate-800 border border-slate-600 p-3 text-white",
+        ),
+        Button(
+            "Send for review",
+            type="submit",
+            cls="mt-2 min-h-[44px] rounded-lg bg-indigo-600 px-4 text-sm text-white hover:bg-indigo-500",
+        ),
+        action=action,
+        method="post",
+        hx_post=action,
+        hx_target="this",
+        hx_swap="outerHTML",
+        hx_disabled_elt="find button",
+        cls="max-w-2xl",
     )
 
 
@@ -812,17 +868,18 @@ def public_person_page(
     except Exception:
         pass  # Graceful degradation
 
-    # --- Approved annotations (bio, story, etc.) ---
+    # Keep the form available even if optional approved notes cannot be loaded.
+    story_form = None
+    if scope.mode == "scoped" and is_confirmed and archive_contributions.story_target(scope, person_id):
+        story_form = _story_form(person_id, nav_prefix, _main_mod.DATA_SOURCE)
     annotations_section = None
     try:
-        # The annotation store has no per-archive provenance for shared people.
-        annotations_data = _main_mod._load_annotations() if unscoped else {}
+        annotations_data = _main_mod._load_annotations() if unscoped or story_form is not None else {}
         approved_anns = [
             ann
-            for ann in annotations_data.get("annotations", {}).values()
-            if ann.get("target_type") == "identity"
-            and ann.get("target_id") == person_id
-            and ann.get("status") == "approved"
+            for ann in archive_contributions.visible_rows(annotations_data, target_type="identity", target_id=person_id)
+            if ann.get("status") == "approved"
+            and (unscoped or (ann.get("type") == "story" and archive_contributions.approved(ann)))
         ]
         if approved_anns:
             type_labels = {
@@ -835,7 +892,7 @@ def public_person_page(
             # Deduplicate by value
             seen_values = set()
             unique_anns = []
-            for ann in sorted(approved_anns, key=lambda a: a.get("submitted_at", "")):
+            for ann in sorted(approved_anns, key=lambda a: str(a.get("submitted_at") or "")):
                 if ann["value"] not in seen_values:
                     seen_values.add(ann["value"])
                     unique_anns.append(ann)
@@ -856,6 +913,16 @@ def public_person_page(
             )
     except Exception:
         pass
+
+    if story_form is not None:
+        annotations_section = Section(
+            story_form,
+            annotations_section,
+            id="annotations",
+            tabindex="-1",
+            aria_live="polite",
+            cls="mt-10 scroll-mt-6 border-t border-slate-800 pt-8 text-slate-200",
+        )
 
     # --- Open Graph meta tags ---
     og_title = f"{display_name} — Rhodesli Heritage Archive"
@@ -1184,7 +1251,7 @@ def public_person_page(
 
     # --- "Can you help?" CTA for confirmed persons with unknown fields ---
     can_you_help_cta = None
-    if is_confirmed and not is_admin:
+    if is_confirmed and not is_admin and (unscoped or story_form is not None):
         unknown_fields = []
         if not person_birth_year:
             unknown_fields.append("when they were born")
@@ -1193,7 +1260,6 @@ def public_person_page(
         if not birth_place:
             unknown_fields.append("where they were from")
         if unknown_fields:
-            share_url = f"{_main_mod.SITE_URL}{nav_prefix}/person/{person_id}"
             can_you_help_cta = Div(
                 P(
                     f"Do you know {', '.join(unknown_fields[:-1]) + ' or ' + unknown_fields[-1] if len(unknown_fields) > 1 else unknown_fields[0]}?",
@@ -1205,11 +1271,8 @@ def public_person_page(
                 ),
                 A(
                     "Share what you know",
-                    href=f"{nav_prefix}/person/{person_id}#annotations",
+                    href="#annotations",
                     cls="inline-block px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors",
-                    data_action="share-photo",
-                    data_share_url=share_url,
-                    data_share_title=f"Help us learn more about {display_name}",
                 ),
                 cls="text-center mb-5 bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-5 py-4 max-w-md mx-auto",
                 data_testid="can-you-help-cta",
@@ -1757,6 +1820,13 @@ def public_person_page(
                             data_testid="compare-cta",
                         )
                         if unscoped
+                        else None,
+                        A(
+                            "Share a story",
+                            href="#annotations",
+                            cls="inline-flex items-center min-h-[44px] px-3 text-sm text-indigo-300 hover:text-white",
+                        )
+                        if story_form is not None and can_you_help_cta is None
                         else None,
                         cls="flex flex-wrap justify-center gap-2 mb-8",
                         data_testid="person-action-bar",
@@ -2338,24 +2408,6 @@ async def valid_story_form(request, person_id):
         return False
 
 
-def _story_target(scope, person_id):
-    """A redirect, candidate alone or an unnamed profile cannot receive a story."""
-    from core.registry import IdentityState
-
-    registry = _main_mod.load_registry()
-    person = registry.get_identity(person_id)
-    name = person.get("name")
-    return (
-        person.get("identity_id") == person_id
-        and not person.get("merged_into")
-        and person.get("state") == IdentityState.CONFIRMED.value
-        and isinstance(name, str)
-        and bool(name.strip())
-        and not name.strip().startswith("Unidentified")
-        and any(scope.face(fid) for fid in registry.get_anchor_face_ids(person_id))
-    )
-
-
 def _save_pending_story(db, proposal):
     """Insert one annotation. The general snapshot sync upserts and suppresses write failures."""
     row = {
@@ -2391,7 +2443,7 @@ def _comment_limited(request, community_id):
 @rt("/api/person/{person_id}/comment")
 def post(person_id: str, author: str = "", text: str = "", sess=None, request=None):
     """Public submission for admin review. Never append to the visible person comments."""
-    from app import archive_contributions, archive_scope, supabase_data
+    from app import archive_scope, supabase_data
     from app.archive_account import has_account
     from app.archive_gate import denied
 
@@ -2449,8 +2501,6 @@ def post(person_id: str, author: str = "", text: str = "", sess=None, request=No
                 # Subsequent reads must not reuse the membership we just disproved.
                 _main_mod._community_membership_times.pop(cid, None)
                 archive_scope.invalidate()
-                return denied()
-            if not _story_target(scope, person_id):
                 return denied()
             if not archive_contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
                 return denied()

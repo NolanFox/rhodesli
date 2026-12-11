@@ -82,6 +82,14 @@ def _contributor(user, row):
     )
 
 
+def _merge_fields(items):
+    # History prints the original JSON. Check the field count before duplicate
+    # keys can hide earlier values from the ownership checks.
+    if len(items) != 2 or {key for key, _ in items} != {"source_id", "target_id"}:
+        raise ValueError("Expected exactly one merge source and target")
+    return dict(items)
+
+
 def owns_annotation(scope, user, row):
     if not _contributor(user, row) or row.get("submitted_by") != user.email:
         return False
@@ -94,15 +102,17 @@ def owns_annotation(scope, user, row):
     if kind != "identity" or not _owns_identity(scope, target, archive_known=explicit):
         return False
     if row.get("type") == "merge_suggestion":
-        # The contribution view prints the entire value, including the other ID.
+        value = row.get("value")
+        if not isinstance(value, str):
+            return False
         try:
-            pair = json.loads(row["value"])
-        except (KeyError, ValueError, TypeError):
+            pair = json.loads(value, object_pairs_hook=_merge_fields)
+        except (ValueError, RecursionError):
             return False
         return (
             isinstance(pair, dict)
-            and pair.get("target_id") == target
-            and _owns_identity(scope, pair.get("source_id"), archive_known=explicit)
+            and pair["target_id"] == target
+            and _owns_identity(scope, pair["source_id"], archive_known=explicit)
         )
     return True
 

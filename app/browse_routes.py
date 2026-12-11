@@ -100,19 +100,10 @@ def _archive_facets(scope):
 
 
 def _community_scope_failed(community, community_photo_ids) -> bool:
-    """Fail-closed guard for community photo scoping (Lesson 151).
-
-    Returns True only when a specific community is set, its photo scope could NOT
-    be computed, AND Supabase is reachable — i.e. a transient error where rendering
-    the unscoped corpus would leak other communities' photos. Returns False when
-    community is None (root, no filter) or Supabase is absent (local dev / tests,
-    where scope is legitimately None), preserving existing no-filter behavior there.
-    """
+    """A selected community may lack membership only in local JSON mode."""
     if community is None or community_photo_ids is not None:
         return False
-    from app.supabase_data import get_supabase_client
-
-    return get_supabase_client() is not None
+    return _scope_is_configured()
 
 
 def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = "", is_admin: bool = False) -> list:
@@ -266,10 +257,8 @@ def _resolve_community_photo_scope(request) -> tuple[set | None, bool]:
     configured database cannot produce the scope: missing community row, client init failure or
     a query failure. Local dev and tests without any database stay unscoped.
     """
-    from app.supabase_data import get_supabase_client
-
     community = _resolve_community(request)
-    database_expected = _scope_is_configured() or get_supabase_client() is not None
+    database_expected = _scope_is_configured()
     if community is None:
         return None, database_expected
     ids = _main_mod._get_community_registry_photo_ids(community)
@@ -287,12 +276,9 @@ def _get_collections_data(scope=None):
         # Offline index readers can have durable membership but no display cache.
         # In that case only the collection label on the authorized raw row is known.
         # Never expose a filename, preview, face or link derived from an ambiguous row.
-        from app.supabase_data import get_supabase_client
-
         if (
             not scope.ids
             or _scope_is_configured()
-            or get_supabase_client() is not None
             or _main_mod._photo_cache
             or _main_mod._photo_cache_building
             or _main_mod._photo_alias_build_failed

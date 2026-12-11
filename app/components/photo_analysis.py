@@ -32,6 +32,7 @@ from fasthtml.common import (
 
 from app.components.badges import _progressive_refinement_badge
 from app.components.layouts import _detective_evidence_section
+from app.components.nav import _nav_slug
 from core.ui_safety import ensure_utf8_display
 
 
@@ -666,6 +667,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         return None
 
     reanalyze_btn = _build_reanalyze_controls(label)
+    nav_prefix = _main_mod.community_url_prefix(_nav_slug(None))
 
     return Section(
         Div(
@@ -715,7 +717,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
             Div(
                 *sections,
                 id=f"ai-analysis-sections-{photo_id}",
-                hx_get=f"/api/photo/{photo_id}/ai-sections",
+                hx_get=f"{nav_prefix}/api/photo/{quote(photo_id, safe='')}/ai-sections",
                 hx_trigger="refreshAnalysis from:body",
                 hx_swap="innerHTML",
             ),

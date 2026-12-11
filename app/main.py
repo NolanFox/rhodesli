@@ -879,7 +879,11 @@ def _identity_home_community_slug(identity_id: str, current_community: dict | No
     if not communities:
         return None
 
+    from app.archive_visibility import listed
+
     for comm in communities:
+        if not listed(comm):
+            continue
         comm_slug = comm.get("slug", "")
         comm_id = comm.get("id")
         if not comm_id or comm_slug == current_slug:
@@ -898,6 +902,8 @@ _community_registry_ids_cache: dict = {}  # community_id -> raw membership (regi
 _community_identity_ids_cache: dict = {}  # community_id -> set[str]
 _community_ids_cache_ts: float = 0.0
 _community_membership_times: dict[str, float] = {}
+# Never reset on invalidation. A late read cannot publish over a newer attempt.
+_membership_sequence: dict[str, int] = {}
 _COMMUNITY_IDS_CACHE_TTL: float = 600.0  # 10 min — single admin, staleness acceptable (egress reduction)
 
 
@@ -944,6 +950,8 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
     _build_caches()
     with archive_scope.publication_lock:
         generation = archive_scope._generation
+        sequence = _membership_sequence.get(community_id, 0) + 1
+        _membership_sequence[community_id] = sequence
     photo_ids = load_photos_for_community(community_id)
     if photo_ids is None:
         # DO NOT cache None — transient Supabase errors would disable community
@@ -969,8 +977,11 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
         result.update(aliases_to_add)
 
     with archive_scope.publication_lock:
-        if generation != archive_scope._generation:
+        if generation != archive_scope._generation or sequence != _membership_sequence[community_id]:
             return None
+        old = _community_registry_ids_cache.get(community_id)
+        if old is not None and old != result.owners:
+            archive_scope.invalidate()
         _community_registry_ids_cache[community_id] = result.owners
         _community_photo_ids_cache[community_id] = result
         _community_membership_times[community_id] = now
@@ -3327,15 +3338,58 @@ def load_photo_registry():
     return _photo_registry_cache
 
 
-def save_photo_registry(registry):
-    """Save photo registry to disk and sync to Supabase.
+def _save_photo_metadata_json(changes):
+    """Merge into the current local index without replaying cached photos or face links."""
+    import tempfile
 
-    Session 105b: Write-through architecture.
-    - Always write JSON as backup (both DATA_SOURCE modes)
-    - When DATA_SOURCE=postgres: synchronous Supabase write (not background thread)
-    - photo_faces table is written alongside photos table
+    from core.photo_registry import validate_photo_entry
+
+    path = data_path / "photo_index.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema_version") != 1:
+        raise ValueError("Unexpected photo index schema")
+    for pid, fields in changes.items():
+        row = data["photos"][pid]
+        row.update({key: value for key, value in fields.items() if key != "path"})
+        validate_photo_entry(pid, row)
+
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        tmp = Path(directory) / path.name
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+
+def save_photo_registry(registry, *, changed_ids=None):
+    """Persist metadata for exact, already authorized registry keys.
+
+    An empty selection does nothing. Omitting changed_ids retains the full
+    registry save, including its JSON backup and face mappings.
     """
     global _photo_registry_cache
+    if changed_ids is not None:
+        if not isinstance(changed_ids, (set, frozenset, list, tuple)):
+            raise TypeError("Expected a collection of photo IDs")
+        changes = {}
+        for pid in changed_ids:
+            if not isinstance(pid, str) or not pid or pid not in registry._photos:
+                raise ValueError("Unknown or invalid photo ID")
+            changes[pid] = {
+                key: value
+                for key, value in registry._photos[pid].items()
+                if key not in ("photo_id", "face_ids", "face_count")
+            }
+        if not changes:
+            return
+        if DATA_SOURCE == "postgres":
+            from app.supabase_data import write_photo_metadata_batch
+
+            write_photo_metadata_batch(changes)
+        elif DATA_SOURCE == "json":
+            _save_photo_metadata_json(changes)
+        else:
+            raise ValueError("Unknown photo storage mode")
+        return
+
     _photo_registry_cache = registry
 
     # Always write JSON as backup
