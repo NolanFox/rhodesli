@@ -16,19 +16,23 @@ Of 1,112 files, 559 were excluded for prior use, two for decoding and one for or
 
 Each reader scored 192 randomized views including 12 hidden repeats. Gemini 4 Neon High used four contexts of 48 views, Astra 6.3 used one context. Each saw the same coded sheets. The design withheld scores and target lists. Complete masking of the native dispatch cannot be independently verified. The sheets can contain incidental visual clues. Repeat grades matched exactly on 11/12 and 12/12 respectively and were within one point on all 12 for both. First-appearance rank correlation was .860. No pair differed by two or more grades.
 
-The [protocol](REVIEW_BUDGET.md), sampler, rating guide, metric and prior draw were hashed before sampling. The [scorer](score_budget.py) was written outside that freeze. The primary result was reconstructed separately using the protocol, fixed scores and first grades. Hard means a mean grade of two or lower. Both readers individually scored all 31 such cases at most two. The intervals reselect both lists in each of 10,000 paired resamples of 180 photos, with the predefined seed. The choice of random-number implementation and linear interpolation between percentiles is exploratory. The intervals describe photo variation conditional on these two readers. They omit reader and archive variation.
+The [protocol](REVIEW_BUDGET.md), sampler, rating guide, metric and prior draw were hashed before sampling. The [scorer](score_budget.py) was written outside that freeze. The primary result was reconstructed separately using the protocol, fixed scores and first grades. Hard means a mean grade of two or lower. Both readers individually scored all 31 such cases at most two. The intervals reselect both lists in each of 10,000 paired resamples of 180 photos, with the predefined seed. The PCG64 random-number generator and linear percentile interpolation are exploratory implementation choices. The intervals describe photo variation conditional on these two readers. They omit reader and archive variation.
 
 ## Sensitivity and misses
 
 | Hard definition | Hard | Found by L | Found by size | L gain over random, points [95% interval] | L gain over size, points [95% interval] |
 |---|---:|---:|---:|---:|---:|
 | Gemini alone | 40 | 25 | 20 | +47.2 [30.6, 62.2] | +13.9 [−2.8, 25.0] |
-| Astra alone | 37 | 23 | 20 | +43.3 [28.9, 60.0] | +8.3 [−5.6, 22.2] |
+| Astra alone | 37 | 23 | 20 | +43.3 [28.9, 57.8] | +8.3 [−5.6, 22.2] |
 | Both at most two | 31 | 22 | 18 | +43.9 [26.7, 59.4] | +11.1 [−2.8, 22.2] |
+
+An independent replay of the draw and both rating sets confirmed the primary counts and intervals. It caught a transcription error in the Astra-only row. The corrected upper endpoint is 57.8 points.
 
 Either reader flagged grain, halftone or damage in 89 photos. They accounted for eight of L's nine misses. These are overlapping descriptions of the pictures, with no causal attribution.
 
-| Either reader flagged | Photos | Hard | L found | Size found | Both missed |
+| An independent replay of the draw and both rating sets confirmed the primary counts and intervals. It caught a transcription error in the Astra-only row. The corrected upper endpoint is 57.8 points.
+
+Either reader flagged | Photos | Hard | L found | Size found | Both missed |
 |---|---:|---:|---:|---:|---:|
 | Grain or halftone | 80 | 13 | 6 | 5 | 6 |
 | Damage | 18 | 2 | 0 | 0 | 2 |
