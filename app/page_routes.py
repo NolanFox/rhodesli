@@ -11313,12 +11313,40 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
 
     registry = _main_mod.load_registry()
 
-    # Build person selector options (confirmed identities with real names)
-    confirmed = [
-        i
-        for i in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED)
-        if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into")
-    ]
+    scope = current_scope()
+    if scope:
+        from app.archive_connect import connection_graph, connection_people
+        from app.archive_gate import denied
+
+        people, photos = connection_people(scope, registry)
+        if any(pid and pid not in people for pid in (person_a, person_b)):
+            return denied()
+        for key, value in request.query_params.multi_items():
+            if key in {"person_a", "person_b"} and value and value not in people:
+                return denied()
+        confirmed = list(people.values())
+        social = connection_graph(scope, people, photos)
+        photo_counts = {iid: len(ids) for iid, ids in photos.items()}
+    else:
+        confirmed = [
+            i
+            for i in registry.list_identities(state=_main_mod.IdentityState.CONFIRMED)
+            if not i.get("name", "").startswith("Unidentified") and not i.get("merged_into")
+        ]
+        social = _load_social_graph()
+        _main_mod._build_caches()
+        photo_reg = _main_mod.load_photo_registry()
+        photo_counts = {}
+        for ident in confirmed:
+            iid = ident.get("identity_id", "")
+            faces = ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
+            photos = set()
+            for fid in faces:
+                pid = photo_reg.get_photo_for_face(fid)
+                if pid:
+                    photos.add(pid)
+            photo_counts[iid] = len(photos)
+
     confirmed.sort(key=lambda x: (x.get("name") or "").lower())
 
     # Person selector options
@@ -11337,9 +11365,8 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     # Build connection results if both people selected
     results_html = ""
     if person_a and person_b:
-        from rhodesli_ml.graph.social_graph import find_all_paths, export_for_d3
+        from rhodesli_ml.graph.social_graph import find_all_paths
 
-        social = _load_social_graph()
         paths = find_all_paths(social, person_a, person_b)
 
         name_a = ensure_utf8_display(_main_mod._safe_get_identity(registry, person_a).get("name", "Unknown"))
@@ -11400,7 +11427,7 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
                 Div(
                     A(
                         "View in Family Tree →",
-                        href=f"{nav_prefix}/tree?person={person_a}",
+                        href=f"{nav_prefix}/tree?person={quote(person_a)}",
                         cls="text-sm text-indigo-400 hover:text-indigo-300",
                         data_testid="tree-link",
                     ),
@@ -11413,30 +11440,18 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     # Build D3 graph data for visualization
     from rhodesli_ml.graph.social_graph import export_for_d3
 
-    social = _load_social_graph()
-
-    # Count photos per person
-    _main_mod._build_caches()
-    photo_reg = _main_mod.load_photo_registry()
-    photo_counts = {}
-    for ident in confirmed:
-        iid = ident.get("identity_id", "")
-        faces = ident.get("anchor_ids", []) + ident.get("candidate_ids", [])
-        photos = set()
-        for fid in faces:
-            pid = photo_reg.get_photo_for_face(fid)
-            if pid:
-                photos.add(pid)
-        photo_counts[iid] = len(photos)
-
     identities_dict = {i["identity_id"]: i for i in confirmed}
     d3_data = export_for_d3(social, identities_dict, photo_counts)
-    d3_json = json.dumps(d3_data)
+    d3_json = json.dumps(d3_data).replace("<", "\\u003c")
+    selected_a = json.dumps(person_a).replace("<", "\\u003c")
+    selected_b = json.dumps(person_b).replace("<", "\\u003c")
 
     # Navigation
     nav_links = _main_mod._public_nav_links(active="connect", user=user, community_slug=community_slug)
 
-    share_url = f"/connect?person_a={person_a}&person_b={person_b}" if person_a and person_b else "/connect"
+    share_url = f"{nav_prefix}/connect"
+    if person_a and person_b:
+        share_url += "?" + urlencode({"person_a": person_a, "person_b": person_b})
 
     page_style = Style("""
         html, body { margin: 0; }
@@ -11458,14 +11473,14 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
         Meta(property="og:title", content="Connect People — Rhodesli"),
         Meta(
             property="og:description",
-            content="Find how two people in the Rhodes-Capeluto family are connected through family and photos.",
+            content="Explore family relationships and shared photographs in this archive.",
         ),
         Meta(property="og:url", content=f"{_main_mod.SITE_URL}{share_url}"),
         page_style,
         Div(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href="/", cls="hover:opacity-90"),
+                    A(Span("Rhodesli", cls="text-xl font-bold text-white"), href=f"{nav_prefix}/", cls="hover:opacity-90"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-6xl mx-auto px-6 flex items-center justify-between",
                 ),
@@ -11514,7 +11529,7 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
                         cls="flex flex-col sm:flex-row gap-4 items-end",
                     ),
                     method="get",
-                    action="/connect",
+                    action=f"{nav_prefix}/connect",
                     cls="bg-slate-800/50 rounded-xl p-6 border border-slate-700/50",
                     data_testid="connection-form",
                 ),
@@ -11616,22 +11631,22 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
         .attr('r', function(d) {{ return Math.max(8, Math.min(20, 5 + (d.photo_count || 0))); }})
         .attr('fill', function(d) {{
             // Highlight selected people
-            if (d.id === '{person_a}') return '#818cf8';
-            if (d.id === '{person_b}') return '#818cf8';
+            if (d.id === {selected_a}) return '#818cf8';
+            if (d.id === {selected_b}) return '#818cf8';
             return '#64748b';
         }})
         .attr('stroke', function(d) {{
-            if (d.id === '{person_a}' || d.id === '{person_b}') return '#c7d2fe';
+            if (d.id === {selected_a} || d.id === {selected_b}) return '#c7d2fe';
             return '#475569';
         }})
         .attr('stroke-width', function(d) {{
-            if (d.id === '{person_a}' || d.id === '{person_b}') return 3;
+            if (d.id === {selected_a} || d.id === {selected_b}) return 3;
             return 1.5;
         }})
         .attr('class', 'node-circle')
         .on('click', function(event, d) {{
             // Navigate to person on click
-            window.location.href = '{nav_prefix}/person/' + d.id;
+            window.location.href = '{nav_prefix}/person/' + encodeURIComponent(d.id);
         }});
 
     node.append('text')
@@ -11642,8 +11657,8 @@ def get(person_a: str = "", person_b: str = "", sess=None, request=None):
     /* Highlight path if both selected */
     var pathNodes = new Set();
     var pathLinks = new Set();
-    var selectedA = '{person_a}';
-    var selectedB = '{person_b}';
+    var selectedA = {selected_a};
+    var selectedB = {selected_b};
 
     simulation.on('tick', function() {{
         link

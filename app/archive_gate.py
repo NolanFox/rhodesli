@@ -8,7 +8,7 @@ from starlette.responses import RedirectResponse, Response
 from starlette.routing import Match, Mount
 
 from app import archive_scope
-from app.archive_route_policy import GRAPH_PATHS, POLICY
+from app.archive_route_policy import GRAPH_PATHS, PENDING_PATHS, POLICY
 
 
 def denied():
@@ -137,7 +137,12 @@ class ArchiveGate(BaseHTTPMiddleware):
             auth = main.is_auth_enabled()
             user = main.get_current_user(request.scope.get("session", {})) if auth else None
             admin = bool(user and user.is_admin)
-            if category == "MUTATION" and not admin:
+            if path in PENDING_PATHS:
+                from app.archive_contributions import valid_submission
+
+                if not await valid_submission(request, scope, path):
+                    return denied()
+            elif category == "MUTATION" and not admin:
                 return Response(status_code=403 if user else 401)
             # A login-free local preview may exercise the read-only setup view.
             setup = admin or (not auth and category != "MUTATION" and not main.os.getenv("SUPABASE_URL"))
@@ -180,7 +185,7 @@ class ArchiveGate(BaseHTTPMiddleware):
                     return denied()
                 keep = {"sort_by", "seq", "from_compare"}
                 request.scope["query_string"] = urlencode([(k, v) for k, v in query if k in keep]).encode()
-            if category == "MUTATION" and not await _valid_write(request, scope, admin):
+            if category == "MUTATION" and path not in PENDING_PATHS and not await _valid_write(request, scope, admin):
                 return denied()
 
         token = archive_scope._active.set(scope)

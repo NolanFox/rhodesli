@@ -702,7 +702,7 @@ async def post(access_token: str = "", request=None, sess=None):
     if user:
         sess["auth"] = user
         # Submit any pending annotation stashed before OAuth login
-        _main_mod._submit_pending_annotation(sess, user)
+        _main_mod._submit_pending_annotation(sess, user, request=request)
         # Redirect to saved return URL or default community
         return_to = sess.pop("login_return_to", "/c/rhodes/")
         return RedirectResponse(return_to, status_code=303)

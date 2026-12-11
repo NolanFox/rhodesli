@@ -122,7 +122,6 @@ _allow(
     "DENY",
     "GET",
     *"""
-/activity
 /admin/approvals
 /admin/audit
 /admin/cluster-batch
@@ -178,7 +177,6 @@ _allow(
 /api/proposed-matches
 /compare/pair
 /compare/result/{result_id}
-/connect
 /create-archive
 /discoveries
 /facecompare/result/{result_id}
@@ -222,10 +220,6 @@ _allow(
 /api/admin/recluster
 /api/admin/reconcile
 /api/admin/run-migrations
-/api/annotations/guest-submit
-/api/annotations/login-and-submit
-/api/annotations/stash-and-login
-/api/annotations/submit
 /api/cluster-review/batch-confirm
 /api/cluster-review/confirm
 /api/cluster-review/confirm-all
@@ -335,5 +329,16 @@ _allow(
     "/facecompare",
 )
 
-GRAPH_PATHS = frozenset({"/tree", "/map", "/api/tree/data", "/api/tree/search", "/api/tree/expand"})
+GRAPH_PATHS = frozenset({"/connect", "/tree", "/map", "/api/tree/data", "/api/tree/search", "/api/tree/expand"})
 _allow("SCOPED_LIST", "GET", *GRAPH_PATHS)
+
+_allow("SCOPED_LIST", "GET", "/activity")
+PENDING_PATHS = frozenset(
+    [
+        "/api/annotations/submit",
+        "/api/annotations/guest-submit",
+        "/api/annotations/stash-and-login",
+        "/api/annotations/login-and-submit",
+    ]
+)
+_allow("MUTATION", "POST", *PENDING_PATHS)
