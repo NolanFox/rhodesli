@@ -265,7 +265,13 @@ class TestRestoreBackup:
         from scripts.restore_from_r2 import restore_backup
 
         identities = b'{"identities": {}}'
-        embeddings = b"\x00" * 100
+        from io import BytesIO
+
+        import numpy as np
+
+        binary = BytesIO()
+        np.save(binary, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
+        embeddings = binary.getvalue()
         metadata = _snapshot_metadata({"identities.json": identities, "embeddings.npy": embeddings})
         client = MagicMock()
         paginator = MagicMock()
@@ -300,7 +306,7 @@ class TestRestoreBackup:
 
         dest = tmp_path / "nonexistent" / "subdir"
 
-        identities = b"{}"
+        identities = b'{"identities": {}}'
         metadata = _snapshot_metadata({"identities.json": identities})
         client = MagicMock()
         paginator = MagicMock()

@@ -58,8 +58,19 @@ def exercise_restore():
     store = Objects()
     with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
         root = Path(tmp).resolve()
+        import numpy as np
+
+        binary = BytesIO()
+        np.save(binary, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
+        files = {
+            "identities.json": b'{"identities":{"fixture":{}}}',
+            "photo_index.json": b'{"photos":{"fixture":{"path":"print.jpg"}}}',
+            "embeddings.npy": binary.getvalue(),
+            "date_labels.json": b'{"labels":[{"id":"fixture"}]}',
+            "photo_locations.json": b'{"locations":{"fixture":{}}}',
+        }
         for name in [*backup.BACKUP_FILES, "annotations.json", "proposals.json"]:
-            (root / name).write_bytes(json.dumps([name, "fixture"]).encode())
+            (root / name).write_bytes(files.get(name, b"[]"))
         with (
             patch.object(backup, "can_write_r2", return_value=True),
             patch.object(backup, "_get_r2_client", return_value=store),
