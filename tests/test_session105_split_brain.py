@@ -263,7 +263,8 @@ class TestDataParity:
     def test_health_endpoint_includes_parity(self, client):
         """Health endpoint response includes data_parity field."""
         with patch("app.page_routes._check_data_parity", return_value={"synced": True}):
-            response = client.get("/health")
+            with patch("app.main.SYNC_API_TOKEN", "synthetic-sync"):
+                response = client.get("/health", headers={"Authorization": "Bearer synthetic-sync"})
         assert response.status_code == 200
         data = response.json()
         assert "data_parity" in data
@@ -296,8 +297,9 @@ class TestDataParity:
             patch.object(page_routes._main_mod, "load_registry", return_value=registry),
             patch.object(page_routes._main_mod, "_ping_supabase", return_value="ok"),
             patch("app.supabase_data.get_supabase_client", return_value=mock_client),
+            patch("app.main.SYNC_API_TOKEN", "synthetic-sync"),
         ):
-            response = client.get("/health")
+            response = client.get("/health", headers={"Authorization": "Bearer synthetic-sync"})
 
         assert response.status_code == 200
         data = response.json()
@@ -323,8 +325,9 @@ class TestDataParity:
             patch.object(page_routes._main_mod, "load_registry", return_value=registry),
             patch.object(page_routes._main_mod, "_ping_supabase", return_value="not_configured"),
             patch("app.supabase_data.get_supabase_client", return_value=None),
+            patch("app.main.SYNC_API_TOKEN", "synthetic-sync"),
         ):
-            response = client.get("/health")
+            response = client.get("/health", headers={"Authorization": "Bearer synthetic-sync"})
 
         assert response.status_code == 200
         data = response.json()

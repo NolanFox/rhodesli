@@ -97,9 +97,9 @@ class TestLoadPhotosForCommunity:
         from app.supabase_data import load_photos_for_community
 
         mock_result = MagicMock(data=[{"photo_id": "p1"}, {"photo_id": "p2"}])
-        mock_supabase.table.return_value.select.return_value.eq.return_value.range.return_value.execute.return_value = (
-            mock_result
-        )
+        query = mock_supabase.table.return_value.select.return_value.eq.return_value
+        query.order.return_value = query
+        query.range.return_value.execute.side_effect = [mock_result, MagicMock(data=[])]
 
         result = load_photos_for_community("community-uuid")
         assert result == ["p1", "p2"]
@@ -113,9 +113,9 @@ class TestLoadPhotosForCommunity:
     def test_returns_empty_list_for_empty_community(self, mock_supabase):
         from app.supabase_data import load_photos_for_community
 
-        mock_supabase.table.return_value.select.return_value.eq.return_value.range.return_value.execute.return_value = (
-            MagicMock(data=[])
-        )
+        query = mock_supabase.table.return_value.select.return_value.eq.return_value
+        query.order.return_value = query
+        query.range.return_value.execute.return_value = MagicMock(data=[])
         result = load_photos_for_community("community-uuid")
         assert result == []
 
