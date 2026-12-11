@@ -66,6 +66,31 @@ def _indexed_photo_date(doc, photo, labels):
     return resolve_photo_date(photo, label), label
 
 
+def _print_date(photo_id, photo, labels):
+    """Use a stored index estimate only when the current date label has no date."""
+    from app import main
+
+    label = _date_fields(labels.get(photo_id))
+    if photo is not None and not (label.get("best_year_estimate") or label.get("estimated_decade")):
+        doc = next((d for d in main._load_search_index() if d.get("photo_id") == photo_id), None)
+        if doc:
+            return _indexed_photo_date(doc, photo, {photo_id: label})
+    return resolve_photo_date(photo, label), label
+
+
+def _date_caption(date, label):
+    """Keep the literal archive entry or a compact estimate with its supplied bounds."""
+    if not date.is_estimate:
+        return date.label if date.year is not None else None
+    text = "Estimated · " + date.label.partition(" (")[0]
+    if _valid_range(label.get("probable_range")):
+        if date.low != date.high:
+            text += f" · {date.low}–{date.high}"
+        elif not label.get("best_year_estimate"):
+            text += f" · {date.low}"
+    return text
+
+
 def _get_date_badge(photo_id: str, photo: dict | None = None) -> tuple:
     """Get date badge text, confidence, and tooltip for a photo.
 
@@ -74,21 +99,21 @@ def _get_date_badge(photo_id: str, photo: dict | None = None) -> tuple:
     import app.main as _main_mod
 
     labels = _main_mod._load_date_labels()
-    label = _date_fields(labels.get(photo_id))
     if photo is not None:
-        date = resolve_photo_date(photo, label)
+        date, label = _print_date(photo_id, photo, labels)
         if date.kind == DOCUMENTED:
             return date.label, None, "Archive date"
         if date.is_estimate:
-            return "Estimated · " + date.label.partition(" (")[0], label.get("confidence"), date.label
+            return _date_caption(date, label), label.get("confidence"), date.label
         return None, None, None
 
+    label = _date_fields(labels.get(photo_id))
     decade = label.get("estimated_decade")
     if not decade:
         return None, None, None
 
     badge_text = f"c. {str(decade).rstrip('s')}s"
-    confidence = label.get("confidence", "medium")
+    confidence = label.get("confidence")
     best_year = label.get("best_year_estimate", "")
     prob_range = _valid_range(label.get("probable_range"))
     range_str = f"{prob_range[0]}\u2013{prob_range[1]}" if len(prob_range) == 2 else ""
@@ -101,12 +126,11 @@ def _build_photo_date_badge(photo_id: str, photo: dict | None = None):
     """Show capture evidence first, retaining literal ranges and separate file timestamps."""
     import app.main as _main_mod
 
-    label = _date_fields(_main_mod._load_date_labels().get(photo_id))
+    date, label = _print_date(photo_id, photo, _main_mod._load_date_labels())
     if photo is None and not label:
         return None
 
     photo = photo or {}
-    date = resolve_photo_date(photo, label)
     title = date.label
     tooltip = None
     summary = []
@@ -205,7 +229,7 @@ def _analysis_field(title, content, field_key="ai", expanded=False, *, date_revi
     )
 
 
-def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
+def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_prefix: str = ""):
     """Build the AI Analysis metadata panel for a photo detail page.
 
     Shows date estimate, scene description, tags, visible text, evidence, subject ages.
@@ -213,6 +237,8 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     Returns None if no AI data available for this photo.
     """
     import app.main as _main_mod
+
+    correction_url = f"{nav_prefix}/api/photo/{photo_id}/correct-date"
 
     def _build_reanalyze_controls(label: dict | None = None, button_label: str = "Re-analyze Photo"):
         if not is_admin:
@@ -299,7 +325,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     # Date estimate
     decade = label.get("estimated_decade")
     best_year = label.get("best_year_estimate")
-    confidence = label.get("confidence", "medium")
+    confidence = label.get("confidence")
     prob_range = _valid_range(label.get("probable_range"))
     if decade or best_year:
         range_str = f"{prob_range[0]}\u2013{prob_range[1]}" if len(prob_range) == 2 else ""
@@ -349,8 +375,8 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
                     cls="flex items-center mt-2",
                 ),
                 method="post",
-                action=f"/api/photo/{photo_id}/correct-date",
-                hx_post=f"/api/photo/{photo_id}/correct-date",
+                action=correction_url,
+                hx_post=correction_url,
                 hx_target=f"#date-section-{photo_id[:8]}",
                 hx_swap="outerHTML",
             ),
@@ -402,7 +428,9 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
                 cls="flex items-center",
             ),
             Div(
-                Span(f"Confidence: {confidence}", cls=f"text-[11px] px-2 py-0.5 rounded-full {conf_badge_cls}"),
+                Span(f"Confidence: {confidence}", cls=f"text-[11px] px-2 py-0.5 rounded-full {conf_badge_cls}")
+                if confidence
+                else None,
                 Span(f"Range: {range_str}", cls="text-xs text-slate-300 ml-2") if range_str else None,
                 _progressive_refinement_badge(label),
                 cls="flex items-center gap-2 flex-wrap",
@@ -591,7 +619,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         tag_pills = [
             A(
                 t.replace("_", " "),
-                href=f"/photos?tag={quote(t)}",
+                href=f"{nav_prefix}/photos?tag={quote(t)}",
                 cls="px-2 py-0.5 text-[11px] bg-slate-700/60 text-slate-300 rounded-full hover:bg-indigo-600/40 hover:text-white transition-colors",
                 data_testid="ai-tag",
             )
@@ -770,7 +798,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
             Div(
                 *sections,
                 id=f"ai-analysis-sections-{photo_id}",
-                hx_get=f"/api/photo/{photo_id}/ai-sections",
+                hx_get=f"{nav_prefix}/api/photo/{photo_id}/ai-sections",
                 hx_trigger="refreshAnalysis from:body",
                 hx_swap="innerHTML",
             ),
@@ -798,7 +826,7 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
     # Date estimate
     decade = label.get("estimated_decade")
     best_year = label.get("best_year_estimate")
-    confidence = label.get("confidence", "medium")
+    confidence = label.get("confidence")
     if decade or best_year:
         conf_badge_cls = {
             "high": "bg-emerald-500/20 text-emerald-400",
@@ -808,7 +836,9 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
         date_text = resolve_photo_date({}, label).label.replace("-", "–")
         date_content = Div(
             P(date_text, cls="text-xl sm:text-lg font-serif text-amber-200 mb-1"),
-            Span(confidence.capitalize(), cls=f"text-[10px] px-2 py-0.5 rounded-full {conf_badge_cls}"),
+            Span(str(confidence).capitalize(), cls=f"text-[10px] px-2 py-0.5 rounded-full {conf_badge_cls}")
+            if confidence
+            else None,
             data_testid="ai-date-field",
         )
         sections.append(_field("Date Estimate", date_content, field_key="date", expanded=True))

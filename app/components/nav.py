@@ -8,6 +8,7 @@ and inbox badge. Functions that depend on main.py state use lazy imports.
 from fasthtml.common import (
     A,
     Button,
+    Dialog,
     Div,
     Nav,
     NotStr,
@@ -275,7 +276,7 @@ def _public_page_nav(
     hamburger_svg = '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>'
     close_svg = '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>'
 
-    # Mobile menu overlay (hidden by default, shown via JS)
+    # The shared mobile navigation script opens this as a modal dialog.
     mobile_menu_links = []
     for link in nav_links:
         # Skip non-link elements (e.g. Span separators)
@@ -291,16 +292,10 @@ def _public_page_nav(
                 str(text),
                 href=href,
                 cls="block px-4 py-3 text-slate-200 hover:bg-slate-700/50 hover:text-white text-base font-medium rounded-lg transition-colors",
-                onclick="document.getElementById('mobile-nav-overlay').classList.add('hidden');",
             )
         )
 
-    mobile_overlay = Div(
-        # Backdrop
-        Div(
-            onclick="closeMobileNav ? closeMobileNav() : document.getElementById('mobile-nav-overlay').classList.add('hidden');",
-            cls="absolute inset-0 bg-black/50 transition-opacity",
-        ),
+    mobile_overlay = Dialog(
         # Menu panel (slides from right)
         Div(
             Div(
@@ -308,26 +303,22 @@ def _public_page_nav(
                 Button(
                     NotStr(close_svg),
                     cls="text-slate-400 hover:text-white p-3 -mr-2 -mt-2",
-                    onclick="closeMobileNav ? closeMobileNav() : document.getElementById('mobile-nav-overlay').classList.add('hidden');",
                     type="button",
                     aria_label="Close menu",
                 ),
                 cls="flex items-center justify-between px-4 py-4 border-b border-slate-700",
             ),
             Div(*mobile_menu_links, cls="py-2 px-2"),
-            cls="mobile-nav-panel absolute top-0 right-0 w-72 h-full bg-slate-800 shadow-xl overflow-y-auto transition-transform duration-200",
-            style="transform: translateX(100%);",
+            cls="mobile-nav-panel h-full bg-slate-800 overflow-y-auto",
         ),
         id="mobile-nav-overlay",
-        cls="hidden fixed inset-0 z-[60]",
-        style="display: none;",
+        aria_label="Navigation menu",
     )
 
     # Hamburger button (visible below md/768px, hidden at md+)
     hamburger_btn = Button(
         NotStr(hamburger_svg),
         cls="md:hidden text-white p-2.5 -ml-2.5",
-        onclick="openMobileNav ? openMobileNav() : document.getElementById('mobile-nav-overlay').classList.remove('hidden');",
         type="button",
         aria_label="Open navigation menu",
     )

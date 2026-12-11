@@ -78,13 +78,39 @@ def _ping_supabase() -> str:
         return f"error:{e}"
 
 
+def _timeline_photo_documents(search_docs, photo_ids, community_scope, cache_rows):
+    """Join each displayed print to at most one index row before filtering dates.
+
+    Use the last local row for a cache key, as the photo grid does. A print
+    without a search row can still have a capture date or a date label.
+    """
+    indexed = {
+        doc.get("cache_photo_id", doc.get("photo_id")): doc
+        for doc in search_docs
+        if community_scope is None or doc.get("photo_id") in community_scope
+    }
+    documents = []
+    for pid in photo_ids:
+        doc = indexed.get(pid)
+        if doc is None:
+            # Apply the grid's visibility check before adding a cache-only print.
+            if community_scope is not None and not _main_mod._cache_photo_in_scope(pid, community_scope, cache_rows):
+                continue
+            # Alias-only prints need a registry key as well as their display key.
+            rows = (cache_rows or {}).get(pid)
+            registry_id = min(rows) if rows and pid not in rows else pid
+            doc = {"photo_id": registry_id, "cache_photo_id": pid}
+        documents.append(doc)
+    return documents
+
+
 def _timeline_date_fields(date, label, photo):
     return {
         "year": date.year,
         "decade": date.year // 10 * 10,
         "date_text": date.label.replace("-", "–") if date.is_estimate else date.label,
         "age_year": age_year(photo, label),
-        "confidence": label.get("confidence", "medium") if date.is_estimate else "documented",
+        "confidence": label.get("confidence") if date.is_estimate else "documented",
         "prob_range": [date.low, date.high] if date.is_estimate and date.low is not None and date.high is not None else [],
     }
 
@@ -736,12 +762,12 @@ def _community_landing_page(community: dict, slug: str):
         Div(
             Div(
                 Span(str(photo_count), cls="text-3xl font-bold text-amber-300"),
-                Span(" photos", cls="text-slate-400 ml-1"),
+                Span(" photo" if photo_count == 1 else " photos", cls="text-slate-400 ml-1"),
                 cls="text-center",
             ),
             Div(
                 Span(str(identity_count), cls="text-3xl font-bold text-amber-300"),
-                Span(" identities", cls="text-slate-400 ml-1"),
+                Span(" identity" if identity_count == 1 else " identities", cls="text-slate-400 ml-1"),
                 cls="text-center",
             ),
             cls="flex gap-12 justify-center mb-8",
@@ -833,7 +859,8 @@ def _community_landing_page(community: dict, slug: str):
                 ),
                 P(
                     (
-                        f"{help_count} people still need names in this archive. "
+                        f"{_main_mod._pl(help_count, 'person', 'people')} "
+                        f"still {'needs a name' if help_count == 1 else 'need names'} in this archive. "
                         "Browse the photos, identify faces, or contribute more family history."
                     )
                     if help_count
@@ -4609,7 +4636,7 @@ def photo_view_content(
                     )
                     if face_overlays
                     else None,
-                    _main_mod.share_button(photo_id, style="link", label="Share"),
+                    _main_mod.share_button(url=f"{nav_prefix}/photo/{photo_id}", style="link", label="Share"),
                     A(
                         "View Photo \u2192",
                         href=(
@@ -4676,7 +4703,7 @@ def photo_view_content(
             # Photo annotations display + form (AN-002–AN-006)
             _main_mod._photo_annotations_section(photo_id, is_admin),
             # AI Analysis metadata panel (date estimate, scene, tags, evidence)
-            _main_mod._build_ai_analysis_section(photo_id, is_admin),
+            _main_mod._build_ai_analysis_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # Face alignment descriptions (PRD-015 coordinate bridging)
             _main_mod._build_face_alignment_section(photo_id, is_admin),
             cls="mt-4",
@@ -8723,7 +8750,9 @@ def get(
     crop_files = _main_mod.get_crop_files()
 
     # Load data sources
-    search_docs = [] if scope_failed else _main_mod._load_search_index()
+    search_docs = [] if scope_failed else _timeline_photo_documents(
+        _main_mod._load_search_index(), photo_cache, community_scope, timeline_cache_rows
+    )
     date_labels = {} if scope_failed else _main_mod._load_date_labels()
     context_events = _main_mod._load_context_events() if context != "off" and not scope_failed else []
     timeline_eligible_photo_ids = _timeline_eligible_photo_ids(
@@ -8913,7 +8942,7 @@ def get(
     for item in person_filter_items:
         person_options.append(
             Option(
-                f"{item['name']} ({item['count']} photos)",
+                f"{item['name']} ({_main_mod._pl(item['count'], 'photo')})",
                 value=item["id"],
                 selected=item["selected"],
             )
@@ -8937,7 +8966,7 @@ def get(
         names = [ensure_utf8_display(pi.get("name", "")) for pi in person_identities]
         story_title = " & ".join(names)
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
-        story_subtitle = f"{photo_count} photos across {len(person_identities)} people"
+        story_subtitle = f"{_main_mod._pl(photo_count, 'photo')} across {len(person_identities)} people"
     elif person_identity:
         person_name = ensure_utf8_display(person_identity.get("name", ""))
         story_title = f"{person_name}\u2019s Life in Photos"
@@ -8950,7 +8979,7 @@ def get(
     elif collection:
         story_title = collection
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
-        story_subtitle = f"{photo_count} photos in this collection"
+        story_subtitle = f"{_main_mod._pl(photo_count, 'photo')} in this collection"
     elif start and end:
         period = str(start) if start == end else f"{start}–{end}"
         story_title = f"Rhodes, {period}" if community_slug == "rhodes" else f"Timeline · {period}"
@@ -8960,7 +8989,7 @@ def get(
         story_title = "A Century of Rhodes" if community_slug == "rhodes" else "Archive timeline"
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         event_count = len([e for e in timeline_entries if e["type"] == "context"])
-        story_subtitle = f"{photo_count} photos \u00b7 {event_count} historical events"
+        story_subtitle = f"{_main_mod._pl(photo_count, 'photo')} · {_main_mod._pl(event_count, 'historical event')}"
 
     # Category colors for context events
     category_colors = {
@@ -9014,9 +9043,9 @@ def get(
             if entry["type"] == "photo":
                 # Confidence bar
                 prob = entry.get("prob_range", [])
-                conf = entry.get("confidence", "medium")
+                conf = entry.get("confidence")
                 conf_bar = None
-                if prob and len(prob) == 2:
+                if conf and prob and len(prob) == 2:
                     if conf == "high":
                         bar_cls = "bg-amber-500/60"
                     elif conf == "medium":
@@ -9247,7 +9276,7 @@ def get(
             Section(
                 Div(
                     # Person filter
-                    Div(
+                    Label(
                         Span("Person:", cls="text-sm text-slate-400 mr-2"),
                         Select(
                             *person_options,
@@ -9258,7 +9287,7 @@ def get(
                         cls="flex items-center gap-2",
                     ),
                     # Collection filter
-                    Div(
+                    Label(
                         Span("Collection:", cls="text-sm text-slate-400 mr-2"),
                         Select(
                             Option("All collections", value=""),
@@ -9396,7 +9425,9 @@ def get(
     _main_mod._build_caches()
     lazy_cache_rows = _main_mod._cache_registry_rows() if community_scope else {}
     registry = _main_mod.load_registry()
-    search_docs = _main_mod._load_search_index()
+    search_docs = _timeline_photo_documents(
+        _main_mod._load_search_index(), _main_mod._photo_cache or {}, community_scope, lazy_cache_rows
+    )
     date_labels = _main_mod._load_date_labels()
     context_events = _main_mod._load_context_events() if context != "off" else []
 
@@ -12370,6 +12401,7 @@ def public_photo_page(
                 padding-top: 0.5rem;
             }
             /* Touch targets: 44px minimum on mobile */
+            nav a, nav button, #admin-bar a,
             .photo-page-container a,
             .photo-page-container button {
                 min-height: 44px;
@@ -12558,18 +12590,19 @@ def public_photo_page(
         Title(f"{page_title} — Rhodesli Heritage Archive"),
         *og_meta_tags,
         page_style,
+        # Keep the sticky navigation outside the skip link's destination.
+        _main_mod._public_page_nav(
+            nav_links,
+            active="photos",
+            user=user,
+            community_slug=community_slug,
+            include_admin_bar=False,
+            max_w="max-w-6xl",
+            archive_name=archive_name,
+        ),
+        _main_mod._admin_bar(user, community_slug=community_slug),
         Main(
-            # Top navigation bar — uses _public_page_nav for mobile hamburger (UX-103)
-            _main_mod._public_page_nav(
-                nav_links,
-                active="photos",
-                user=user,
-                community_slug=community_slug,
-                include_admin_bar=False,
-                max_w="max-w-6xl",
-                archive_name=archive_name,
-            ),
-            _main_mod._admin_bar(user, community_slug=community_slug),
+            H1(page_title, id="print-title", cls="sr-only"),
             # Breadcrumb bar — back navigation (UX-103: eliminates dead-end)
             Div(
                 Div(
@@ -13145,7 +13178,7 @@ def public_photo_page(
             if face_info_list
             else None,
             # AI Analysis panel (from date labels + search index)
-            _main_mod._build_ai_analysis_section(photo_id, is_admin),
+            _main_mod._build_ai_analysis_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # Face alignment descriptions (PRD-015 coordinate bridging)
             _main_mod._build_face_alignment_section(photo_id, is_admin),
             # Life events linked to this photo (PRD-011)
@@ -13283,7 +13316,10 @@ def public_photo_page(
                     }
                 });
             """),
-            cls="min-h-screen bg-slate-900 photo-page-container",
+            id="main-content",
+            aria_labelledby="print-title",
+            tabindex="-1",
+            cls="min-h-screen bg-slate-900 photo-page-container scroll-mt-20",
         ),
         keyboard_nav_script,
         touch_nav_script,

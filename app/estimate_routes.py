@@ -61,10 +61,13 @@ def get(photo: str = "", sess=None, request=None):
     # Estimation results
     estimate_result = None
     selected_photo = None
+    stored_date = None
     if photo and photo in (_main_mod._photo_cache or {}):
+        from app.components.photo_analysis import _print_date
         from core.year_estimation import estimate_photo_year
 
         selected_photo = _main_mod._photo_cache[photo]
+        stored_date, stored_label = _print_date(photo, selected_photo, labels)
         estimate_result = estimate_photo_year(
             photo_id=photo,
             date_labels=labels,
@@ -163,18 +166,29 @@ def get(photo: str = "", sess=None, request=None):
                 cls="bg-slate-800/50 rounded-lg p-3 border border-slate-700/50",
             )
 
-        # Confidence styling
-        conf = estimate_result.get("confidence", "low")
+        # The scene fallback uses a fixed margin and confidence. Prefer the actual stored evidence.
+        scene_only = estimate_result.get("method") == "scene_analysis"
+        conf = estimate_result.get("confidence")
+        margin = estimate_result.get("margin")
+        heading = f"Estimated: c. {estimate_result['year']}"
+        detail = f"+/- {margin} years" if margin is not None else None
+        method_label = "Based on facial age analysis"
+        if scene_only:
+            heading, detail, conf = stored_date.label, None, None
+            method_label = stored_date.source
+            if stored_date.is_estimate:
+                heading = "Estimated: " + stored_date.label.partition(" (")[0]
+                conf = stored_label.get("confidence")
+                method_label = "Based on scene analysis"
+                detail = (
+                    f"Likely {stored_date.low}–{stored_date.high}"
+                    if stored_date.low is not None and stored_date.high is not None
+                    else "Range not given"
+                )
         conf_color = {"high": "text-emerald-400", "medium": "text-amber-400", "low": "text-slate-400"}.get(
             conf, "text-slate-400"
         )
         conf_label = {"high": "High confidence", "medium": "Moderate confidence", "low": "Low confidence"}.get(conf, "")
-        margin = estimate_result.get("margin", 10)
-        method_label = (
-            "Based on facial age analysis"
-            if estimate_result.get("method") == "facial_age_aggregation"
-            else "Based on scene analysis"
-        )
 
         result_section = Div(
             # Photo with estimate badge
@@ -185,13 +199,13 @@ def get(photo: str = "", sess=None, request=None):
             # Main estimate
             Div(
                 H2(
-                    f"Estimated: c. {estimate_result['year']}",
+                    heading,
                     cls="text-3xl font-serif font-bold text-white text-center",
                 ),
-                P(f"+/- {margin} years", cls="text-lg text-slate-400 text-center"),
+                P(detail, cls="text-lg text-slate-400 text-center") if detail else None,
                 Div(
-                    Span(conf_label, cls=f"text-sm font-medium {conf_color}"),
-                    Span(" · ", cls="text-slate-600"),
+                    Span(conf_label, cls=f"text-sm font-medium {conf_color}") if conf_label else None,
+                    Span(" · ", cls="text-slate-600") if conf_label else None,
                     Span(method_label, cls="text-xs text-slate-500"),
                     cls="flex items-center justify-center gap-1 mt-2",
                 ),
@@ -214,7 +228,7 @@ def get(photo: str = "", sess=None, request=None):
                     url=f"/tools/estimate?photo={photo}",
                     style="button",
                     label="Share Estimate",
-                    title=f"This photo was taken c. {estimate_result['year']}",
+                    title=stored_date.label if scene_only else f"This photo was taken c. {estimate_result['year']}",
                     text="AI-powered year estimation from historical photo analysis",
                 ),
                 A(
@@ -232,18 +246,23 @@ def get(photo: str = "", sess=None, request=None):
             cls="bg-slate-800/30 rounded-xl p-6 border border-slate-700/30 mt-8",
         )
     elif photo and not estimate_result:
-        # Photo selected but no estimate possible
+        # The estimator can return no result even when the archive has a stored date.
+        has_date = stored_date is not None and stored_date.year is not None
         photo_path = (selected_photo or {}).get("path") or (selected_photo or {}).get("filename", "")
         photo_url_val = storage.get_photo_url(photo_path) if photo_path else ""
         result_section = Div(
             Img(src=photo_url_val, alt="Selected photo", cls="w-full max-w-lg mx-auto rounded-xl shadow-lg mb-4")
             if photo_url_val
             else None,
-            P("Not enough data to estimate the year for this photo.", cls="text-slate-400 text-center"),
+            _main_mod._build_photo_date_badge(photo, selected_photo)
+            if has_date
+            else P("Not enough data to estimate the year for this photo.", cls="text-slate-400 text-center"),
             P(
                 "Photos with identified people and known birth years produce the best estimates.",
                 cls="text-xs text-slate-500 text-center mt-2",
-            ),
+            )
+            if not has_date
+            else None,
             A(
                 "Try another photo",
                 href="/tools/estimate",

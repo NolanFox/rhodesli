@@ -12,6 +12,8 @@ import logging
 import re
 from typing import Any
 
+from app.utils import _pl
+
 logger = logging.getLogger(__name__)
 
 
@@ -231,7 +233,10 @@ def _execute_aggregate(intent_result: dict, sb) -> dict[str, Any]:
     photo_count = photo_result.count if photo_result.count is not None else 0
     identity_count = identity_result.count if identity_result.count is not None else 0
 
-    message = f"The archive contains {photo_count} photos and {identity_count} identified people."
+    message = (
+        f"The archive contains {_pl(photo_count, 'photo')} and "
+        f"{_pl(identity_count, 'identified person', 'identified people')}."
+    )
 
     return {
         "result_type": "aggregate",
@@ -267,11 +272,8 @@ def _execute_unknown(intent_result: dict) -> dict[str, Any]:
         "result_type": "message",
         "items": [],
         "message": (
-            "I'm not sure what you're looking for. Try:\n"
-            '- A person\'s name (e.g., "Nace Capeluto")\n'
-            '- A time period (e.g., "Photos from the 1940s")\n'
-            '- A location (e.g., "Photos from Rhodes")\n'
-            '- A question (e.g., "How many photos are in the archive?")'
+            "I'm not sure what you're looking for. Try a name, a decade or a location.\n"
+            'You can also ask "How many photos are in the archive?"'
         ),
         "query_summary": "Suggestions",
     }

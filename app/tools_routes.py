@@ -11,6 +11,7 @@ Provides:
 from fasthtml.common import *
 from starlette.responses import RedirectResponse
 
+from app.components.nav import _archive_brand, _archive_name
 from app.main import rt
 
 import app.main as _main_mod
@@ -212,10 +213,13 @@ def get_estimate_redirect(photo: str = "", sess=None):
 
 
 @rt("/tools/search")
-def get(sess=None):
+def get(sess=None, request=None):
     """Archive Search — natural language query tool."""
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    nav_links = _main_mod._public_nav_links(active="tools", user=user)
+    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    archive_name = _archive_name(request, community_slug)
+    nav_prefix = _main_mod.community_url_prefix(community_slug)
+    nav_links = _main_mod._public_nav_links(active="tools", user=user, community_slug=community_slug)
 
     page_style = Style("""
         html, body { margin: 0; }
@@ -227,11 +231,10 @@ def get(sess=None):
             Input(
                 type="text",
                 name="q",
-                placeholder='Try "Nace Capeluto", "Photos from the 1940s", or "How many photos"...',
+                placeholder="Search by name, decade or location",
                 cls="w-full bg-slate-800 text-white border border-slate-600 rounded-lg px-4 py-3 "
                 "focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 "
                 "placeholder-slate-500",
-                autofocus=True,
                 aria_label="Search the archive",
             ),
             Button(
@@ -248,7 +251,7 @@ def get(sess=None):
             ),
             cls="flex gap-3",
         ),
-        hx_post="/tools/search",
+        hx_post=f"{nav_prefix}/tools/search",
         hx_target="#search-results",
         hx_swap="innerHTML",
         hx_indicator="#search-loading",
@@ -269,10 +272,8 @@ def get(sess=None):
                     "document.querySelector('input[name=q]').closest('form').requestSubmit();",
                 )
                 for q in [
-                    "Nace Capeluto",
                     "Photos from the 1940s",
                     "Wedding photos",
-                    "Photos from Rhodes",
                     "How many photos are in the archive?",
                 ]
             ],
@@ -299,12 +300,12 @@ def get(sess=None):
     results_div = Div(id="search-results")
 
     return (
-        Title("Archive Search | Rhodesli"),
+        Title(f"Archive Search | {archive_name or 'Rhodesli'}"),
         page_style,
         Main(
             Nav(
                 Div(
-                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href="/"),
+                    A(_archive_brand(archive_name, "text-lg font-serif font-bold text-white"), href=f"{nav_prefix}/"),
                     Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
                     cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
                 ),
@@ -434,7 +435,9 @@ def _render_search_results(result: dict, query: str):
         for item in items:
             photo_url = get_photo_url(item["path"]) if item.get("path") else ""
             meta_parts = []
-            if item.get("date_estimate"):
+            if item.get("date_label"):
+                meta_parts.append(item["date_label"])
+            elif item.get("date_estimate"):
                 meta_parts.append(f"~{item['date_estimate']}")
             if item.get("collection"):
                 meta_parts.append(item["collection"])
@@ -474,8 +477,8 @@ def _render_search_results(result: dict, query: str):
         counts = result.get("counts", {})
         stat_cards = []
         for label, value in [
-            ("Photos", counts.get("photos", 0)),
-            ("People", counts.get("identities", 0)),
+            ("Photo" if counts.get("photos") == 1 else "Photos", counts.get("photos", 0)),
+            ("Person" if counts.get("identities") == 1 else "People", counts.get("identities", 0)),
         ]:
             stat_cards.append(
                 Div(

@@ -15,6 +15,7 @@ from fasthtml.common import *
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from app.auth import get_current_user
+from app.components.nav import _archive_brand, _archive_name
 from core.photo_dates import capture_year
 from core.ui_safety import ensure_utf8_display
 
@@ -250,6 +251,7 @@ def public_person_page(
     is_admin: bool = False,
     community_slug: str = "rhodes",
     photos_share: bool = False,
+    archive_name: str = "",
 ) -> tuple:
     """
     Build the public shareable person page.
@@ -292,7 +294,7 @@ def public_person_page(
                             Nav(
                                 Div(
                                     A(
-                                        Span("Rhodesli", cls="text-xl font-bold text-white"),
+                                        _archive_brand(archive_name),
                                         href=f"{nav_prefix}/",
                                         cls="hover:opacity-90",
                                     ),
@@ -340,7 +342,7 @@ def public_person_page(
                     Nav(
                         Div(
                             A(
-                                Span("Rhodesli", cls="text-xl font-bold text-white"),
+                                _archive_brand(archive_name),
                                 href=f"{nav_prefix}/",
                                 cls="hover:opacity-90",
                             ),
@@ -851,11 +853,14 @@ def public_person_page(
         pass
 
     # --- Open Graph meta tags ---
-    og_title = f"{display_name} — Rhodesli Heritage Archive"
+    archive_title = archive_name or "Rhodesli Heritage Archive"
+    og_title = f"{display_name} — {archive_title}"
     photo_count = len(photo_ids)
     collection_count = len(collections)
     if photo_count > 0:
         og_description = f"Appears in {photo_count} {'photo' if photo_count == 1 else 'photos'} across {collection_count} {'collection' if collection_count == 1 else 'collections'}. Help identify more photos of {display_name}."
+    elif archive_name:
+        og_description = f"{display_name} in {archive_name}."
     else:
         og_description = (
             f"{display_name} in the Rhodesli Heritage Archive. Explore photographs from the Jewish community of Rhodes."
@@ -872,12 +877,12 @@ def public_person_page(
     # When rendered as the dedicated person-photo gallery, reframe OG/title and
     # point og:url at the /photos path so previews read "Photos of <Name>".
     if photos_share:
-        og_title = f"Photos of {display_name} — Rhodesli Heritage Archive"
+        og_title = f"Photos of {display_name} — {archive_title}"
         og_page_url = person_photos_url
         if photo_count > 0:
             og_description = (
                 f"{photo_count} {'photo' if photo_count == 1 else 'photos'} of {display_name} "
-                f"in the Rhodesli Heritage Archive. Do you recognize this person?"
+                f"in {archive_name or 'the Rhodesli Heritage Archive'}. Do you recognize this person?"
             )
 
     og_image_tags = (Meta(property="og:image", content=og_image_url),) if og_image_url else ()
@@ -1269,7 +1274,7 @@ def public_person_page(
         data_action="share-photo",
         # PRD-065: share the unambiguous "Photos of <Name>" gallery link.
         data_share_url=person_photos_url,
-        data_share_title=f"Photos of {display_name} — Jews of Rhodes Heritage Archive",
+        data_share_title=f"Photos of {display_name} — {archive_name or 'Jews of Rhodes Heritage Archive'}",
         data_share_text=f"Do you recognize {display_name}? See their photos in our heritage archive and help identify more.",
     )
 
@@ -1284,7 +1289,7 @@ def public_person_page(
             Nav(
                 Div(
                     A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
+                        _archive_brand(archive_name),
                         href=f"{nav_prefix}/",
                         cls="hover:opacity-90",
                     ),
@@ -1833,9 +1838,11 @@ def public_person_page(
             # Footer
             Div(
                 Div(
-                    P("Rhodesli Heritage Archive", cls="text-sm sm:text-xs text-slate-500 mb-1 font-serif"),
+                    P(archive_title, cls="text-sm sm:text-xs text-slate-500 mb-1 font-serif"),
                     P(
-                        "Preserving the memory of the Jewish community of Rhodes",
+                        "A photo archive on Rhodesli"
+                        if archive_name
+                        else "Preserving the memory of the Jewish community of Rhodes",
                         cls="text-[10px] text-slate-600 italic",
                     ),
                     Div(
@@ -1915,7 +1922,13 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
             return RedirectResponse(redirect_url, status_code=302)
 
     return public_person_page(
-        person_id, view=view, sort_by=sort_by, user=user, is_admin=user_is_admin, community_slug=community_slug
+        person_id,
+        view=view,
+        sort_by=sort_by,
+        user=user,
+        is_admin=user_is_admin,
+        community_slug=community_slug,
+        archive_name=_archive_name(request, community_slug),
     )
 
 
@@ -1956,6 +1969,7 @@ def get(person_id: str, sort_by: str = "date_asc", sess=None, request=None):
         is_admin=user_is_admin,
         community_slug=community_slug,
         photos_share=True,
+        archive_name=_archive_name(request, community_slug),
     )
 
 

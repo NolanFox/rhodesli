@@ -257,3 +257,20 @@ faces or app startup jobs. It exercises JSON date metadata and in-memory
 membership, so it cannot establish production loader parity or authorization.
 
 The follow-up geometry check sorts rendered rectangles by row then column and compares the visible order with the chronological order. Date sorts use grid rows so adding another batch cannot rebalance earlier cards into a different reading order. Other sorts retain the existing masonry layout. A separate tab checks that the final photo opens.
+
+### Visitor follow-up on the archive and evidence journey
+
+Search keeps the archive in the header, form and canonical link. Three examples
+use ordinary collection questions. The drawer takes keyboard focus when opened
+and returns it on dismissal. Timeline pages must keep their order and exhaust
+the list, including when a batch spans more than one calendar year.
+
+A date used to sort a photograph can be less specific than the evidence a
+visitor sees. Keep the displayed month, range or qualification when sorting and
+when showing search results. State a confidence only when a source supplies it.
+A file timestamp has a separate label from the date of the photograph.
+
+The synthetic journey passed 34 steps at each of two viewport widths. An
+additional Chromium check in `tests/acceptance/navigation_focus.py` exercises
+keyboard behavior with cached assets at 390 and 1440 pixels. The combined
+archive and date-adapter paths require their own review.
