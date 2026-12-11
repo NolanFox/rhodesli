@@ -3355,8 +3355,9 @@ def load_photo_registry():
                     "Supabase photo registry unavailable (returned None). "
                     "Set DATA_SOURCE=json on Railway as emergency rollback."
                 )
-            _photo_registry_cache = loaded
-            return _photo_registry_cache
+            if getattr(loaded, "photo_dates_unavailable", False) is not True:
+                _photo_registry_cache = loaded
+            return loaded
 
         # JSON mode (DATA_SOURCE=json) — rollback escape hatch only
         photo_index_path = data_path / "photo_index.json"
@@ -3380,12 +3381,6 @@ def save_photo_registry(registry):
     - photo_faces table is written alongside photos table
     """
     global _photo_registry_cache
-    _photo_registry_cache = registry
-
-    # Always write JSON as backup
-    photo_index_path = data_path / "photo_index.json"
-    registry.save(photo_index_path)
-
     # Build items for Supabase write
     items = [dict(v, photo_id=k) for k, v in registry._photos.items()]
     face_items = [{"photo_id": k, "face_ids": list(v.get("face_ids", []))} for k, v in registry._photos.items()]
@@ -3397,9 +3392,18 @@ def save_photo_registry(registry):
 
             shadow_write_photos_batch(items, strict=True)
             shadow_write_photo_faces_batch(face_items, strict=True)
-        except Exception as e:
-            logging.error(f"Postgres save_photo_registry failed: {e}")
-            # JSON backup already written above
+        except Exception:
+            _photo_registry_cache = None
+            _invalidate_all_caches()
+            logging.exception("Photo save incomplete. Reload and retry the idempotent write.")
+            raise
+
+    _photo_registry_cache = None if getattr(registry, "photo_dates_unavailable", False) is True else registry
+
+    photo_index_path = data_path / "photo_index.json"
+    registry.save(photo_index_path)
+
+    if DATA_SOURCE == "postgres":
         return
 
     # JSON mode: shadow-write to Supabase in background
@@ -3682,6 +3686,7 @@ import threading as _threading
 # Photo metadata cache (rebuilt on each request for simplicity)
 _cache_lock = _threading.RLock()  # Guards _build_caches() (re-entrant: held across build and failure reset)
 _photo_cache = None
+_photo_cache_needs_dates = False
 _face_to_photo_cache = None
 _photo_id_aliases = None  # Maps photo_index.json IDs → SHA256 cache IDs
 _photo_alias_build_failed = False  # True when the alias map may be partial (scoped views fail closed)
@@ -3831,6 +3836,11 @@ def _upload_new_files_to_r2(data_dir: Path, job_id: str):
                             logging.warning(f"Failed to upload crop {r2_key}: {e}")
 
 
+def _photo_cache_current():
+    # Keep authoritative aliases during outages. Rebuild the metadata once a registry retry succeeds.
+    return _photo_cache is not None and not (_photo_cache_needs_dates and _photo_registry_cache is not None)
+
+
 def _build_caches():
     """Build the photo caches once; a failed build is discarded so the next request retries.
 
@@ -3838,12 +3848,12 @@ def _build_caches():
     and the build-in-progress flag set (scoped photo views denied until restart).
     """
     global _photo_cache, _photo_cache_building
-    if _photo_cache is not None and not _photo_cache_building:
+    if _photo_cache_current() and not _photo_cache_building:
         return
     # Hold the lock across the build and its failure reset, so a failed build cannot erase a
     # concurrent successful retry and no request sees a half-reset state.
     with _cache_lock:
-        if _photo_cache is not None and not _photo_cache_building:
+        if _photo_cache_current() and not _photo_cache_building:
             return
         if _photo_cache_building:  # leftover of a failed build in this thread: start clean
             _photo_cache = None
@@ -3868,20 +3878,23 @@ def _build_caches_impl():
     background prewarm and request handling.
     """
     global _photo_cache, _face_to_photo_cache, _photo_id_aliases, _photo_alias_build_failed, _photo_cache_building
-    if _photo_cache is not None:
+    global _photo_cache_needs_dates
+    if _photo_cache_current():
         return  # Fast path: already built
     with _cache_lock:
-        if _photo_cache is not None:
+        if _photo_cache_current():
             return  # Double-check after acquiring lock
         # Other requests take the fast path as soon as _photo_cache is set, before the alias map
         # below exists; scoped authorization denies until the build finishes (_cache_registry_rows).
         _photo_cache_building = True
         _photo_cache = load_embeddings_for_photos()
+        _photo_cache_needs_dates = False
 
         # Merge source data and filter faces using photo registry (Supabase-backed).
         # PRD-051 (Session 112): No JSON reads — photo_registry is the single source.
         try:
             photo_registry = load_photo_registry()
+            _photo_cache_needs_dates = getattr(photo_registry, "photo_dates_unavailable", False) is True
 
             # Build filename-based maps from photo registry.
             # These handle the ID mismatch between registry IDs (inbox_*) and

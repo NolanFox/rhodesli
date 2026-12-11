@@ -9,21 +9,9 @@ Uses the production _call_gemini_date_estimate() function with:
 - Incremental results saved to date_labels.json
 
 Usage:
-    # Dry run: count photos, show cost estimate
-    python scripts/batch_gemini_for_person.py --dry-run \\
-        --identity 65207728-9ee6-48c1-be68-a2da23354caf \\
-        --identity 85546ebf-75b9-4971-a9d4-b2ce2271bc19
-
-    # Run estimation for Esther + Albert
-    python scripts/batch_gemini_for_person.py \\
-        --identity 65207728-9ee6-48c1-be68-a2da23354caf \\
-        --identity 85546ebf-75b9-4971-a9d4-b2ce2271bc19 \\
-        --max-cost 15.00
-
-    # Skip photos that already have estimates
-    python scripts/batch_gemini_for_person.py --skip-existing ...
-
-Session 142: Created for batch Gemini analysis of Esther Burd Fox and Albert Fox photos.
+    python scripts/batch_gemini_for_person.py --dry-run --identity ID
+    python scripts/batch_gemini_for_person.py --identity ID --max-cost 15.00
+    python scripts/batch_gemini_for_person.py --identity ID --skip-existing
 """
 
 import argparse
@@ -200,49 +188,59 @@ def get_photos_for_identities(identity_ids: list[str]) -> dict[str, dict]:
     return result
 
 
-def load_existing_estimates() -> set[str]:
-    """Load photo IDs that already have Gemini date estimates.
+def load_existing_estimates(*, without_gedcom: bool = False, local_inventory: bool = True) -> set[str]:
+    """Return IDs with actual estimates. Batch selection always requires the database."""
+    from app.supabase_data import get_supabase_client, load_date_labels_from_supabase
+    from core.photo_dates import resolve_photo_date
 
-    Checks BOTH local JSON and Supabase (source of truth) to avoid
-    overwriting existing labels — especially human corrections.
-    Codex P1 fix: Session 143.
-    """
-    existing = set()
-
-    # Check date_labels.json (local backup)
-    labels_path = Path("rhodesli_ml/data/date_labels.json")
-    if labels_path.exists():
+    # Support standalone inspection of an offline cache only. A configured or
+    # failed database read must never fall back to a stale list of IDs.
+    if (
+        local_inventory
+        and not without_gedcom
+        and not os.environ.get("SUPABASE_URL")
+        and not os.environ.get("RHODESLI_FIXTURE_DIR")
+        and get_supabase_client() is None
+    ):
+        labels_path = Path("rhodesli_ml/data/date_labels.json")
+        if not labels_path.exists():
+            return set()
         with open(labels_path) as f:
-            data = json.load(f)
-        for entry in data.get("labels", []):
-            existing.add(entry.get("photo_id", ""))
+            entries = json.load(f).get("labels", [])
+        return {
+            entry["photo_id"]
+            for entry in entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("photo_id"), str)
+            and entry["photo_id"].strip()
+            and resolve_photo_date(None, entry).is_estimate
+        }
 
-    # Also check Supabase (source of truth) — prevents overwriting human corrections
-    try:
-        from dotenv import load_dotenv
+    labels = load_date_labels_from_supabase()
+    if labels is None:
+        raise RuntimeError("Could not verify existing date estimates")
+    return {
+        pid
+        for pid, label in labels.items()
+        if resolve_photo_date(None, label).is_estimate and not (without_gedcom and label.get("gedcom_context_sent"))
+    }
 
-        load_dotenv()
-        _sb_url = os.environ.get("SUPABASE_URL")
-        _sb_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
-        if _sb_url and _sb_key:
-            from supabase import create_client
 
-            sb = create_client(_sb_url, _sb_key)
-            offset = 0
-            while True:
-                resp = sb.table("date_labels").select("photo_id").range(offset, offset + 999).execute()
-                if not resp.data:
-                    break
-                for row in resp.data:
-                    existing.add(row["photo_id"])
-                if len(resp.data) < 1000:
-                    break
-                offset += 1000
-            logger.info(f"Loaded {len(existing)} existing estimates (local + Supabase)")
-    except Exception as e:
-        logger.warning(f"Could not check Supabase for existing estimates: {e}")
+def _save_date_estimate(client, photo_id: str, label_entry: dict) -> dict:
+    """Send only estimate changes to the guarded writer, then return the cache entry."""
+    from app.supabase_data import _date_documents, merge_date_estimate
 
-    return existing
+    # Omit protected keys instead of replaying their potentially stale values.
+    stored = dict(_date_documents(client, [photo_id])).get(photo_id, {})
+    protected = {"date_refinement_history", "human_date_correction", "human_location_correction"}
+    protected.update(k for k, v in stored.items() if isinstance(v, dict) and v.get("source") == "human")
+    fields = {k: v for k, v in label_entry.items() if k != "_photo_date" and k not in protected}
+    if merge_date_estimate(client, photo_id, fields) is not True:
+        raise RuntimeError("Date estimate merge was not confirmed")
+
+    # Mirror the estimate without exporting registry data into the label cache.
+    cached = {k: v for k, v in stored.items() if k != "_photo_date"}
+    return {**cached, **fields}
 
 
 def resolve_photo_path(photo_entry: dict) -> Path | None:
@@ -282,52 +280,25 @@ def run_batch(
         logger.error("GEMINI_API_KEY not set. Add it to .env or set as environment variable.")
         sys.exit(1)
 
+    from app.supabase_data import get_supabase_client
+
+    date_client = get_supabase_client()
+    if date_client is None and (not dry_run or skip_existing or rerun_without_gedcom):
+        raise RuntimeError("A database client is required to verify or save date estimates")
+
     # Get all photos
     photos = get_photos_for_identities(identity_ids)
     logger.info(f"Total unique photos: {len(photos)}")
 
-    # Filter already-estimated
-    if rerun_without_gedcom:
-        # Only re-run photos that have estimates but lack GEDCOM context
-        # P1 fix (Codex): must NOT fall through to full photo set if Supabase unavailable
-        try:
-            url = os.environ.get("SUPABASE_URL")
-            key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
-            if not url or not key:
-                logger.error("--rerun-without-gedcom requires SUPABASE_URL + key. Aborting.")
-                return
-            if url and key:
-                from supabase import create_client as _sc_gedcom
-
-                _sb_gedcom = _sc_gedcom(url, key)
-                all_dl = {}
-                offset = 0
-                while True:
-                    r = _sb_gedcom.table("date_labels").select("photo_id, data").range(offset, offset + 999).execute()
-                    for row in r.data or []:
-                        if row.get("data"):
-                            all_dl[row["photo_id"]] = row["data"]
-                    if len(r.data or []) < 1000:
-                        break
-                    offset += 1000
-                # Keep only photos that have labels WITHOUT gedcom_context_sent
-                before = len(photos)
-                photos = {
-                    pid: p for pid, p in photos.items() if pid in all_dl and not all_dl[pid].get("gedcom_context_sent")
-                }
-                logger.info(
-                    f"Re-running {len(photos)} photos without GEDCOM context (skipped {before - len(photos)} with GEDCOM)"
-                )
-        except Exception as e:
-            logger.error(f"Failed to check GEDCOM context: {e}")
-            return
-    elif skip_existing:
-        existing = load_existing_estimates()
-        before = len(photos)
-        photos = {pid: p for pid, p in photos.items() if pid not in existing}
-        skipped = before - len(photos)
-        if skipped:
-            logger.info(f"Skipping {skipped} photos with existing estimates")
+    if rerun_without_gedcom or skip_existing:
+        existing = load_existing_estimates(without_gedcom=rerun_without_gedcom, local_inventory=False)
+        if rerun_without_gedcom:
+            photos = {pid: p for pid, p in photos.items() if pid in existing}
+            logger.info(f"Re-running {len(photos)} estimates without GEDCOM context")
+        else:
+            before = len(photos)
+            photos = {pid: p for pid, p in photos.items() if pid not in existing}
+            logger.info(f"Skipping {before - len(photos)} photos with existing estimates")
 
     # Filter photos without local files
     photos_with_files = {}
@@ -809,43 +780,22 @@ def run_batch(
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "batch_context": {
                     "identities": photo.get("identities", []),
-                    "trigger": "session_142_esther_albert",
+                    "trigger": "batch_gemini_for_person",
                 },
             }
 
+            # A failed or unconfirmed merge stops the batch before cache or success accounting.
+            cached_label = _save_date_estimate(date_client, pid, label_entry)
             if pid in existing_labels:
-                labels_data["labels"][existing_labels[pid]] = label_entry
+                index = existing_labels[pid]
+                # Leave any legacy cache-only capture in place. It is never sent upstream.
+                previous = labels_data["labels"][index]
+                if "_photo_date" in previous:
+                    cached_label["_photo_date"] = previous["_photo_date"]
+                labels_data["labels"][index] = cached_label
             else:
-                labels_data["labels"].append(label_entry)
+                labels_data["labels"].append(cached_label)
                 existing_labels[pid] = len(labels_data["labels"]) - 1
-
-            # Write to Supabase immediately (source of truth — data-layer.md rule)
-            # Read-merge-write: preserve human corrections + refinement history (Codex P1)
-            try:
-                from supabase import create_client as _create_sb
-
-                _sb_url = os.environ.get("SUPABASE_URL")
-                _sb_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
-                if _sb_url and _sb_key:
-                    _sb = _create_sb(_sb_url, _sb_key)
-                    # Read existing label to preserve human-sourced fields
-                    existing = _sb.table("date_labels").select("data").eq("photo_id", pid).execute()
-                    existing_data = (existing.data[0]["data"] if existing.data else {}) or {}
-                    # Preserve fields with source="human" and refinement history
-                    preserved_keys = {"date_refinement_history", "human_date_correction", "human_location_correction"}
-                    for key in preserved_keys:
-                        if key in existing_data and key not in label_entry:
-                            label_entry[key] = existing_data[key]
-                    # Preserve any field where existing has source="human"
-                    for key, val in existing_data.items():
-                        if isinstance(val, dict) and val.get("source") == "human":
-                            label_entry[key] = val
-                    _sb.table("date_labels").upsert(
-                        {"photo_id": pid, "data": label_entry},
-                        on_conflict="photo_id",
-                    ).execute()
-            except Exception as _sync_err:
-                logger.warning(f"  Supabase date_labels sync failed: {_sync_err}")
 
             success_count += 1
             total_cost += cost_per_photo

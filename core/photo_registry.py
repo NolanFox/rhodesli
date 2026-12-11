@@ -50,6 +50,7 @@ class PhotoRegistry:
     def __init__(self):
         self._photos: dict[str, dict] = {}
         self._face_to_photo: dict[str, str] = {}
+        self.photo_dates_unavailable = False  # Transient, never persisted in the photo index.
         self._filename_to_photo_id: dict[str, str] = {}  # basename -> photo_id
         self._sha256_to_photo_id: dict[str, str] = {}  # SHA256(basename)[:16] -> photo_id
 
@@ -384,14 +385,14 @@ class PhotoRegistry:
     def load_from_postgres(cls) -> "PhotoRegistry | None":
         """Load registry from Supabase Postgres.
 
-        Queries photos, photo_faces and date_labels and reconstructs the same
-        in-memory structure as the JSON load() method.
+        Photos and faces are required. A failed optional date scan leaves
+        both intact and marks the registry for retry on the next load.
 
         Returns:
             PhotoRegistry instance, or None if Supabase is unavailable.
         """
         try:
-            from app.supabase_data import get_supabase_client, load_photo_dates
+            from app.supabase_data import get_supabase_client, load_photo_dates, _photo_date_fields, _merge_photo_dates
         except ImportError:
             logger.warning("supabase_data not available for Postgres photo load")
             return None
@@ -408,10 +409,9 @@ class PhotoRegistry:
             while True:
                 result = (
                     client.table("photos")
-                    .select(
-                        "photo_id, path, source, collection, source_url, "
-                        "width, height, upload_date, uploaded_by, job_id, created_at, updated_at"
-                    )
+                    # Date columns vary by schema. Select existing columns and
+                    # copy only allowlisted fields into the registry below.
+                    .select("*")
                     .range(offset, offset + page_size - 1)
                     .execute()
                 )
@@ -448,8 +448,15 @@ class PhotoRegistry:
                 face_to_photo[fid] = pid
                 photo_face_ids.setdefault(pid, set()).add(fid)
 
-            photo_dates = load_photo_dates(client)
             registry = cls()
+            try:
+                photo_dates = load_photo_dates(client)
+            except Exception as exc:
+                # Discard the entire enrichment, including any pages before the failure.
+                registry.photo_dates_unavailable = True
+                photo_dates = {}
+                logger.warning("Photo dates unavailable (%s), serving photos and faces only", type(exc).__name__)
+
             for row in all_photos:
                 photo_id = row["photo_id"]
                 entry: dict = {
@@ -474,7 +481,8 @@ class PhotoRegistry:
                     entry["created_at"] = row["created_at"]
                 if row.get("updated_at"):
                     entry["updated_at"] = row["updated_at"]
-                entry.update(photo_dates.get(photo_id, {}))
+                raw_dates = {k: v for k, v in _photo_date_fields(row).items() if v is not None}
+                entry.update(_merge_photo_dates(raw_dates, photo_dates.get(photo_id, {}).copy()))
                 registry._photos[photo_id] = entry
 
             registry._face_to_photo = face_to_photo

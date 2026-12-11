@@ -96,7 +96,7 @@ def test_partial_update_keeps_capture_and_scan_separate(client):
     db.shadow_write_photos_batch([dict(photo, exif_datetime="2014:01:02 03:04:05")], strict=True)
     db.shadow_write_photo(photo, strict=True)
     assert db.load_date_labels_from_supabase() == {}
-    assert client.store.rows("date_labels")[0].keys() == {"photo_id", "data"}
+    assert client.store.rows("date_labels")[0].keys() == {"photo_id", "data", "updated_at"}
     row = PhotoRegistry.load_from_postgres()._photos["partial"]
     assert row["date_taken"] == "2003" and row["date_taken_source"] == "human"
     assert device_timestamp(row) == "2014:01:02 03:04:05"
@@ -162,6 +162,7 @@ def test_short_date_pages_continue_and_repeats_abort():
 
     store = MagicMock()
     query = store.table.return_value.select.return_value.order.return_value
+    query.gt.return_value = query
     execute = query.range.return_value.execute
 
     def page(pid):
@@ -201,6 +202,7 @@ def test_unbounded_distinct_pages_raise_instead_of_publishing_partial_results(mo
     store = MagicMock()
     table = store.table.return_value
     query = table.select.return_value.order.return_value
+    query.gt.return_value = query
     monkeypatch.setattr(db, "_MAX_DATE_PAGES", 3)
     query.range.return_value.execute.side_effect = [
         MagicMock(data=[{"photo_id": str(i), "data": {"_photo_date": {"date_taken": "1950"}}}])

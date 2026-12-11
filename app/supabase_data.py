@@ -663,8 +663,9 @@ def shadow_write_photo(photo_data: dict, strict: bool = False) -> None:
             "uploaded_by": photo_data.get("uploaded_by"),
             "job_id": photo_data.get("job_id"),
         }
+        plan = _prepare_photo_dates(client, [photo_data])
         client.table("photos").upsert(row).execute()
-        _write_photo_dates(client, [photo_data])
+        _commit_photo_dates(client, plan.values())
     except Exception as e:
         logger.error(f"Shadow write photo failed: {e}")
         try:
@@ -759,6 +760,14 @@ def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> 
 
     written = 0
     batch_size = 100
+    # Finish every required read before the first authoritative photo write.
+    try:
+        plan = _prepare_photo_dates(client, photos_list)
+    except Exception:
+        if strict:
+            raise
+        logger.warning("Photo date preflight failed, no photos saved")
+        return 0
     for i in range(0, len(photos_list), batch_size):
         batch = photos_list[i : i + batch_size]
         rows = []
@@ -780,7 +789,7 @@ def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> 
             )
         try:
             client.table("photos").upsert(rows).execute()
-            _write_photo_dates(client, batch)
+            _commit_photo_dates(client, [plan[p["photo_id"]] for p in batch if p.get("photo_id") in plan])
             written += len(rows)
         except Exception as e:
             logger.error(f"Shadow write photos batch failed: {e}")
@@ -969,40 +978,39 @@ _MAX_DATE_PAGES = 10_000  # Fail explicitly if even a changing server never sign
 _PHOTO_DATE_FIELDS = ("date_taken", "date_taken_source", "exif_datetime", "exif_datetime_tag", "date_estimate")
 
 
-def _date_documents(client, photo_ids=None):
-    """Read whole documents before changing either part. Never merge after a failed read."""
-    page_size = 1000
-    offset = 0
+def _date_documents(client, photo_ids=None, *, versioned=False):
+    """Advance by unique key. A deletion cannot shift the next page out of view."""
+    after = None
     seen = set()
     for _ in range(_MAX_DATE_PAGES):
-        query = client.table("date_labels").select("photo_id, data")
-        if photo_ids is not None and hasattr(query, "in_"):
+        query = client.table("date_labels").select("photo_id, data, updated_at")
+        if photo_ids is not None:
             query = query.in_("photo_id", list(photo_ids))
-        if hasattr(query, "order"):
-            query = query.order("photo_id")
-        rows = query.range(offset, offset + page_size - 1).execute().data
+        query = query.order("photo_id")
+        if after is not None:
+            query = query.gt("photo_id", after)
+        rows = query.range(0, 999).execute().data
         if not isinstance(rows, list):
             raise ConnectionError("Missing date label query result")
         if not rows:
-            break
+            return
         for row in rows:
-            photo_id = row["photo_id"]
-            if not photo_id or photo_id in seen:
+            if not isinstance(row, dict) or "data" not in row or (versioned and "updated_at" not in row):
+                raise ValueError("Incomplete date label projection")
+            pid = row.get("photo_id")
+            if not isinstance(pid, str) or not pid or pid in seen:
                 raise ValueError("Incomplete or repeated date label page")
-            seen.add(photo_id)
-            if photo_ids is not None and photo_id not in photo_ids:
-                continue
-            data = row.get("data")
-            if data is None:
-                continue
+            seen.add(pid)
+            after = pid
+            if photo_ids is not None and pid not in photo_ids:
+                raise ValueError("Unexpected photo in date label projection")
+            data = row["data"]
             if not isinstance(data, dict):
                 if photo_ids is not None:
                     raise ValueError("Cannot merge non-object date label data")
                 continue
-            yield photo_id, data
-        offset += len(rows)
-    else:
-        raise ConnectionError("Date label page limit exceeded without a terminal read")
+            yield pid, (data, row["updated_at"]) if versioned else data
+    raise ConnectionError("Date label page limit exceeded without a terminal read")
 
 
 def _photo_date_fields(photo):
@@ -1042,35 +1050,97 @@ def _merge_photo_dates(previous, fields):
     return dates
 
 
-def _write_photo_dates(client, photos):
-    """Update supplied date fields only, leaving estimates and other enrichment intact."""
+def _date_versions(client, ids):
+    ids = list(ids)
+    versions = {}
+    for start in range(0, len(ids), 100):
+        versions.update(_date_documents(client, ids[start : start + 100], versioned=True))
+    return versions
+
+
+def _guarded_merge(client, pid, snapshot, merge):
+    """Optimistic update. Only cooperating writers advance the version column."""
+    from datetime import datetime, timedelta, timezone
+
+    for _ in range(3):
+        data, version = snapshot if snapshot is not None else ({}, None)
+        patch = merge(data)
+        if patch is None:
+            return True
+        now = datetime.now(timezone.utc)
+        if version is not None:
+            previous = datetime.fromisoformat(version.replace("Z", "+00:00"))
+            now = max(now, previous + timedelta(microseconds=1))
+        row = {**patch, "photo_id": pid, "updated_at": now.isoformat()}
+        table = client.table("date_labels")
+        if snapshot is None:
+            # Default PostgREST representation returns only rows actually inserted.
+            query = table.upsert(row, on_conflict="photo_id", ignore_duplicates=True)
+        else:
+            query = table.update(row).eq("photo_id", pid)
+            query = query.is_("updated_at", "null") if version is None else query.eq("updated_at", version)
+        result = query.execute().data
+        if isinstance(result, list) and len(result) == 1 and result[0].get("photo_id") == pid:
+            return True
+        if result != []:
+            raise ConnectionError("Unconfirmed date document write")
+        snapshot = _date_versions(client, [pid]).get(pid)
+        if snapshot is None:
+            raise ConnectionError("Date document missing after conflicting write")
+    raise ConnectionError("Concurrent date edits, retry with fresh data")
+
+
+def _prepare_photo_dates(client, photos):
     updates = {p["photo_id"]: fields for p in photos if (fields := _photo_date_fields(p))}
-    if not updates:
-        return
-    existing = dict(_date_documents(client, updates))
-    rows = []
-    for pid, fields in updates.items():
-        data = existing.get(pid, {})
-        previous = data.get(_PHOTO_DATE_KEY, {})
-        dates = _merge_photo_dates(previous, fields)
-        if dates != previous:
-            rows.append({"photo_id": pid, "data": {**data, _PHOTO_DATE_KEY: dates}})
-    if rows:
-        client.table("date_labels").upsert(rows, on_conflict="photo_id").execute()
+    existing = _date_versions(client, updates)
+    return {pid: (pid, existing.get(pid), fields) for pid, fields in updates.items()}
 
 
-def _preserve_photo_dates(client, rows):
-    """Label updates cannot supply, replace or clear the registry's date provenance."""
-    if not rows:
-        return
-    existing = dict(_date_documents(client, {row["photo_id"] for row in rows}))
+def _commit_photo_dates(client, plan):
+    for pid, snapshot, fields in plan:
+        def merge(data):
+            previous = data.get(_PHOTO_DATE_KEY, {})
+            if not isinstance(previous, dict):
+                raise ValueError("Malformed capture provenance")
+            dates = _merge_photo_dates(previous, fields.copy())
+            if dates == previous:
+                return None
+            if snapshot is not None and snapshot[0].get(_PHOTO_DATE_KEY, {}) != previous:
+                raise ConnectionError("Capture changed during edit, reload before saving")
+            if snapshot is None and previous:
+                raise ConnectionError("Concurrent capture insert, reload before saving")
+            return {"data": {**data, _PHOTO_DATE_KEY: dates}}
+
+        _guarded_merge(client, pid, snapshot, merge)
+
+
+def _write_photo_dates(client, photos):
+    _commit_photo_dates(client, _prepare_photo_dates(client, photos).values())
+
+
+def _merge_labels(client, rows, *, estimates_only=False):
+    existing = _date_versions(client, {row["photo_id"] for row in rows})
     for row in rows:
-        data = dict(row["data"])
-        data.pop(_PHOTO_DATE_KEY, None)
-        stored = existing.get(row["photo_id"], {})
-        if _PHOTO_DATE_KEY in stored:
-            data[_PHOTO_DATE_KEY] = stored[_PHOTO_DATE_KEY]
-        row["data"] = data
+        def merge(stored):
+            fields = dict(row["data"])
+            fields.pop(_PHOTO_DATE_KEY, None)
+            if estimates_only:
+                if stored.get("source") == "human":
+                    raise ValueError("Refusing to replace a human date")
+                protected = {"human_date_correction", "human_location_correction", "date_refinement_history"}
+                protected.update(k for k, v in stored.items() if isinstance(v, dict) and v.get("source") == "human")
+                for key in protected:
+                    fields.pop(key, None)
+            return {**row, "data": {**stored, **fields}}
+
+        pid = row["photo_id"]
+        _guarded_merge(client, pid, existing.get(pid), merge)
+
+
+def merge_date_estimate(client, photo_id, fields):
+    """Batch enrichment cannot replace a capture or a human correction."""
+    _merge_labels(client, [{"photo_id": photo_id, "data": fields}], estimates_only=True)
+    return True
 
 
 def sync_date_label(photo_id: str, label_data: dict) -> None:
@@ -1101,8 +1171,7 @@ def sync_date_label(photo_id: str, label_data: dict) -> None:
             "location_evidence": label_data.get("location_estimate"),
             "gemini_raw_location": label_data.get("gemini_raw_location"),
         }
-        _preserve_photo_dates(client, [row])
-        client.table("date_labels").upsert(row, on_conflict="photo_id").execute()
+        _merge_labels(client, [row])
         logger.debug(f"Synced date label for {photo_id}")
     except (*_SUPABASE_ERRORS, ValueError) as e:
         logger.warning(f"Supabase date label sync failed for {photo_id}: {e}")
@@ -1142,8 +1211,7 @@ def sync_date_labels_batch(labels_list: list) -> int:
                 }
             )
         try:
-            _preserve_photo_dates(client, rows)
-            client.table("date_labels").upsert(rows, on_conflict="photo_id").execute()
+            _merge_labels(client, rows)
             written += len(rows)
         except (*_SUPABASE_ERRORS, ValueError) as e:
             logger.warning(f"Supabase date labels batch sync failed: {e}")
@@ -1163,7 +1231,7 @@ def load_date_labels_from_supabase() -> dict | None:
             if label:
                 labels[pid] = label
         return labels
-    except _SUPABASE_ERRORS as e:
+    except (*_SUPABASE_ERRORS, ValueError) as e:
         logger.warning(f"Supabase date labels load failed: {e}")
         return None
 

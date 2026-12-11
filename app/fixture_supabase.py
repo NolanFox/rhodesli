@@ -168,6 +168,7 @@ class FixtureQuery:
         return self
 
     def upsert(self, rows, on_conflict=None, **_kwargs):
+        self._ignore_duplicates = _kwargs.get("ignore_duplicates", False)
         self._op, self._payload = "upsert", rows
         self._on_conflict = on_conflict
         return self
@@ -213,6 +214,8 @@ class FixtureQuery:
                 if self._op == "upsert":
                     existing = next((r for r in rows if all(_coerce(r.get(k), new.get(k)) for k in keys)), None)
                 if existing is not None:
+                    if self._ignore_duplicates:
+                        continue
                     existing.update(new)
                     written.append(copy.deepcopy(existing))
                 else:
