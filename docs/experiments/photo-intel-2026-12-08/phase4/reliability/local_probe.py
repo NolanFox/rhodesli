@@ -139,7 +139,7 @@ class ProjectionStore:
         return self
 
     def order(self, column):
-        assert column == "photo_id"
+        assert column == ("face_id" if self.name == "photo_faces" else "photo_id")
         return self
 
     def gt(self, column, value):
@@ -169,7 +169,7 @@ class ProjectionStore:
         else:
             rows = [json.loads(doc) for (table, _), doc in self.rows.items() if table == self.name]
         matches = [r for r in rows if all(f(r) for f in self.filters)]
-        matches.sort(key=lambda row: row["photo_id"])
+        matches.sort(key=lambda row: row["face_id" if self.name == "photo_faces" else "photo_id"])
         if self.write is None:
             return SimpleNamespace(data=[
                 r if self.fields == ["*"] else {f: r.get(f) for f in self.fields}

@@ -417,10 +417,9 @@ class TestPhotoRegistryPostgresLoad:
                 # Second call returns empty for pagination end
                 mock_result_empty = MagicMock()
                 mock_result_empty.data = []
-                mock_table.select.return_value.range.return_value.execute.side_effect = [
-                    mock_result,
-                    mock_result_empty,
-                ]
+                ordered = mock_table.select.return_value.order.return_value
+                ordered.range.return_value.execute.return_value = mock_result
+                ordered.gt.return_value.range.return_value.execute.return_value = mock_result_empty
             elif table_name == "date_labels":
                 ordered = mock_table.select.return_value.order.return_value
                 ordered.range.return_value.execute.return_value = MagicMock(data=[])
@@ -429,10 +428,9 @@ class TestPhotoRegistryPostgresLoad:
                 mock_result.data = face_rows
                 mock_result_empty = MagicMock()
                 mock_result_empty.data = []
-                mock_table.select.return_value.range.return_value.execute.side_effect = [
-                    mock_result,
-                    mock_result_empty,
-                ]
+                ordered = mock_table.select.return_value.order.return_value
+                ordered.range.return_value.execute.return_value = mock_result
+                ordered.gt.return_value.range.return_value.execute.return_value = mock_result_empty
             return mock_table
 
         mock_client.table.side_effect = _table_side_effect
