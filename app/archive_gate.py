@@ -7,7 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Match, Mount
 
-from app import archive_scope, main
+from app import archive_scope
 from app.archive_route_policy import POLICY
 
 
@@ -26,6 +26,8 @@ def _match(request):
 
 
 def _media(scope, request, path, params):
+    from app import main
+
     if request.method not in {"GET", "HEAD"}:
         return False
     key = request.scope["path"].removeprefix("/").removeprefix("static/")
@@ -91,6 +93,8 @@ async def _valid_write(request, scope, admin):
 
 class ArchiveGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        from app import main
+
         category, path, params = _match(request)
         if path is None:
             return await call_next(request)

@@ -7,7 +7,6 @@ import os
 from pathlib import PurePosixPath
 from threading import Lock
 
-from app import main
 
 _active = ContextVar("archive_scope", default=None)
 _lock = Lock()
@@ -40,6 +39,8 @@ PUBLIC_MEDIA = _published()
 
 class ArchiveScope:
     def __init__(self, community, ids, failed=False):
+        from app import main
+
         self.community = community
         self.event_setup = False
         self.generation = _generation
@@ -80,6 +81,8 @@ class ArchiveScope:
             self.mode = "deny"
 
     def photo(self, pid):
+        from app import main
+
         if self.mode == "open":
             return True
         if self.mode == "deny" or not pid:
@@ -92,6 +95,8 @@ class ArchiveScope:
 
     @cached_property
     def _identities(self):
+        from app import main
+
         if self.mode != "scoped":
             return frozenset()
         try:
@@ -125,6 +130,8 @@ class ArchiveScope:
         return None if self.mode == "open" else set(self._identities)
 
     def identity(self, iid):
+        from app import main
+
         if self.mode == "open":
             return True
         if self.mode == "deny" or not iid:
@@ -169,6 +176,8 @@ class ArchiveScope:
         return [e for e in events if self.event(e.get("id"), admin)]
 
     def media(self, key):
+        from app import main
+
         if key not in PUBLIC_MEDIA or self.mode == "deny":
             return False
         kind, _, filename = key.partition("/")
@@ -215,6 +224,8 @@ def scope_for(request):
 
 
 def community_identities(community):
+    from app import main
+
     if not community or not community.get("id"):
         return None
     scope = current_scope()

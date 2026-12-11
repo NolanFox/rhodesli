@@ -305,7 +305,10 @@ class TestPhotosRouteCommunityScoping:
         # displayed entry through ALL registry rows behind it (behaviour is covered by
         # tests/test_scope_alias_collision.py, which fails on the old alias check).
         assert "community_photo_ids is not None" in source
-        assert "_cache_photo_in_scope(" in source and "photo_id_val" in source
+        from app.archive_scope import ArchiveScope
+
+        assert "scope.photo(photo_id_val)" in source
+        assert "_cache_photo_in_scope(" in inspect.getsource(ArchiveScope.photo)
 
     def test_browse_routes_extracts_community_context(self):
         """browse_routes extracts community_slug and community from request.state."""
