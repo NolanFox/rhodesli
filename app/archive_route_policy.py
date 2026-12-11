@@ -84,6 +84,8 @@ _allow(
             "faces",
             "photos",
             "rejected",
+            "rejected/close",
+            "neighbors/close",
             "notes",
             "metadata-form",
             "metadata-display",
@@ -165,14 +167,11 @@ _allow(
 /api/gedcom/search
 /api/health/data
 /api/identity/{identity_id}/neighbors
-/api/identity/{identity_id}/neighbors/close
-/api/identity/{identity_id}/rejected/close
 /api/identity/{identity_id}/skip-hints
 /api/identity/{source_id}/distance/{target_id}
 /api/identity/{target_id}/co-occurrence-preview/{neighbor_id}
 /api/identity/{target_id}/compare/{neighbor_id}
 /api/match/next-pair
-/api/onboarding/discover
 /api/proposed-matches
 /compare/pair
 /compare/result/{result_id}
@@ -328,7 +327,7 @@ _allow(
 GRAPH_PATHS = frozenset({"/connect", "/tree", "/map", "/api/tree/data", "/api/tree/search", "/api/tree/expand"})
 _allow("SCOPED_LIST", "GET", *GRAPH_PATHS)
 
-_allow("SCOPED_LIST", "GET", "/activity")
+_allow("SCOPED_LIST", "GET", "/activity", "/api/onboarding/discover")
 PENDING_PATHS = frozenset(
     [
         "/api/annotations/submit",

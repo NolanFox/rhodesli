@@ -13566,8 +13566,7 @@ def get(photo_id: str, request=None):
     )
 
 
-@rt("/api/onboarding/discover")
-def get(surnames: str = "", request=None):
+def _local_onboarding(surnames, request):
     """Return HTML fragment showing confirmed identities matching selected surnames.
 
     Public endpoint — no auth required. Used by the onboarding modal.
@@ -13675,3 +13674,67 @@ def get(surnames: str = "", request=None):
             cls="px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-500 w-full",
         ),
     )
+
+
+@rt("/api/onboarding/discover")
+def get(surnames: str = "", request=None):
+    """Offer archive browsing without reading the old modal's surname selections."""
+    from app.archive_gate import denied
+
+    # Only the gate's active snapshot has generation checks on both sides of rendering.
+    # Preserve the existing offline-only flow on the synthetic default corpus.
+    # A known community with missing membership cannot opt into it.
+    from app.supabase_data import _default_rhodes_community
+
+    snapshot = getattr(request.state, "archive_scope", None)
+    if snapshot and snapshot.mode == "open" and snapshot.community == _default_rhodes_community():
+        return _local_onboarding(surnames, request)
+    scope = current_scope()
+    if scope is None or scope.mode != "scoped":
+        return denied()
+    community = scope.community or {}
+    slug = request.state.community_slug
+    if not community.get("id") or community.get("slug") != slug or community.get("privacy") != "public":
+        return denied()
+
+    # Require a durable member with a unique registration behind its displayed photo.
+    owned = {
+        pid
+        for pid in scope.ids
+        if scope.photo(pid) and scope.rows.get(scope.aliases.get(pid, pid)) == {pid}
+    }
+    if not owned:
+        return HTMLResponse(to_xml(P("No photos are available to browse yet.")))
+
+    # Use the timeline's own document filter and year precedence. A date label
+    # alone does not guarantee that a filtered timeline will contain a photo.
+    try:
+        documents = _timeline_documents(scope)
+    except (AttributeError, TypeError):
+        return denied()  # Both destinations use the same search index.
+    decades = set()
+    for doc in documents:
+        year = doc.get("best_year_estimate") or doc.get("estimated_decade")
+        if year and type(year) is not int:
+            # The timeline compares every scoped year with the numeric bounds.
+            decades.clear()
+            break
+        if doc["photo_id"] in owned and year and 1600 <= year < 2100:
+            decades.add(year // 10 * 10)
+
+    prefix = _main_mod.community_url_prefix(slug)
+    link_style = "inline-block rounded-lg bg-slate-800 px-4 py-3 text-amber-200 hover:bg-slate-700 focus-visible:ring-2"
+    links = []
+    for decade in sorted(decades):
+        query = urlencode({"start": decade, "end": decade + 9, "context": "off"})
+        links.append(A(f"{decade}s", href=f"{prefix}/timeline?{query}", cls=link_style, rel="noreferrer"))
+    links.append(A("Browse all photos", href=f"{prefix}/photos", cls=link_style, rel="noreferrer"))
+    fragment = Nav(
+        H3("Explore this archive", cls="mb-2 text-lg font-semibold"),
+        P("Choose a decade to open the timeline. Some dates are approximate.", cls="mb-3 text-sm") if decades else None,
+        Div(*links, cls="flex flex-wrap gap-2"),
+        aria_label="Explore this archive",
+    )
+    # Keep ordinary fetch and HTMX responses identical. The page shell would
+    # reproduce legacy query parameters in metadata.
+    return HTMLResponse(to_xml(fragment))
