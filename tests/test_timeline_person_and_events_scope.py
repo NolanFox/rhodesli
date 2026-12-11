@@ -107,10 +107,10 @@ def world(monkeypatch):
     monkeypatch.setattr(main, "_get_community_identity_ids",
                         lambda c: None if c is None else ({"person-a"} if c["id"] == "a-id" else {"person-b"}))
     monkeypatch.setattr(event_routes, "list_events", lambda *a, **k: list(EVENTS))
+    monkeypatch.setattr("app.supabase_data.get_supabase_client", lambda: _Client(state["participants"]))
     with (
         patch("app.supabase_data.get_community_by_slug", side_effect=lambda s: {"rhodes": A, "fox-family": B}.get(s)),
         patch("app.main._get_community_photo_ids", side_effect=lambda c: set(SCOPES[c["id"]]) if c else None),
-        patch("app.supabase_data.get_supabase_client", side_effect=lambda: _Client(state["participants"])),
     ):
         yield TestClient(main.app), state
 
