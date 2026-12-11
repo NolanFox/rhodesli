@@ -248,33 +248,46 @@ class TestPruneOldBackups:
 # ---------------------------------------------------------------------------
 
 
+def _snapshot_metadata(files):
+    """Fixture represents one verified backup, with independently computed hashes."""
+    import hashlib
+    import json
+
+    entries = {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()} for name, data in files.items()}
+    manifest = json.dumps({"date": "2026-03-07", "files": entries}, sort_keys=True, separators=(",", ":"))
+    return {"volume-manifest-v1": manifest}
+
+
 class TestRestoreBackup:
     """Tests for restore_backup()."""
 
     def test_restores_files_to_data_dir(self, tmp_path):
         from scripts.restore_from_r2 import restore_backup
 
+        identities = b'{"identities": {}}'
+        embeddings = b"\x00" * 100
+        metadata = _snapshot_metadata({"identities.json": identities, "embeddings.npy": embeddings})
         client = MagicMock()
         paginator = MagicMock()
         client.get_paginator.return_value = paginator
         paginator.paginate.return_value = [
             {
                 "Contents": [
-                    {"Key": "backups/2026-03-07/identities.json", "Size": 1024},
-                    {"Key": "backups/2026-03-07/embeddings.npy", "Size": 2048},
+                    {"Key": "backups/2026-03-07/identities.json", "Size": len(identities)},
+                    {"Key": "backups/2026-03-07/embeddings.npy", "Size": len(embeddings)},
                 ]
             }
         ]
 
         # Mock get_object responses
         body1 = MagicMock()
-        body1.read.return_value = b'{"identities": {}}'
+        body1.read.return_value = identities
         body2 = MagicMock()
-        body2.read.return_value = b"\x00" * 100
+        body2.read.return_value = embeddings
 
         client.get_object.side_effect = [
-            {"Body": body1},
-            {"Body": body2},
+            {"Body": body1, "ContentLength": len(identities), "Metadata": metadata},
+            {"Body": body2, "ContentLength": len(embeddings), "Metadata": metadata},
         ]
 
         restored = restore_backup(client, "bucket", "2026-03-07", tmp_path)
@@ -287,20 +300,22 @@ class TestRestoreBackup:
 
         dest = tmp_path / "nonexistent" / "subdir"
 
+        identities = b"{}"
+        metadata = _snapshot_metadata({"identities.json": identities})
         client = MagicMock()
         paginator = MagicMock()
         client.get_paginator.return_value = paginator
         paginator.paginate.return_value = [
             {
                 "Contents": [
-                    {"Key": "backups/2026-03-07/identities.json", "Size": 512},
+                    {"Key": "backups/2026-03-07/identities.json", "Size": len(identities)},
                 ]
             }
         ]
 
         body = MagicMock()
-        body.read.return_value = b"{}"
-        client.get_object.return_value = {"Body": body}
+        body.read.return_value = identities
+        client.get_object.return_value = {"Body": body, "ContentLength": len(identities), "Metadata": metadata}
 
         restored = restore_backup(client, "bucket", "2026-03-07", dest)
         assert restored == 1
