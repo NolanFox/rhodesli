@@ -1519,7 +1519,7 @@ def load_annotations_from_supabase() -> dict | None:
         offset = 0
         while True:
             result = (
-                sb.table("annotations").select("annotation_id, data").range(offset, offset + page_size - 1).execute()
+                sb.table("annotations").select("annotation_id, status, data").range(offset, offset + page_size - 1).execute()
             )
             if not result.data:
                 break
@@ -1530,8 +1530,13 @@ def load_annotations_from_supabase() -> dict | None:
 
         annotations = {}
         for row in all_rows:
-            if row.get("data"):
-                annotations[row["annotation_id"]] = row["data"]
+            data = row.get("data")
+            if not isinstance(data, dict):
+                continue
+            status = row.get("status")
+            if "status" in data and data["status"] != status:
+                continue
+            annotations[row["annotation_id"]] = {**data, "status": status}
 
         logger.info(f"Loaded {len(annotations)} annotations from Supabase")
         return {"schema_version": 1, "annotations": annotations}

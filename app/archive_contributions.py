@@ -74,6 +74,9 @@ def pending_allowed(scope, row):
         and belongs(scope, row)
         and all(row.get(k) == v for k, v in provenance(scope).items())
         and row.get("annotation_type") in ALLOWED_TYPES.get(row.get("target_type"), ())
+        and (row.get("annotation_type") != "story" or (
+            isinstance(row.get("value"), str) and bool(row["value"].strip()) and len(row["value"]) <= 10000
+        ))
         and not row.get("reason", "").strip().startswith("face_tag:")
         and scope.generation == archive_scope._generation
     )

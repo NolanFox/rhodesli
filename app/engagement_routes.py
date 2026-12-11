@@ -1192,6 +1192,28 @@ def _save_proposal(request, proposal, *, deduplicate=False, scope=None):
         if scope is not None and scope.mode != "open":
             if not _contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
                 return False
+            if proposal["type"] == "story" and proposal["target_type"] == "identity":
+                from app.person_routes import _comment_limited
+
+                if _comment_limited(request, scope.community["id"]):
+                    return False
+                if _main_mod.DATA_SOURCE == "postgres":
+                    # All connected story intake uses the same verified pending insert.
+                    from app import supabase_data
+                    from app.person_routes import _save_pending_story
+
+                    viewer = getattr(scope, "viewer", None)
+                    story = {k: v for k, v in proposal.items() if k not in {"confidence", "reason", "confirmations"}}
+                    story["author"] = "Anonymous"
+                    if story["status"] == "pending":
+                        if not viewer or viewer.email != story["submitted_by"]:
+                            return False
+                        story["user_id"] = viewer.id
+                    try:
+                        return _save_pending_story(supabase_data.get_supabase_client(), story, scope)
+                    except Exception:
+                        logging.warning("Archive story submission unavailable")
+                        return False
         rows = annotations["annotations"]
         ann_id = _record_confirmation(rows, proposal) if deduplicate else None
         if ann_id is None:

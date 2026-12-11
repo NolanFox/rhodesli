@@ -73,6 +73,7 @@ class FixtureQuery:
         self._limit = None
         self._payload = None
         self._on_conflict = None
+        self._membership_guard = None
 
     # --- query construction -------------------------------------------------
     def select(self, columns="*", count=None, **_kwargs):
@@ -192,7 +193,19 @@ class FixtureQuery:
         return {c: copy.deepcopy(row.get(c)) for c in wanted}
 
     def execute(self):
+        # Model the RPC at the storage boundary. Tests can interleave another
+        # owner change immediately before this operation, as a DB client could.
+        if self._membership_guard is not None:
+            from app.supabase_data import load_photos_for_community
+
+            archive, expected = self._membership_guard
+            actual = load_photos_for_community(archive)
+            if actual is None or sorted(actual) != expected:
+                return FixtureResult([])
         rows = self._store.rows(self._table)
+        if self._membership_guard and self._table == "annotations" and self._op == "insert":
+            if any(row.get("annotation_id") == self._payload.get("annotation_id") for row in rows):
+                return FixtureResult([])  # ON CONFLICT DO NOTHING
         if self._op == "select":
             matched = self._matching(rows)
             for col, desc in reversed(self._order):
@@ -256,6 +269,24 @@ class FixtureClient:
         return FixtureQuery(self.store, name)
 
     def rpc(self, name, params=None):
+        if name in {"archive_insert_story", "archive_mark_read"}:
+            archive, members = params["p_archive"], params["p_members"]
+            if not archive or not members:
+                return _NoopRpc()
+            if name == "archive_insert_story":
+                row = params["p_row"]
+                if row["data"]["community_id"] != archive or row["status"] not in {"pending", "pending_unverified"}:
+                    return _NoopRpc()
+                query = self.table("annotations").insert(row)
+            else:
+                expected = params["p_expected"]
+                if not expected.get("id") or not expected.get("user_id"):
+                    return _NoopRpc()
+                query = self.table("notifications").update({"is_read": True}).eq("is_read", False)
+                for key, value in expected.items():
+                    query = query.is_(key, "null") if value is None else query.eq(key, value)
+            query._membership_guard = archive, members
+            return query
         logger.info("fixture_supabase: rpc %s ignored (no SQL in fixture mode)", name)
         return _NoopRpc()
 

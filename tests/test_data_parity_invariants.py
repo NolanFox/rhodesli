@@ -134,6 +134,21 @@ class TestStartupParityCheck:
         )
 
 
+def _require_comment_sync(source):
+    for fn in ast.walk(ast.parse(source)):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if any(isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant)
+               and d.args[0].value == "/api/person/{person_id}/comment/{comment_id}/hide" for d in fn.decorator_list):
+            continue  # Visibility-only endpoint.
+        calls = {
+            getattr(n.func, "attr", getattr(n.func, "id", None))
+            for n in ast.walk(fn) if isinstance(n, ast.Call)
+        }
+        if "_save_person_comments" in calls:
+            assert "sync_person_comment" in calls, "Direct publication requires sync_person_comment"
+
+
 class TestSecondaryTableSyncWired:
     """Secondary Supabase tables must have their sync functions called (DATA-015)."""
 
@@ -158,24 +173,26 @@ class TestSecondaryTableSyncWired:
                     and d.args[0].value == "/api/person/{person_id}/comment" for d in fn.decorator_list)
         ]
         assert len(handlers) == 1
-        for fn in tree.body:
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            # The existing hide route only changes visibility. It cannot insert a new comment.
-            if any(isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant)
-                   and d.args[0].value == "/api/person/{person_id}/comment/{comment_id}/hide" for d in fn.decorator_list):
-                continue
-            if "_save_person_comments" in calls(fn):
-                assert "sync_person_comment" in calls(fn), (
-                    "person_routes must call sync_person_comment when saving comments — "
-                    "DATA-015: person_comments sync function was dead code"
-                )
         assert "_save_pending_story" in calls(handlers[0])
         pending = next(fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "_save_pending_story")
-        assert {"insert", "execute"} <= calls(pending)
-        assert any(isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "table"
-                   and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "annotations"
+        assert {"rpc", "execute"} <= calls(pending)
+        assert any(isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "rpc"
+                   and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "archive_insert_story"
                    for node in ast.walk(pending))
+        assert "insert" not in calls(pending)
+        from pathlib import Path
+
+        # Include future approval routes outside the original comment module.
+        for path in (Path(__file__).resolve().parents[1] / "app").rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if "_save_person_comments" in source:
+                _require_comment_sync(source)
+
+    def test_a_mention_cannot_replace_comment_persistence(self):
+        with pytest.raises(AssertionError, match="sync_person_comment"):
+            _require_comment_sync(
+                "def approve_pending_story():\n    _save_person_comments({})\n    # sync_person_comment()\n"
+            )
 
     def test_birth_year_estimate_synced_to_supabase(self):
         """Birth year accept path must call sync_birth_year_estimate."""

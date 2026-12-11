@@ -9,6 +9,7 @@ from tests.test_archive_contract_people import ARCHIVES, _EmptyDB, synthetic_arc
 def visitor(monkeypatch, tmp_path):
     from app import main, supabase_data
 
+    monkeypatch.setattr("app.person_routes._comment_rate_limit", {})
     client = synthetic_archive(monkeypatch, tmp_path, _EmptyDB())
     data = {"annotations": {}}
     synced = []

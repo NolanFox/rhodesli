@@ -251,21 +251,15 @@ def _person_comments_section(person_id: str, is_admin: bool = False, nav_prefix:
 
 def _story_form(person_id: str, nav_prefix: str, store: str):
     """Use the verified story insert on connected archives, never the legacy comments list."""
-    # Scoped JSON archives have the annotation proposal form but no comment store.
-    if store == "postgres":
-        action = f"{nav_prefix}/api/person/{person_id}/comment"
-        fields = ()
-        text_field = "text"
-    elif store == "json":
-        action = f"{nav_prefix}/api/annotations/submit"
-        fields = (
-            Input(type="hidden", name="target_type", value="identity"),
-            Input(type="hidden", name="target_id", value=person_id),
-            Input(type="hidden", name="annotation_type", value="story"),
-        )
-        text_field = "value"
-    else:
+    if store not in {"postgres", "json"}:
         return None
+    action = f"{nav_prefix}/api/annotations/submit"
+    fields = (
+        Input(type="hidden", name="target_type", value="identity"),
+        Input(type="hidden", name="target_id", value=person_id),
+        Input(type="hidden", name="annotation_type", value="story"),
+    )
+    text_field = "value"
 
     return Form(
         *fields,
@@ -2376,10 +2370,10 @@ _comment_rate_limit: dict = {}
 async def valid_story_form(request, person_id):
     """Validate the original form before FastHTML combines it with implicit inputs."""
     from starlette.exceptions import HTTPException
-    from app.auth import _check_origin
+    from app.archive_gate import _same_origin
 
     fields = {"person_id", "author", "text"}
-    if request.query_params or _check_origin(request) is not None:
+    if request.query_params or not _same_origin(request):
         return False
     if fields.intersection(request.cookies) or any(k.lower().replace("-", "_") in fields for k in request.headers):
         return False
@@ -2408,7 +2402,7 @@ async def valid_story_form(request, person_id):
         return False
 
 
-def _save_pending_story(db, proposal):
+def _save_pending_story(db, proposal, scope):
     """Insert one annotation. The general snapshot sync upserts and suppresses write failures."""
     row = {
         "annotation_id": proposal["annotation_id"],
@@ -2419,7 +2413,11 @@ def _save_pending_story(db, proposal):
         "data": proposal,
         "updated_at": proposal["submitted_at"],
     }
-    saved = db.table("annotations").insert(row).execute().data
+    saved = db.rpc("archive_insert_story", {
+        "p_archive": scope.community["id"],
+        "p_members": sorted(scope.ids),
+        "p_row": row,
+    }).execute().data
     _main_mod._invalidate_annotations_cache()
     return len(saved) == 1 and all(
         saved[0].get(key) == row[key] for key in ("annotation_id", "identity_id", "type", "status", "data")
@@ -2499,16 +2497,20 @@ def post(person_id: str, author: str = "", text: str = "", sess=None, request=No
                 return denied()
             if owners is None or frozenset(owners) != scope.ids:
                 # Subsequent reads must not reuse the membership we just disproved.
-                _main_mod._community_membership_times.pop(cid, None)
-                archive_scope.invalidate()
+                archive_scope.retire_membership(scope)
                 return denied()
             if not archive_contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
                 return denied()
             if _comment_limited(request, cid):
                 return Response("Please wait before submitting another comment.", status_code=429)
-            if not _save_pending_story(db, proposal):
+            if not _save_pending_story(db, proposal, scope):
+                archive_scope.retire_membership(scope)
                 return denied()
-    except Exception:
+    except (NotImplementedError, AttributeError):
+        return Response("Story submission is unavailable.", status_code=503)
+    except Exception as exc:
+        if getattr(exc, "code", None) in {"PGRST202", "42883"}:
+            return Response("Story submission is unavailable.", status_code=503)
         # Never return or log unreviewed text or database diagnostics.
         _main_mod.logging.warning("Could not verify pending story submission")
         return denied()

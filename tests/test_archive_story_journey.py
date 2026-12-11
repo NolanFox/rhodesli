@@ -119,7 +119,7 @@ def test_connected_profile_uses_verified_insert_and_only_displays_reviewed_text(
     prefix = ARCHIVES[-1][0]
     path = "/person/ident-joint"
     page = ContributionPage(stories.client.get(prefix + path))
-    page.submit(stories.client, prefix + "/api/person/ident-joint/comment")
+    page.submit(stories.client, prefix + "/api/annotations/submit")
     (row,) = stories.rows
     assert row["data"]["community_id"] == B["id"] and row["status"] == "pending_unverified"
     assert "Unreviewed memory" not in stories.client.get(prefix + path).text

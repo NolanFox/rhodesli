@@ -130,15 +130,42 @@ async def _valid_read(request, path, scope):
         return False
 
 
+def _same_origin(request):
+    """Match supplied browser origin evidence to this request, including scheme and effective port."""
+    from urllib.parse import urlsplit
+
+    def key(parts):
+        if parts.username is not None or parts.password is not None or not parts.hostname:
+            raise ValueError("Invalid authority")
+        default = {"https": 443, "http": 80}[parts.scheme]
+        return parts.scheme, parts.hostname, parts.port if parts.port is not None else default
+
+    origins = request.headers.getlist("origin")
+    refs = request.headers.getlist("referer")
+    if not origins and not refs:
+        return True  # Session cookie is SameSite=Strict.
+    if len(origins) > 1 or (not origins and len(refs) != 1) or len(request.headers.getlist("host")) != 1:
+        return False
+    raw = (origins or refs)[0]
+    try:
+        if not raw or any(c.isspace() for c in raw) or "," in raw or chr(92) in raw:
+            return False
+        source = urlsplit(raw)
+        if origins and (source.path or source.query or source.fragment):
+            return False
+        return key(source) == key(urlsplit(str(request.url)))
+    except (ValueError, KeyError):
+        return False
+
+
 class ArchiveGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         from app import main
 
         category, path, params = _match(request)
         if path is None:
-            # Starlette would construct a redirect using the untrusted Host and
-            # the path after community-prefix removal. Dispatch the canonical
-            # spelling in this same scope, preserving query, method and body.
+            # A path-only redirect preserves the archive, method, query and body.
+            # Do not execute a mutation on the initial noncanonical spelling.
             original = request.scope["path"]
             if original == "/" or original.startswith("//"):
                 return denied()
@@ -147,6 +174,12 @@ class ArchiveGate(BaseHTTPMiddleware):
             if path is None:
                 request.scope["path"] = original
                 return await call_next(request)
+            from urllib.parse import quote
+
+            prefix = f"/c/{request.state.community_slug}" if request.state.community_prefixed else ""
+            target = quote(prefix + request.scope["path"], safe="/")
+            query = request.scope["query_string"].decode("latin-1")
+            return RedirectResponse(target + ("?" + query if query else ""), 307)
         if category is None:
             return denied()
         if category == "PUBLIC_NO_ARCHIVE_DATA":
@@ -175,6 +208,8 @@ class ArchiveGate(BaseHTTPMiddleware):
             return denied()
         scope.viewer = user
         if request.method in {"GET", "HEAD"} and scope.mode != "open" and not await _valid_read(request, path, scope):
+            return denied()
+        if category == "MUTATION" and scope.mode != "open" and not _same_origin(request):
             return denied()
         if category == "MEDIA":
             if not _media(scope, request, path, params):
@@ -218,14 +253,12 @@ class ArchiveGate(BaseHTTPMiddleware):
                     return denied()
             elif category == "MUTATION" and path in RECEIPT_PATHS:
                 from app.archive_account import has_account
-                from app.auth import _check_origin
 
                 if not auth or not has_account(user):
                     return Response(status_code=401)
                 # Only the path may choose the notice. The endpoints take no form data.
                 if (
-                    _check_origin(request) is not None
-                    or request.query_params
+                    request.query_params
                     or await request.body()
                     or "notification_id" in request.cookies
                     or any(k.replace("-", "_") == "notification_id" for k in request.headers)
@@ -260,6 +293,8 @@ class ArchiveGate(BaseHTTPMiddleware):
                 if not _permitted(scope, key, value, setup):
                     return denied()
             query = request.query_params.multi_items()
+            if path.endswith("/close") and query:
+                return denied()
             if path in GRAPH_PATHS:
                 # Traversal must not turn a merge or external genealogy reference into a local node.
                 local = scope.identity_ids()

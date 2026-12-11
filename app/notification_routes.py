@@ -284,18 +284,29 @@ def _mark_all_read(user_id: str, *, rows=(), sess=None, scope=None) -> bool:
         }
         if "community_id" in row:
             predicates["community_id"] = row["community_id"]
-        query = sb.table("notifications").update({"is_read": True}).eq("is_read", False)
-        for key, value in predicates.items():
-            query = query.is_(key, "null") if value is None else query.eq(key, value)
-
         with archive_scope.write_access() as current:
             if not current or not scope or account_scope() is not scope:
                 return False
             user = _receipt_user(sess)
             if not user or user.id != user_id or not owns_notification(scope, user, row):
                 return False
-            changed = query.execute().data
+            try:
+                changed = sb.rpc("archive_mark_read", {
+                    "p_archive": scope.community["id"],
+                    "p_members": sorted(scope.ids),
+                    "p_expected": predicates,
+                }).execute().data
+            except Exception:
+                logger.warning("Archive read receipt function unavailable")
+                archive_scope.retire_membership(scope)
+                return False
             if not isinstance(changed, list) or len(changed) != 1:
+                # A recipient-row conflict alone does not invalidate unrelated owners.
+                from app.supabase_data import load_photos_for_community
+
+                current_ids = load_photos_for_community(scope.community["id"])
+                if current_ids is None or frozenset(current_ids) != scope.ids:
+                    archive_scope.retire_membership(scope)
                 return False
             updated = changed[0]
             if updated.get("is_read") is not True or not owns_notification(scope, user, updated):
@@ -534,6 +545,16 @@ def _notification_item(notif: dict, nav_prefix: str = "", *, read_only: bool = F
     notification_type = notif.get("notification_type", "default")
     title = notif.get("title", "")
     body = notif.get("body", "")
+    if read_only and notification_type == "discovery":
+        # The stored title may name a second person outside this archive.
+        title = "Archive update"
+        body = "Open the archive to review this update."
+        try:
+            name = _main_mod.load_registry().get_identity(notif["identity_id"]).get("name")
+            if name:
+                body = f"An update is available for {name}."
+        except (AttributeError, KeyError, TypeError):
+            pass
     created_at = notif.get("created_at", "")
     identity_id = notif.get("identity_id")
     photo_id = notif.get("photo_id")
@@ -738,6 +759,7 @@ def _receipt_response(sess, *, notification_id=None):
         # durable registry IDs before applying the selected receipts.
         membership = load_photos_for_community(community["id"])
         if membership is None or frozenset(membership) != scope.ids:
+            archive_scope.retire_membership(scope)
             return Response(status_code=503)
         if notification_id is None:
             success = _mark_all_read(user_id, rows=rows, sess=sess, scope=scope)

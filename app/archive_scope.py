@@ -90,6 +90,15 @@ def mutation_scope(request=None, *, target_scope=None, photos=(), identities=(),
         )
 
 
+def retire_membership(scope):
+    """A failed durable recheck also invalidates the previously cached read."""
+    from app import main
+
+    with publication_lock:
+        main._community_membership_times.pop(scope.community["id"], None)
+        invalidate()
+
+
 def write_access(*photo_ids):
     return mutation_scope(photos=photo_ids)
 
