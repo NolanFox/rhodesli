@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -134,34 +135,117 @@ class TestKeyGeneration:
 # ---------------------------------------------------------------------------
 
 
+def _make_client(dates=(), filename="identities.json"):
+    """Serve both roots from the same in-memory objects, including actual PUT bytes."""
+    client = MagicMock()
+    objects = {f"backups/{day}/{filename}": (b"{}", {}) for day in dates}
+
+    def put_object(*, Key, Body, Metadata, **kwargs):
+        objects[Key] = (Body, Metadata.copy())
+        return {}
+
+    def list_objects_v2(*, Prefix, Delimiter=None, **kwargs):
+        keys = sorted(key for key in objects if key.startswith(Prefix))
+        if Delimiter:
+            groups = sorted({Prefix + key[len(Prefix) :].split(Delimiter)[0] + Delimiter for key in keys})
+            return {"CommonPrefixes": [{"Prefix": group} for group in groups]}
+        return {"Contents": [{"Key": key, "Size": len(objects[key][0])} for key in keys]}
+
+    def get_object(*, Key, **kwargs):
+        data, metadata = objects[Key]
+        return {"Body": BytesIO(data), "ContentLength": len(data), "Metadata": metadata.copy()}
+
+    def delete_objects(*, Delete, **kwargs):
+        for item in Delete["Objects"]:
+            del objects[item["Key"]]
+        return {}
+
+    client.put_object.side_effect = put_object
+    client.list_objects_v2.side_effect = list_objects_v2
+    client.get_object.side_effect = get_object
+    client.delete_objects.side_effect = delete_objects
+    return client
+
+
+def _run_backup(client, data_dir):
+    from scripts import backup_volume_to_r2 as backup
+
+    with (
+        patch.object(backup, "can_write_r2", return_value=True),
+        patch.object(backup, "R2_BUCKET_NAME", "test-bucket"),
+        patch.object(backup, "_get_r2_client", return_value=client),
+    ):
+        return backup.run_backup(dry_run=False, data_dir=data_dir)
+
+
 class TestPruning:
-    def _make_client(self, dates):
-        """Create a mock S3 client that returns given date prefixes."""
-        client = MagicMock()
-        client.list_objects_v2.return_value = {
-            "CommonPrefixes": [{"Prefix": f"backups/{d}/"} for d in dates],
-        }
-        return client
-
-    def test_prune_old_dates(self):
-        from scripts.backup_volume_to_r2 import prune_old_backups
-
+    def test_prune_old_dates(self, data_dir):
         today = datetime.now(timezone.utc)
         old_date = (today - timedelta(days=10)).strftime("%Y-%m-%d")
         recent_date = (today - timedelta(days=2)).strftime("%Y-%m-%d")
         today_str = today.strftime("%Y-%m-%d")
 
-        client = self._make_client([old_date, recent_date, today_str])
-        # For the delete call, return contents
-        client.list_objects_v2.side_effect = [
-            # First call: list prefixes
-            {"CommonPrefixes": [{"Prefix": f"backups/{d}/"} for d in [old_date, recent_date, today_str]]},
-            # Second call: list objects for old_date
-            {"Contents": [{"Key": f"backups/{old_date}/identities.json"}]},
-        ]
-
-        pruned = prune_old_backups(client, "test-bucket", retention_days=7, dry_run=False)
+        client = _make_client([old_date, recent_date, today_str])
+        result = _run_backup(client, data_dir)
+        assert result["errors"] == []
+        assert result["uploaded"] == client.get_object.call_count == 5
+        pruned = result["pruned"]
         assert pruned == 1
+        client.delete_objects.assert_called_once_with(
+            Bucket="test-bucket", Delete={"Objects": [{"Key": f"backups/{old_date}/identities.json"}], "Quiet": True}
+        )
+
+    def test_live_prune_requires_verified_replacement(self):
+        from scripts.backup_volume_to_r2 import prune_old_backups
+
+        client = _make_client(["2000-01-01"])
+        with pytest.raises(ValueError, match="without a new generation"):
+            prune_old_backups(client, "test-bucket", retention_days=7, dry_run=False)
+        client.delete_objects.assert_not_called()
+
+    @pytest.mark.parametrize("age,retention", [(10, 7), (4, 3)])
+    def test_unknown_file_blocks_dry_run(self, age, retention):
+        from scripts.backup_volume_to_r2 import prune_old_backups
+
+        day = (datetime.now(timezone.utc) - timedelta(days=age)).strftime("%Y-%m-%d")
+        client = _make_client([day], "test.json")
+        with pytest.raises(ValueError, match="Unexpected or duplicate key"):
+            prune_old_backups(client, "test-bucket", retention_days=retention, dry_run=True)
+        client.delete_objects.assert_not_called()
+
+    def test_unknown_file_blocks_live_prune_after_verification(self, data_dir):
+        client = _make_client(["2000-01-01", "2000-01-02"])
+        client.put_object(Bucket="test-bucket", Key="backups/2000-01-02/test.json", Body=b"{}", Metadata={})
+        result = _run_backup(client, data_dir)
+        assert result["uploaded"] == client.get_object.call_count == 5
+        assert "Unexpected or duplicate key" in result["errors"][0]
+        assert result["pruned"] == 0
+        client.delete_objects.assert_not_called()
+
+    def test_legacy_uploader_prunes_only_legacy_root(self, data_dir):
+        from scripts import backup_to_r2 as legacy
+
+        client = _make_client()
+        result = _run_backup(client, data_dir)
+        assert result["errors"] == []
+        uploaded = {call.kwargs["Key"]: call.kwargs["Body"] for call in client.put_object.call_args_list}
+        assert len(uploaded) == 5
+
+        # Seed a legacy deletion control, then age both sets past the legacy cutoff.
+        client.put_object(Bucket="test-bucket", Key="backups/2000-01-01/identities.json", Body=b"{}", Metadata={})
+        paginate = client.get_paginator.return_value.paginate
+        paginate.side_effect = lambda **kwargs: [client.list_objects_v2(**kwargs)]
+        with patch.object(legacy, "datetime") as clock:
+            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=legacy.MAX_BACKUP_AGE_DAYS + 2)
+            assert legacy.prune_old_backups(client, "test-bucket", dry_run=False) == 1
+
+        assert [call.kwargs["Prefix"] for call in paginate.call_args_list] == ["backups/", "backups/2000-01-01/"]
+        client.delete_objects.assert_called_once_with(
+            Bucket="test-bucket", Delete={"Objects": [{"Key": "backups/2000-01-01/identities.json"}]}
+        )
+        for key, data in uploaded.items():
+            assert key.startswith("volume-backups/")
+            assert client.get_object(Bucket="test-bucket", Key=key)["Body"].read() == data
 
     def test_nothing_to_prune(self):
         from scripts.backup_volume_to_r2 import prune_old_backups
@@ -169,7 +253,7 @@ class TestPruning:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
 
-        client = self._make_client([yesterday, today])
+        client = _make_client([yesterday, today])
         pruned = prune_old_backups(client, "test-bucket", retention_days=7, dry_run=True)
         assert pruned == 0
 
@@ -177,13 +261,7 @@ class TestPruning:
         from scripts.backup_volume_to_r2 import prune_old_backups
 
         old_date = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%d")
-        client = self._make_client([old_date])
-        # For listing objects under the old prefix
-        client.list_objects_v2.side_effect = [
-            {"CommonPrefixes": [{"Prefix": f"backups/{old_date}/"}]},
-            {"Contents": [{"Key": f"backups/{old_date}/test.json"}]},
-        ]
-
+        client = _make_client([old_date])
         pruned = prune_old_backups(client, "test-bucket", retention_days=7, dry_run=True)
         assert pruned == 1
         # delete_objects should NOT have been called
@@ -204,17 +282,13 @@ class TestPruning:
         # 4 days old — should survive 7-day retention but not 3-day
         date_4d = (today - timedelta(days=4)).strftime("%Y-%m-%d")
 
-        client = self._make_client([date_4d])
+        client = _make_client([date_4d])
         # 7-day retention: should NOT prune
         pruned = prune_old_backups(client, "test-bucket", retention_days=7, dry_run=True)
         assert pruned == 0
 
         # 3-day retention: should prune
-        client2 = self._make_client([date_4d])
-        client2.list_objects_v2.side_effect = [
-            {"CommonPrefixes": [{"Prefix": f"backups/{date_4d}/"}]},
-            {"Contents": [{"Key": f"backups/{date_4d}/test.json"}]},
-        ]
+        client2 = _make_client([date_4d])
         pruned = prune_old_backups(client2, "test-bucket", retention_days=3, dry_run=True)
         assert pruned == 1
 
@@ -345,14 +419,45 @@ class TestRunBackup:
     def test_execute_uploads_files(self, mock_can, mock_client, data_dir):
         from scripts.backup_volume_to_r2 import run_backup
 
-        client = MagicMock()
-        client.list_objects_v2.return_value = {}
+        client = _make_client()
         mock_client.return_value = client
 
         result = run_backup(dry_run=False, data_dir=data_dir)
         assert result["uploaded"] == 5
         assert client.put_object.call_count == 5
         assert result["errors"] == []
+        uploaded_keys = {call.kwargs["Key"] for call in client.put_object.call_args_list}
+        assert len(uploaded_keys) == 5
+        assert {call.kwargs["Key"] for call in client.get_object.call_args_list} == uploaded_keys
+
+    @pytest.mark.parametrize("fault", ["empty_listing", "empty_body"])
+    def test_empty_read_back_blocks_pruning(self, data_dir, fault):
+        client = _make_client(["2000-01-01"])
+        if fault == "empty_listing":
+            list_objects = client.list_objects_v2.side_effect
+
+            def empty_listing(**kwargs):
+                if kwargs["Prefix"].startswith("volume-backups/") and "Delimiter" not in kwargs:
+                    return {}
+                return list_objects(**kwargs)
+
+            client.list_objects_v2.side_effect = empty_listing
+        else:
+            get_object = client.get_object.side_effect
+
+            def empty_body(**kwargs):
+                response = get_object(**kwargs)
+                response["Body"] = BytesIO()
+                return response
+
+            client.get_object.side_effect = empty_body
+
+        result = _run_backup(client, data_dir)
+        assert result["uploaded"] == 5
+        expected = "membership or size mismatch" if fault == "empty_listing" else "Remote content mismatch"
+        assert expected in result["errors"][0]
+        assert result["pruned"] == 0
+        client.delete_objects.assert_not_called()
 
     @patch("scripts.backup_volume_to_r2._get_r2_client")
     @patch("scripts.backup_volume_to_r2.R2_BUCKET_NAME", "test-bucket")
@@ -360,14 +465,15 @@ class TestRunBackup:
     def test_upload_error_captured(self, mock_can, mock_client, data_dir):
         from scripts.backup_volume_to_r2 import run_backup
 
-        client = MagicMock()
+        client = _make_client(["2000-01-01"])
         client.put_object.side_effect = Exception("Network error")
-        client.list_objects_v2.return_value = {}
         mock_client.return_value = client
 
         result = run_backup(dry_run=False, data_dir=data_dir)
         assert result["uploaded"] == 0
         assert len(result["errors"]) == 5
+        assert result["pruned"] == 0
+        client.delete_objects.assert_not_called()
 
     @patch("scripts.backup_volume_to_r2._get_r2_client")
     @patch("scripts.backup_volume_to_r2.R2_BUCKET_NAME", "test-bucket")
@@ -375,11 +481,12 @@ class TestRunBackup:
     def test_content_type_set_correctly(self, mock_can, mock_client, data_dir):
         from scripts.backup_volume_to_r2 import run_backup
 
-        client = MagicMock()
-        client.list_objects_v2.return_value = {}
+        client = _make_client()
         mock_client.return_value = client
 
-        run_backup(dry_run=False, data_dir=data_dir)
+        result = run_backup(dry_run=False, data_dir=data_dir)
+        assert result["errors"] == []
+        assert client.put_object.call_count == 5
 
         # Check that JSON files got application/json content type
         calls = client.put_object.call_args_list

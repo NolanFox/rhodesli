@@ -22,8 +22,12 @@ class MemoryBucket:
         self.data[Key] = Body
         self.metadata[Key] = kwargs.get("Metadata", {}).copy()
 
-    def list_objects_v2(self, **kwargs):
-        return {"CommonPrefixes": []}
+    def list_objects_v2(self, Prefix, Delimiter=None, **kwargs):
+        keys = [k for k in self.data if k.startswith(Prefix)]
+        if Delimiter:
+            prefixes = sorted({key.rsplit("/", 1)[0] + "/" for key in keys})
+            return {"CommonPrefixes": [{"Prefix": prefix} for prefix in prefixes]}
+        return {"Contents": [{"Key": k, "Size": len(self.data[k])} for k in keys]}
 
     def get_paginator(self, operation):
         assert operation == "list_objects_v2"
@@ -61,7 +65,8 @@ def snapshot(bucket, tmp_path):
     status = backup.run_backup(dry_run=False, data_dir=source)
     assert status["uploaded"] == len(files) and not status["errors"]
     day = next(iter(bucket.data)).split("/")[1]
-    assert set(bucket.data) == {f"backups/{day}/{name}" for name in files}
+    assert set(bucket.data) == {f"volume-backups/{day}/{name}" for name in files}
+    bucket.reads.clear()  # Verification reads precede the restore under test.
     return day, files
 
 
@@ -78,8 +83,14 @@ def test_startup_snapshot_round_trip(bucket, snapshot, tmp_path):
 
 def test_only_files_present_at_backup_are_required(bucket, tmp_path):
     (tmp_path / "photo_index.json").write_bytes(b"{}")
-    assert backup.run_backup(False, tmp_path)["uploaded"] == 1
-    day = next(iter(bucket.data)).split("/")[1]
+    assert backup.run_backup(False, tmp_path)["uploaded"] == 0
+    assert not bucket.data
+    # Historical daily backups could legitimately have a smaller manifest.
+    day = "2026-01-02"
+    key = "backups/" + day + "/photo_index.json"
+    bucket.data[key] = b"{}"
+    entries = {"photo_index.json": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()}}
+    bucket.metadata[key] = {"volume-manifest-v1": json.dumps({"date": day, "files": entries}, sort_keys=True, separators=(",", ":"))}
     dest = tmp_path / "restored"
     assert restore.restore_backup(bucket, "synthetic", day, dest) == 1
     assert (dest / "photo_index.json").read_bytes() == b"{}"
@@ -107,7 +118,7 @@ def test_rejected_snapshot_preserves_every_destination(bucket, snapshot, tmp_pat
         bucket.data[key] = original.replace(b"fixture", b"Fixture")
         assert original != bucket.data[key] and len(original) == len(bucket.data[key])
     elif fault == "binary":
-        bucket.data[f"backups/{day}/embeddings.npy"] = b"\x00\xff\x01\x03"
+        bucket.data[f"volume-backups/{day}/embeddings.npy"] = b"\x00\xff\x01\x03"
     elif fault == "missing":
         del bucket.data[key]
     elif fault == "legacy":
@@ -137,7 +148,7 @@ def test_rejected_snapshot_preserves_every_destination(bucket, snapshot, tmp_pat
 def test_exact_keys_only_even_when_basename_is_allowed(bucket, snapshot, tmp_path):
     day, files = snapshot
     allowed = set(bucket.data)
-    prefix = f"backups/{day}/"
+    prefix = f"volume-backups/{day}/"
     for suffix in ("../identities.json", "nested/photo_index.json", "/embeddings.npy", "annotations.json", "..\\x"):
         bucket.data[prefix + suffix] = b"untrusted"
     bucket.data["backups/other/date_labels.json"] = b"untrusted"
@@ -183,7 +194,7 @@ def test_yes_does_not_bypass_legacy_refusal(bucket, snapshot, tmp_path, monkeypa
     assert not dest.exists() or not list(dest.iterdir())
 
 
-def test_late_replace_error_reports_partial_publication(bucket, snapshot, tmp_path, monkeypatch):
+def test_late_replace_error_rolls_back_publication(bucket, snapshot, tmp_path, monkeypatch):
     day, files = snapshot
     first, second, *_ = files
     dest = tmp_path / "destination"
@@ -201,7 +212,7 @@ def test_late_replace_error_reports_partial_publication(bucket, snapshot, tmp_pa
     monkeypatch.setattr(Path, "replace", interrupt)
     with pytest.raises(RuntimeError, match="after 1 replacement"):
         restore.restore_backup(bucket, "synthetic", day, dest)
-    assert (dest / first).read_bytes() == files[first]
+    assert (dest / first).read_bytes() == b"old"
     assert (dest / first).stat().st_mode & 0o777 == 0o600
     assert (dest / second).read_bytes() == b"keep"
     assert set(dest.iterdir()) == {dest / first, dest / second}
@@ -326,7 +337,7 @@ def test_override_rejects_incomplete_legacy_download(bucket, snapshot, tmp_path,
 def test_override_rejects_unexpected_keys(bucket, snapshot, tmp_path, monkeypatch, capsys, suffix):
     day, _ = snapshot
     bucket.metadata.clear()
-    bucket.data[f"backups/{day}/{suffix}"] = b"unsafe"
+    bucket.data[f"volume-backups/{day}/{suffix}"] = b"unsafe"
     _assert_override_refused(bucket, snapshot, tmp_path, monkeypatch, capsys)
     assert not bucket.reads
 
@@ -364,6 +375,6 @@ def test_partial_legacy_restore_never_reports_verified_files(bucket, snapshot, t
     output = capsys.readouterr()
     assert "WARNING: UNVERIFIED" in output.err
     report = json.loads(output.out.splitlines()[-1])
-    assert report["status"] == "partial" and report["verification"] == "unverified"
-    assert report["restored_verified"] == 0 and report["restored_unverified"] == 1
-    assert {path.name: path.read_bytes() for path in dest.iterdir()} == {first: files[first]}
+    assert report["status"] == "rolled_back" and report["verification"] == "unverified"
+    assert report["restored_verified"] == 0 and report["restored_unverified"] == 0
+    assert {path.name: path.read_bytes() for path in dest.iterdir()} == {}

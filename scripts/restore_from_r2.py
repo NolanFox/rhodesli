@@ -7,9 +7,19 @@ Restores require a matching volume manifest by default. Only --allow-unverified
 permits recovery of an entire legacy set without metadata. The last stdout line
 of a restore attempt is a JSON report with separate counts for each outcome.
 
+Run with other volume writers and readers stopped. Individual renames do not
+publish the set atomically. A failed publication rolls back. After a crash,
+use --recover offline or let the next restore recover before fetching anything.
+Leave .restore-from-r2 in place until recovery finishes. Confirmed override
+attempts write a private receipt beside the data directory, in
+.<directory>.restore-receipts/, including when verification or recovery fails.
+
 Usage:
     # List available backups
     python scripts/restore_from_r2.py --list
+
+    # Recover an interrupted restore locally, without R2 access
+    python scripts/restore_from_r2.py --recover --data-dir /data
 
     # Restore a specific backup
     python scripts/restore_from_r2.py --date 2026-03-07
@@ -34,27 +44,31 @@ Optional:
 """
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
+import stat
 import sys
-from contextlib import closing
-from dataclasses import asdict, dataclass
-from datetime import date
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 # Add project root for imports
 project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(project_root))
 
 # Reuse R2 client setup from backup script
-from scripts.backup_to_r2 import get_bucket_name, get_r2_client, list_backup_dates
+from scripts.backup_to_r2 import get_bucket_name, get_r2_client
 from scripts.backup_volume_to_r2 import (
     BACKUP_FILES,
-    BACKUP_PREFIX,
     MANIFEST_KEY,
     file_integrity,
     get_backup_key,
+    list_backup_dates,
+    valid_generation,
     volume_manifest,
 )
 
@@ -67,16 +81,22 @@ class RestoreReport:
     restored_verified: int = 0
     restored_unverified: int = 0
 
+    def record(self, outcome: "RestoreReport") -> None:
+        self.status = outcome.status
+        self.verification = outcome.verification
+        self.restored_verified = outcome.restored_verified
+        self.restored_unverified = outcome.restored_unverified
+
 
 def _listed_files(client, bucket: str, date_str: str, *, strict_keys: bool) -> dict[str, int]:
     """Only exact keys may select a local filename. Never flatten a remote path."""
-    if date.fromisoformat(date_str).isoformat() != date_str:
-        raise ValueError("Expected a YYYY-MM-DD backup date")
+    if not valid_generation(date_str):
+        raise ValueError("Invalid backup date or generation")
 
     allowed = {get_backup_key(date_str, name): name for name in BACKUP_FILES}
     sizes = {}
     paginator = client.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=bucket, Prefix=f"{BACKUP_PREFIX}/{date_str}/"):
+    for page in paginator.paginate(Bucket=bucket, Prefix=get_backup_key(date_str, "")):
         for obj in page.get("Contents", []):
             name = allowed.get(obj["Key"])
             if name is None:
@@ -89,10 +109,14 @@ def _listed_files(client, bucket: str, date_str: str, *, strict_keys: bool) -> d
     return sizes
 
 
+def _reject_constant(_value):
+    raise ValueError("Non-standard JSON constant")
+
+
 def _stage_snapshot(
     client, bucket: str, date_str: str, sizes: dict[str, int], stage: Path, *, allow_unverified: bool
-) -> bool:
-    """Return True for a verified snapshot or False for an explicitly allowed legacy set."""
+) -> tuple[bool, dict]:
+    """Validate the bytes on disk, including explicitly allowed legacy files."""
     manifest = None
     entries = {}
     for index, (name, size) in enumerate(sizes.items()):
@@ -115,17 +139,285 @@ def _stage_snapshot(
             manifest = expected
             if response.get("ContentLength", size) != size:
                 raise ValueError(f"Listed and downloaded lengths disagree for {name}")
-            written = path.write_bytes(body.read())
+            content = body.read()
+            _directory(stage)
+            if _regular(path) is not None:
+                raise ValueError("Unexpected staged file")
+            written = path.write_bytes(content)
+            del content
             if written != size:
                 raise ValueError(f"Length mismatch for {name}")
-        if manifest is not None:
-            entries[name] = file_integrity(path.read_bytes())
+        data = path.read_bytes()
+        if not data or len(data) != size:
+            raise ValueError(f"Empty or incomplete staged file: {name}")
+        if name.endswith(".json"):
+            json.loads(data, parse_constant=_reject_constant)
+        entries[name] = file_integrity(data)
+        del data
 
     if manifest is None:
-        return False
+        if not entries or not allow_unverified:
+            raise ValueError("No legacy snapshot to restore")
+        return False, entries
     if manifest != volume_manifest(date_str, entries):
         raise ValueError("Backup date, membership, length or SHA-256 mismatch")
-    return True
+    return True, entries
+
+
+_WORK = ".restore-from-r2"
+_MARKER = "journal.json"
+
+
+@dataclass
+class _Journal:
+    date: str
+    allow_unverified: bool
+    attempt: str = field(default_factory=lambda: uuid4().hex)
+    started_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    status: str = "preparing"
+    verification: str = "none"
+    # For each allowed name, original digest (None means absent) and staged digest.
+    files: dict = field(default_factory=dict)
+    error: str | None = None
+
+    def report(self) -> RestoreReport:
+        count = len(self.files) if self.status == "complete" else 0
+        return RestoreReport(
+            self.date,
+            self.status,
+            self.verification,
+            count if self.verification == "verified" else 0,
+            count if self.verification == "unverified" else 0,
+        )
+
+
+def _sync(directory: Path) -> None:
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _directory(path: Path, *, create=False) -> None:
+    # Walk the supplied spelling before resolving anything, including before mkdir.
+    for part in (*reversed(path.parents), path):
+        try:
+            mode = part.lstat().st_mode
+        except FileNotFoundError:
+            if not create:
+                raise
+            part.mkdir(mode=0o700)
+            _sync(part.parent)
+        else:
+            if not stat.S_ISDIR(mode):
+                raise ValueError("Refusing a symlink or non-directory in restore path")
+
+
+def _regular(path: Path) -> os.stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Unsafe restore file: {path.name}")
+    return info
+
+
+@contextmanager
+def _locked(root: Path):
+    _directory(root, create=True)
+    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _check_location(root: Path, fd: int) -> None:
+    _directory(root)
+    if not os.path.samestat(root.lstat(), os.fstat(fd)):
+        raise ValueError("Restore directory changed during operation")
+
+
+def _store(path: Path, record: dict) -> None:
+    """Persist a complete record before taking any action that depends on it."""
+    temp = path.with_suffix(".tmp")
+    temp.unlink(missing_ok=True)
+    with temp.open("x", encoding="utf-8") as out:
+        os.fchmod(out.fileno(), 0o600)
+        json.dump(record, out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(temp, path)
+    _sync(path.parent)
+
+
+def _receipt(root: Path, journal: _Journal) -> None:
+    if journal.allow_unverified:
+        directory = root.parent / f".{root.name}.restore-receipts"
+        _directory(directory, create=True)
+        record = asdict(journal.report())
+        record.update(
+            allow_unverified=True,
+            attempt=journal.attempt,
+            error=journal.error,
+            started_at=journal.started_at,
+            updated_at=datetime.now(timezone.utc).isoformat(),
+        )
+        _store(directory / f"{journal.attempt}.json", record)
+
+
+def _digest(path: Path) -> str | None:
+    if _regular(path) is None:
+        return None
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _prepare(root: Path, entries: dict, journal: _Journal) -> None:
+    stage = root / _WORK
+    for name, entry in entries.items():
+        dest, new = root / name, stage / name
+        old = stage / f"old-{name}"
+        info = _regular(dest)
+        if _regular(new) is None:
+            raise ValueError(f"Missing staged file for {name}")
+        if info is not None:
+            # Pin the original inode, including permissions, on the same filesystem.
+            os.link(dest, old, follow_symlinks=False)
+            with old.open("rb") as stream:
+                os.fsync(stream.fileno())
+        with new.open("rb") as stream:
+            if info is not None:
+                os.fchmod(stream.fileno(), info.st_mode & 0o777)
+            os.fsync(stream.fileno())
+        journal.files[name] = [_digest(old), entry["sha256"]]
+
+    # The synced stage now contains the entire undo set, even for a crash
+    # between a successful rename and the next Python instruction.
+    journal.status = "publishing"
+    _store(stage / _MARKER, asdict(journal))
+
+
+def _rollback(root: Path, journal: _Journal) -> None:
+    stage = root / _WORK
+    for name, (before, after) in reversed(journal.files.items()):
+        dest = root / name
+        current = _digest(dest)
+        if current == before:
+            continue  # untouched, or already rolled back by an earlier recovery
+        if current is not None and current != after:
+            raise RuntimeError(f"Refusing to overwrite an unrelated change to {name}")
+        if before is None:
+            dest.unlink()
+        else:
+            old = stage / f"old-{name}"
+            if _digest(old) != before:
+                raise RuntimeError(f"Missing or damaged rollback file for {name}")
+            # Keep the pinned copy until the rollback itself is durable.
+            undo = stage / name
+            undo.unlink(missing_ok=True)
+            os.link(old, undo, follow_symlinks=False)
+            os.replace(undo, dest)
+    _sync(root)
+    _sync(stage)
+
+
+def _load_journal(path: Path) -> _Journal:
+    record = json.loads(path.read_bytes())
+    if not isinstance(record, dict) or record.keys() != {f.name for f in fields(_Journal)}:
+        raise ValueError("Incomplete restore journal")
+    journal = _Journal(**record)
+    if (
+        not valid_generation(journal.date)
+        or type(journal.allow_unverified) is not bool
+        or not isinstance(journal.attempt, str)
+        or len(journal.attempt) != 32
+        or any(c not in "0123456789abcdef" for c in journal.attempt)
+        or journal.status not in {"preparing", "publishing", "complete", "rolled_back", "failed"}
+        or journal.verification not in {"none", "verified", "unverified"}
+        or (journal.verification == "unverified" and not journal.allow_unverified)
+        or not isinstance(journal.files, dict)
+        or not journal.files.keys() <= set(BACKUP_FILES)
+    ):
+        raise ValueError("Invalid restore journal")
+    if journal.status in {"publishing", "complete", "rolled_back"}:
+        if not journal.files or journal.verification == "none":
+            raise ValueError("Incomplete restore journal")
+        for digests in journal.files.values():
+            if not isinstance(digests, list) or len(digests) != 2:
+                raise ValueError("Invalid restore journal entry")
+            before, after = digests
+            for digest in ([after] if before is None else [before, after]):
+                if not isinstance(digest, str) or len(digest) != 64 or len(bytes.fromhex(digest)) != 32:
+                    raise ValueError("Invalid restore digest")
+    elif journal.files or journal.verification != "none":
+        raise ValueError("Unexpected restore journal entries")
+    return journal
+
+
+def _finish(root: Path, fd: int, error: str = "Interrupted") -> RestoreReport | None:
+    """Replay the on-disk decision. Safe to repeat after an interrupted rollback or cleanup."""
+    _check_location(root, fd)
+    stage = root / _WORK
+    try:
+        _directory(stage)
+    except FileNotFoundError:
+        return None
+    marker = stage / _MARKER
+    journal = None
+    names = {item.name for item in stage.iterdir()}
+    allowed = {_MARKER, marker.with_suffix(".tmp").name}
+    if _regular(marker) is not None:
+        journal = _load_journal(marker)
+        allowed.update(BACKUP_FILES)
+        allowed.update(f"old-{name}" for name in BACKUP_FILES)
+        if not names <= allowed:
+            raise ValueError("Unexpected restore journal contents")
+        if journal.status in {"preparing", "publishing"}:
+            journal.error = error
+            if journal.status == "publishing":
+                try:
+                    _rollback(root, journal)
+                except BaseException as exc:
+                    journal.status = "recovery_required"
+                    journal.error = type(exc).__name__
+                    _receipt(root, journal)
+                    raise
+                journal.status = "rolled_back"
+            else:
+                journal.status = "failed"
+            _store(marker, asdict(journal))
+        else:
+            # A previous writer may have stopped between rename and directory sync.
+            _sync(stage)
+        # A durable terminal decision must precede removal of any undo material.
+        _receipt(root, journal)
+        for name in BACKUP_FILES:
+            (stage / name).unlink(missing_ok=True)
+            (stage / f"old-{name}").unlink(missing_ok=True)
+        _sync(stage)
+        marker.unlink()
+    elif not names <= allowed:
+        raise ValueError("Missing restore journal, refusing to discard recovery files")
+    # An empty stage can be left by a crash during creation or final removal.
+    marker.with_suffix(".tmp").unlink(missing_ok=True)
+    stage.rmdir()
+    _sync(root)
+    return journal.report() if journal else None
+
+
+def recover_restore(data_dir: Path) -> RestoreReport | None:
+    """Recover the pending local operation without contacting the backup provider."""
+    root = data_dir.absolute()
+    try:
+        _directory(root)
+    except FileNotFoundError:
+        return None
+    with _locked(root) as fd:
+        return _finish(root, fd)
 
 
 def restore_backup(client, bucket: str, date_str: str, data_dir: Path) -> int:
@@ -136,24 +428,69 @@ def restore_backup(client, bucket: str, date_str: str, data_dir: Path) -> int:
 
 
 def _restore_snapshot(client, bucket: str, report: RestoreReport, data_dir: Path, *, allow_unverified: bool) -> None:
-    """Stage the whole set first. Each replacement is atomic, but the group is not."""
-    date_str = report.date
-    try:
-        sizes = _listed_files(client, bucket, date_str, strict_keys=allow_unverified)
-        if not sizes:
-            return
-        if data_dir.is_symlink():
-            raise ValueError("Refusing a symlink destination directory")
-        data_dir.mkdir(parents=True, exist_ok=True)
-        for name in sizes:
-            dest = data_dir / name
-            if dest.is_symlink() or (dest.exists() and not dest.is_file()):
-                raise ValueError(f"Unsafe destination for {name}")
+    _restore(lambda: (client, bucket), report, data_dir, allow_unverified=allow_unverified)
 
-        with TemporaryDirectory(dir=data_dir) as tmp:
-            stage = Path(tmp)
-            verified = _stage_snapshot(client, bucket, date_str, sizes, stage, allow_unverified=allow_unverified)
-            report.verification = "verified" if verified else "unverified"
+
+@contextmanager
+def _transaction(root: Path, fd: int, report: RestoreReport, journal: _Journal):
+    """Use the durable decision even when interrupted just after a rename."""
+    report.status = "recovery_required"
+    recovered = _finish(root, fd)
+    if recovered:
+        print(f"Recovered previous restore: {recovered.status}", file=sys.stderr)
+    report.status = "failed"
+    stage = root / _WORK
+    stage.mkdir(mode=0o700)
+    try:
+        os.fsync(fd)
+        _store(stage / _MARKER, asdict(journal))
+        _receipt(root, journal)
+        yield stage
+        os.fsync(fd)
+        _sync(stage)
+        journal.status = "complete"
+        _store(stage / _MARKER, asdict(journal))
+    except BaseException as exc:
+        report.status = "recovery_required"
+        try:
+            result = _finish(root, fd, type(exc).__name__)
+        except BaseException as recovery_error:
+            if not isinstance(exc, Exception):
+                print("Keep the journal and run --recover.", file=sys.stderr)
+                raise exc from recovery_error
+            raise
+        if result:
+            report.record(result)
+        else:
+            report.status = "failed"
+        raise
+
+    report.status = "recovery_required"
+    result = _finish(root, fd)
+    if not result or result.status != "complete":
+        raise RuntimeError("Missing restore commit record")
+    report.record(result)
+
+
+def _restore(source, report: RestoreReport, data_dir: Path, *, allow_unverified: bool) -> None:
+    """Hold the destination lock from recovery through receipt and cleanup."""
+    root = data_dir.absolute()
+    journal = _Journal(report.date, allow_unverified)
+    replaced = 0
+    try:
+        if not valid_generation(report.date):
+            raise ValueError("Invalid backup date or generation")
+        with _locked(root) as fd, _transaction(root, fd, report, journal) as stage:
+            client, bucket = source()
+            sizes = _listed_files(client, bucket, report.date, strict_keys=allow_unverified)
+            if not sizes:
+                raise ValueError("No backup files found")
+            for name in sizes:
+                _regular(root / name)
+            verified, entries = _stage_snapshot(
+                client, bucket, report.date, sizes, stage, allow_unverified=allow_unverified
+            )
+            journal.verification = "verified" if verified else "unverified"
             if not verified:
                 print(
                     "WARNING: UNVERIFIED legacy restore. No manifest is available to check "
@@ -161,40 +498,60 @@ def _restore_snapshot(client, bucket: str, report: RestoreReport, data_dir: Path
                     file=sys.stderr,
                     flush=True,
                 )
+            _check_location(root, fd)
+            _directory(stage)
+            _prepare(root, entries, journal)
             for name in sizes:
-                dest = data_dir / name
-                if dest.exists():
-                    (stage / name).chmod(dest.stat().st_mode & 0o777)
-            for name, size in sizes.items():
-                dest = data_dir / name
+                _check_location(root, fd)
+                _directory(stage)
+                dest = root / name
+                before, after = journal.files[name]
+                if _digest(dest) != before or _digest(stage / name) != after:
+                    raise RuntimeError(f"File changed before publishing {name}")
                 (stage / name).replace(dest)
-                if verified:
-                    report.restored_verified += 1
-                else:
-                    report.restored_unverified += 1
-                print(f"  Restored ({report.verification}): {name} ({size / 1024:.1f} KB) -> {dest}")
-        report.status = "complete"
-    except Exception as e:
-        restored = report.restored_verified + report.restored_unverified
-        if restored:
-            report.status = "partial"
-            raise RuntimeError(f"Restore interrupted after {restored} replacement(s): {e}") from e
-        print(f"  ERROR restoring backup: {e}")
+                replaced += 1
+    except Exception as exc:
+        if report.status == "recovery_required":
+            raise RuntimeError("Restore recovery required. Keep the journal and run --recover.") from exc
+        if replaced:
+            raise RuntimeError(f"Restore interrupted after {replaced} replacement(s): {report.status}") from exc
+        print(f"  ERROR restoring backup: {exc}")
+        return
+
+    for name, size in sizes.items():
+        print(f"  Restored ({report.verification}): {name} ({size / 1024:.1f} KB) -> {root / name}")
+
+
+def _cli_source(date_str: str):
+    bucket = get_bucket_name()
+    client = get_r2_client()
+    dates = list_backup_dates(client, bucket)
+    if date_str not in dates:
+        if dates:
+            print(f"Available dates: {', '.join(dates[-5:])}")
+        raise ValueError(f"No backup found for date {date_str}")
+    return client, bucket
 
 
 def main():
     parser = argparse.ArgumentParser(
         description="Restore R2 volume backups with manifest verification.", allow_abbrev=False
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--list",
         action="store_true",
         help="List available backup dates without restoring",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--date",
         type=str,
-        help="Backup date to restore (YYYY-MM-DD format)",
+        help="Backup date (YYYY-MM-DD) or exact generation returned by --list",
+    )
+    mode.add_argument(
+        "--recover",
+        action="store_true",
+        help="Finish recovery of a pending local restore without contacting R2",
     )
     parser.add_argument(
         "--yes",
@@ -215,18 +572,12 @@ def main():
 
     args = parser.parse_args()
 
-    if not args.list and not args.date:
-        parser.error("Either --list or --date is required")
-
-    try:
-        bucket = get_bucket_name()
-        client = get_r2_client()
-    except EnvironmentError as e:
-        print(f"ERROR: {e}")
-        sys.exit(1)
-
     if args.list:
-        dates = list_backup_dates(client, bucket)
+        try:
+            bucket = get_bucket_name()
+            dates = list_backup_dates(get_r2_client(), bucket)
+        except EnvironmentError as exc:
+            sys.exit(f"ERROR: {exc}")
         if not dates:
             print("No backups found.")
         else:
@@ -235,36 +586,31 @@ def main():
                 print(f"  {d}")
         return
 
-    # Restore mode
-    date_str = args.date
-
-    # Verify backup exists
-    dates = list_backup_dates(client, bucket)
-    if date_str not in dates:
-        print(f"ERROR: No backup found for date {date_str}")
-        if dates:
-            print(f"Available dates: {', '.join(dates[-5:])}")
-        sys.exit(1)
-
-    # Resolve data directory
-    data_dir_str = args.data_dir or os.getenv("DATA_DIR", "data/")
-    data_dir = Path(data_dir_str)
+    data_dir = Path(args.data_dir or os.getenv("DATA_DIR", "data/"))
     if not data_dir.is_absolute():
         data_dir = project_root / data_dir
 
-    print(f"Restoring backup from {date_str} to {data_dir}")
+    if args.recover:
+        print(f"Recovering interrupted restore in {data_dir}")
+    else:
+        print(f"Restoring backup from {args.date} to {data_dir}")
+    if not args.yes and input("This may overwrite existing files. Continue? [y/N] ").lower() != "y":
+        print("Aborted.")
+        return
 
-    if not args.yes:
-        confirm = input("This will overwrite existing files. Continue? [y/N] ")
-        if confirm.lower() != "y":
-            print("Aborted.")
-            return
+    if args.recover:
+        try:
+            result = recover_restore(data_dir)
+        except Exception as exc:
+            sys.exit(f"ERROR: Recovery failed. Preserve the journal: {exc}")
+        print(json.dumps(asdict(result) if result else {"status": "nothing_pending"}))
+        return
 
-    report = RestoreReport(date_str)
+    report = RestoreReport(args.date)
     try:
-        _restore_snapshot(client, bucket, report, data_dir, allow_unverified=args.allow_unverified)
-    except RuntimeError as e:
-        sys.exit(f"ERROR: {e}")
+        _restore(lambda: _cli_source(args.date), report, data_dir, allow_unverified=args.allow_unverified)
+    except RuntimeError as exc:
+        sys.exit(f"ERROR: {exc}")
     finally:
         print(json.dumps(asdict(report)))
     if report.status != "complete":

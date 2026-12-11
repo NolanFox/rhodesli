@@ -37,8 +37,12 @@ class Objects:
         data = self.data[Key]
         return {"Body": BytesIO(data), "ContentLength": len(data), "Metadata": self.metadata.get(Key, {})}
 
-    def list_objects_v2(self, **kwargs):
-        return {"CommonPrefixes": []}
+    def list_objects_v2(self, Prefix, Delimiter=None, **kwargs):
+        keys = [k for k in self.data if k.startswith(Prefix)]
+        if Delimiter:
+            prefixes = sorted({key.rsplit("/", 1)[0] + "/" for key in keys})
+            return {"CommonPrefixes": [{"Prefix": prefix} for prefix in prefixes]}
+        return {"Contents": [{"Key": k, "Size": len(self.data[k])} for k in keys]}
 
     def get_paginator(self, method):
         assert method == "list_objects_v2"
@@ -53,7 +57,7 @@ class Objects:
 def exercise_restore():
     store = Objects()
     with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         for name in [*backup.BACKUP_FILES, "annotations.json", "proposals.json"]:
             (root / name).write_bytes(json.dumps([name, "fixture"]).encode())
         with (
@@ -90,6 +94,10 @@ def exercise_restore():
                 "identical": sum(current[name] == (root / name).read_bytes() for name in previous),
                 "preserved": sum(current[name] == previous[name] for name in previous),
             }
+            if case == "complete":
+                assert n == len(previous) == outcomes[case]["identical"]
+            else:
+                assert n == 0 and outcomes[case]["preserved"] == len(previous)
             assert not (dest / "annotations.json").exists() and not (dest / "proposals.json").exists()
         return outcomes
 
@@ -103,6 +111,8 @@ class ProjectionStore:
 
     def table(self, table):
         self.name, self.write = table, None
+        self.filters = []
+        self.ignore = self.amend = False
         return self
 
     def select(self, fields):
@@ -113,11 +123,54 @@ class ProjectionStore:
         self.bounds = slice(start, end + 1)
         return self
 
+    def in_(self, column, values):
+        self.filters.append(lambda r: r.get(column) in values)
+        return self
+
+    def order(self, column):
+        assert column == "photo_id"
+        return self
+
+    def gt(self, column, value):
+        self.filters.append(lambda r: r[column] > value)
+        return self
+
+    def eq(self, column, value):
+        return self.in_(column, [value])
+
+    def is_(self, column, value):
+        assert value == "null"
+        return self.eq(column, None)
+
+    def update(self, row):
+        self.amend = True
+        return self.upsert(row)
+
     def upsert(self, row, **kwargs):
+        self.ignore = kwargs.get("ignore_duplicates", False)
         self.write = row if isinstance(row, list) else [row]
         return self
 
     def execute(self):
+        if self.pg is not None:
+            self.pg.execute("select doc from probe_rows where kind=%s order by id", (self.name,))
+            rows = [r[0] for r in self.pg.fetchall()]
+        else:
+            rows = [json.loads(doc) for (table, _), doc in self.rows.items() if table == self.name]
+        matches = [r for r in rows if all(f(r) for f in self.filters)]
+        matches.sort(key=lambda row: row["photo_id"])
+        if self.write is None:
+            return SimpleNamespace(data=[
+                r if self.fields == ["*"] else {f: r.get(f) for f in self.fields}
+                for r in matches[self.bounds]
+            ])
+        prior = {r["photo_id"]: r for r in matches}
+        if self.amend and not matches:
+            return SimpleNamespace(data=[])
+        if self.ignore and any(r["photo_id"] in prior for r in self.write):
+            return SimpleNamespace(data=[])
+        if self.amend:
+            self.write = [{**prior[r["photo_id"]], **r} for r in self.write]
         if self.write is not None:
             for row in self.write:
                 key = self.name, row["photo_id"]
@@ -130,12 +183,7 @@ class ProjectionStore:
                 else:
                     self.rows[key] = json.dumps(row)
             return SimpleNamespace(data=self.write)
-        if self.pg is not None:
-            self.pg.execute("select doc from probe_rows where kind=%s order by id", (self.name,))
-            rows = [r[0] for r in self.pg.fetchall()]
-        else:
-            rows = [json.loads(doc) for (table, _), doc in self.rows.items() if table == self.name]
-        return SimpleNamespace(data=[{f: row.get(f) for f in self.fields} for row in rows[self.bounds]])
+
 
 
 SCAN = "2013-11-16 16:40:11"
