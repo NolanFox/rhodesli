@@ -34,7 +34,7 @@ def test_every_live_route_has_an_explicit_policy():
 
     live = {}
     for route in app.routes:
-        methods = {"MOUNT"} if isinstance(route, Mount) else route.methods - {"HEAD"}
+        methods = {"MOUNT"} if isinstance(route, Mount) else set(route.methods) - {"HEAD"}
         for method in methods:
             live[method, route.path] = set(route.param_convertors)
     assert ("MOUNT", "/static") in live
