@@ -47,7 +47,7 @@ def _media(scope, request, path, params):
 
 
 def _permitted(scope, name, value, admin):
-    if name in {"photo_id", "prev_id", "next_id"}:
+    if name in {"photo_id", "prev_id", "next_id", "photo"}:
         return scope.photo(value)
     if name in {"face_id", "face"}:
         return scope.face(value)

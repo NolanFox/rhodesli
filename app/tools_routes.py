@@ -88,7 +88,7 @@ def get(sess=None):
                 ),
                 cls="p-6",
             ),
-            href="/tools/estimate",
+            href=_search_prefix() + "/tools/estimate",
             cls="block bg-slate-800/50 rounded-xl border border-slate-700/30 hover:border-amber-500/50 hover:bg-slate-800/70 transition-all duration-200",
             data_testid="tool-card-estimate",
         ),
@@ -126,7 +126,7 @@ def get(sess=None):
                 ),
                 cls="p-6",
             ),
-            href="/tools/compare",
+            href=_search_prefix() + "/tools/compare",
             cls="block bg-slate-800/50 rounded-xl border border-slate-700/30 hover:border-indigo-500/50 hover:bg-slate-800/70 transition-all duration-200",
             data_testid="tool-card-compare",
         ),
@@ -159,7 +159,7 @@ def get(sess=None):
                 ),
                 cls="p-6",
             ),
-            href="/tools/search",
+            href=_search_prefix() + "/tools/search",
             cls="block bg-slate-800/50 rounded-xl border border-slate-700/30 hover:border-emerald-500/50 hover:bg-slate-800/70 transition-all duration-200",
             data_testid="tool-card-search",
         ),
@@ -204,9 +204,10 @@ def get(sess=None):
 @rt("/estimate")
 def get_estimate_redirect(photo: str = "", sess=None):
     """Redirect /estimate → /tools/estimate for backward compatibility."""
-    target = "/tools/estimate"
+    target = _search_prefix() + "/tools/estimate"
     if photo:
-        target += f"?photo={photo}"
+        from urllib.parse import urlencode
+        target += "?" + urlencode({"photo": photo})
     return RedirectResponse(target, status_code=302)
 
 
@@ -519,14 +520,10 @@ def get_compare_redirect(
 ):
     """Redirect /compare → /tools/compare for backward compatibility."""
     # Preserve query params
-    params = []
-    if face_id:
-        params.append(f"face_id={face_id}")
-    if photo_id:
-        params.append(f"photo_id={photo_id}")
-    if person_id:
-        params.append(f"person_id={person_id}")
-    target = "/tools/compare"
+    from urllib.parse import urlencode
+
+    params = {k:v for k,v in {"face_id":face_id, "photo_id":photo_id, "person_id":person_id}.items() if v}
+    target = _search_prefix() + "/tools/compare"
     if params:
-        target += "?" + "&".join(params)
+        target += "?" + urlencode(params)
     return RedirectResponse(target, status_code=302)

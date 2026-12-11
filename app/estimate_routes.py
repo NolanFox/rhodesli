@@ -33,13 +33,19 @@ def _tools_nav_bar(active_tool=None):
 
 
 @rt("/tools/estimate")
-def get(photo: str = "", sess=None, request=None):
+def get(photo: str = "", sess=None, request=None, page: int = 0):
     """
     Year Estimation Tool — estimate when a photo was taken.
 
     Uses apparent ages + known birth years + scene analysis.
     Public page, no auth required.
     """
+    from app.archive_scope import current_scope
+    from app.archive_tools import estimate
+
+    if current_scope():
+        return estimate(current_scope(), photo, page)
+
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     is_admin = (user.is_admin if user else False) if _main_mod.is_auth_enabled() else True
 
@@ -460,6 +466,12 @@ def get(photo: str = "", sess=None, request=None):
 @rt("/api/estimate/photos")
 def get(page: int = 0, sess=None, request=None):
     """Load more photos for the estimate grid (HTMX partial)."""
+    from app.archive_scope import current_scope
+    from app.archive_tools import estimate
+
+    if current_scope():
+        return estimate(current_scope(), page=page, partial=True)
+
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 

@@ -47,7 +47,7 @@ def _tools_nav_bar(active_tool=None):
 
 
 @rt("/tools/compare")
-def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, request=None):
+def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, request=None, page: int = 0):
     """
     Universal Comparison Workspace (PRD-026).
 
@@ -59,6 +59,12 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
         photo_id: pre-select photo as source
         person_id: pre-select person as target
     """
+    from app.archive_scope import current_scope
+    from app.archive_tools import preview
+
+    if current_scope():
+        return preview(current_scope(), face_id, photo_id, person_id, page)
+
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None

@@ -27,7 +27,7 @@ _allow(
     "/forgot-password",
     "/reset-password",
 )
-_allow("PUBLIC_NO_ARCHIVE_DATA", "GET", "/logout", "/auth/callback", "/tools")
+_allow("PUBLIC_NO_ARCHIVE_DATA", "GET", "/logout", "/auth/callback")
 _allow("PUBLIC_NO_ARCHIVE_DATA", "POST", "/auth/session", "/auth/exchange-code", "/login/modal")
 # Synchronization is a platform operation, only with the original token and no archive prefix.
 _allow(
@@ -162,7 +162,6 @@ _allow(
 /api/compare/status/{job_id}
 /api/discoveries
 /api/discoveries/photo-options
-/api/estimate/photos
 /api/find-similar/{identity_id}
 /api/gedcom/search
 /api/health/data
@@ -180,14 +179,11 @@ _allow(
 /api/tree/data
 /api/tree/expand
 /api/tree/search
-/compare
 /compare/pair
 /compare/result/{result_id}
 /connect
 /create-archive
 /discoveries
-/estimate
-/facecompare
 /facecompare/result/{result_id}
 /identify/{person_a}/match/{person_b}
 /map
@@ -195,8 +191,6 @@ _allow(
 /notifications
 /people/{identity_id}/similar
 /sitemap.xml
-/tools/compare
-/tools/estimate
 /tree
 /upload
 /upload/status/{job_id}
@@ -332,4 +326,16 @@ _allow(
 /sitemap.xml
 /upload
 """.split(),
+)
+
+_allow(
+    "SCOPED_LIST",
+    "GET",
+    "/tools",
+    "/tools/estimate",
+    "/estimate",
+    "/api/estimate/photos",
+    "/tools/compare",
+    "/compare",
+    "/facecompare",
 )

@@ -1036,7 +1036,9 @@ def get():
     """
     from starlette.responses import RedirectResponse
 
-    return RedirectResponse("/tools/compare", status_code=301)
+    from app.tools_routes import _search_prefix
+
+    return RedirectResponse(_search_prefix() + "/tools/compare", status_code=301)
 
 
 # --- Original /facecompare landing page (deprecated, kept for reference) ---
