@@ -154,10 +154,22 @@ def journey(page, out, phone, steps):
     status = page.locator("#collection-status")
     first_focus = page.evaluate("document.activeElement.dataset.position")
     more.scroll_into_view_if_needed()
-    step("03-next", "96 of 97" in more.inner_text() and (phone or first_focus == "49"), first_focus=first_focus)
+    page.wait_for_function(
+        """() => Array.from(document.querySelectorAll('[data-testid="collection-photo"] img'))
+        .filter(i=>i.getBoundingClientRect().top<innerHeight && i.getBoundingClientRect().bottom>0)
+        .every(i=>i.complete && i.naturalWidth > 0)"""
+    )
+    step(
+        "03-next",
+        "Show 1 more photo (96 of 97 shown)" in more.inner_text() and (phone or first_focus == "49"),
+        first_focus=first_focus,
+    )
     activate(more)
     cards.nth(96).wait_for()
-    cards.nth(96).locator("img").evaluate("i => i.decode()")
+    cards.nth(96).scroll_into_view_if_needed()
+    page.wait_for_function(
+        """() => document.querySelectorAll('[data-testid="collection-photo"] img')[96]?.naturalWidth > 0"""
+    )
     hrefs = card_links()
     if status.count():
         status.scroll_into_view_if_needed()
@@ -170,8 +182,15 @@ def journey(page, out, phone, steps):
         and more.count() == 0
         and "97 photos now shown" in announced,
         count=len(hrefs),
+        links=hrefs,
         status=announced,
     )
+    # Visit the last card in a separate tab so the collection state remains testable.
+    with page.context.new_page() as last:
+        last.goto(ORIGIN + hrefs[-1])
+        last.locator("img.photo-hero").first.evaluate("i => i.decode()")
+        assert last.url == ORIGIN + photo_path(97)
+        last.screenshot(path=out / "03-last-detail.png", scale="css")
     navigate(second)
     hero = page.locator("img.photo-hero").first
     hero.evaluate("i => i.decode()")
@@ -344,7 +363,12 @@ def journey(page, out, phone, steps):
     visit("/photos?search_q=panel")
 
     def order(numbers):
-        return card_links() == [photo_path(n) for n in numbers]
+        expected = [photo_path(n) for n in numbers]
+        seen = page.locator("#photo-grid > a").evaluate_all(
+            """els => els.map(e => ({url:e.getAttribute("href"), rect:e.getBoundingClientRect()}))
+            .sort((a,b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left).map(e => e.url)"""
+        )
+        return card_links() == seen == expected
 
     for key, value, numbers in (
         ("filter_collection", "Test Prints", [61, 62, 64, 63, 65]),

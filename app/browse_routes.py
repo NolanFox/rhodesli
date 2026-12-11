@@ -506,8 +506,8 @@ def get(
     sort_options = [
         Option("Upload Date (Newest)", value="upload_newest", selected=(sort_by == "upload_newest")),
         Option("Upload Date (Oldest)", value="upload_oldest", selected=(sort_by == "upload_oldest")),
-        Option("Estimated Date (Newest)", value="newest", selected=(sort_by == "newest")),
-        Option("Estimated Date (Oldest)", value="oldest", selected=(sort_by == "oldest")),
+        Option("Photo Date (Newest)", value="newest", selected=(sort_by == "newest")),
+        Option("Photo Date (Oldest)", value="oldest", selected=(sort_by == "oldest")),
         Option("Filename (A-Z)", value="filename_az", selected=(sort_by == "filename_az")),
         Option("Most Faces", value="most_faces", selected=(sort_by == "most_faces")),
         Option("By Source", value="by_source", selected=(sort_by == "by_source")),
@@ -585,6 +585,9 @@ def get(
     page_style = Style("""
         html, body { margin: 0; } body { background-color: #0f172a; }
         .masonry-grid { column-count: 1; column-gap: 1rem; }
+        .chronological-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); column-gap: 1rem; }
+        .chronological-grid > a { max-width: 25rem; }
+        .chronological-grid > #photos-lazy-sentinel { grid-column: 1/-1; }
         @media (min-width: 640px) { .masonry-grid { column-count: 2; } }
         @media (min-width: 1024px) { .masonry-grid { column-count: 3; } }
         @media (min-width: 1280px) { .masonry-grid { column-count: 4; } }
@@ -703,8 +706,12 @@ def get(
                         ),
                         cls="flex flex-wrap items-center gap-3 mb-6",
                     ),
-                    # Photo grid — masonry layout via CSS columns
-                    Div(*photo_cards, id="photo-grid", cls="masonry-grid")
+                    # Date order should read across rows, including after an append.
+                    Div(
+                        *photo_cards,
+                        id="photo-grid",
+                        cls="chronological-grid" if sort_by in {"newest", "oldest", "upload_newest", "upload_oldest"} else "masonry-grid",
+                    )
                     if photo_cards
                     # Empty state for non-Rhodes community
                     else (
@@ -1885,9 +1892,10 @@ def _collection_more_button(nav_prefix: str, slug: str, shown: int, total: int):
     if shown >= total:
         return None
     next_page = shown // COLLECTION_PAGE_SIZE + 1
-    remaining = total - shown
+    remaining = min(COLLECTION_PAGE_SIZE, total - shown)
+    noun = "photo" if remaining == 1 else "photos"
     return A(
-        f"Show {min(COLLECTION_PAGE_SIZE, remaining)} more photos ({shown} of {total} shown)",
+        f"Show {remaining} more {noun} ({shown} of {total} shown)",
         href=f"{nav_prefix}/collection/{slug}?page={next_page}",
         hx_get=f"{nav_prefix}/collection/{slug}?page={next_page}&partial=1",
         hx_target="this",

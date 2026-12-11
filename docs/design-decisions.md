@@ -255,3 +255,5 @@ The first command fetches the site's static scripts and fonts. Omit
 directory. The browser uses a synthetic in-process archive with no accounts,
 faces or app startup jobs. It exercises JSON date metadata and in-memory
 membership, so it cannot establish production loader parity or authorization.
+
+The follow-up geometry check sorts rendered rectangles by row then column and compares the visible order with the chronological order. Date sorts use grid rows so adding another batch cannot rebalance earlier cards into a different reading order. Other sorts retain the existing masonry layout. A separate tab checks that the final photo opens.

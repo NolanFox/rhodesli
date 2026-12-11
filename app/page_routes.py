@@ -12566,6 +12566,7 @@ def public_photo_page(
                 user=user,
                 community_slug=community_slug,
                 include_admin_bar=False,
+                max_w="max-w-6xl",
                 archive_name=archive_name,
             ),
             _main_mod._admin_bar(user, community_slug=community_slug),
