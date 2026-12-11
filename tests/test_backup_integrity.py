@@ -234,11 +234,18 @@ def _configure_cli(monkeypatch, bucket, day, dest, *flags):
     monkeypatch.setattr(sys, "argv", ["restore", "--date", day, "--data-dir", str(dest), *flags])
 
 
+def _daily_without_metadata(bucket, files):
+    day = "2026-01-02"
+    bucket.data = {f"backups/{day}/{name}": data for name, data in files.items()}
+    bucket.metadata.clear()
+    return day
+
+
 @pytest.mark.parametrize("legacy", [True, False])
 def test_override_reports_actual_verification(bucket, snapshot, tmp_path, monkeypatch, capsys, legacy):
     day, files = snapshot
     if legacy:
-        bucket.metadata.clear()
+        day = _daily_without_metadata(bucket, files)
     dest = tmp_path / "destination"
     _configure_cli(monkeypatch, bucket, day, dest, "--yes", "--allow-unverified")
     restore.main()
@@ -367,7 +374,7 @@ def test_override_rejects_symlink_destination(bucket, snapshot, tmp_path, monkey
 
 def test_partial_legacy_restore_never_reports_verified_files(bucket, snapshot, tmp_path, monkeypatch, capsys):
     day, files = snapshot
-    bucket.metadata.clear()
+    day = _daily_without_metadata(bucket, files)
     first, second, *_ = files
     dest = tmp_path / "destination"
     replace = Path.replace

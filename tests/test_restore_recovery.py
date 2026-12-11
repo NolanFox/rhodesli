@@ -15,8 +15,8 @@ from scripts import restore_from_r2 as restore
 DAY = "2026-12-10"
 GENERATION = DAY + "T154512345678Z-012345abcdef"
 FIRST, SECOND = "date_labels.json", "photo_locations.json"
-OLD = {FIRST: b'{"v":0}', SECOND: b'{"v":1}'}
-NEW = {FIRST: b'{"v":2}', SECOND: b'{"v":3}'}
+OLD = {FIRST: b'{"labels":[{"v":0}]}', SECOND: b'{"locations":{"test":{"v":1}}}'}
+NEW = {FIRST: b'{"labels":[{"v":2}]}', SECOND: b'{"locations":{"test":{"v":3}}}'}
 
 
 class Snapshot:
@@ -77,13 +77,24 @@ def cli(monkeypatch, root, store, *flags):
 def test_cli_selects_exact_generation(monkeypatch, volume, generation, capsys):
     assert restore.valid_generation is backup.valid_generation
     assert restore.list_backup_dates is backup.list_backup_dates
-    store = Snapshot(generation=generation)
+    expected = dict(NEW)
+    if generation == GENERATION:
+        import numpy as np
+
+        stream = BytesIO()
+        np.save(stream, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
+        expected.update({
+            "photo_index.json": b'{"photos":{}}',
+            "identities.json": b'{"identities":{}}',
+            "embeddings.npy": stream.getvalue(),
+        })
+    store = Snapshot(expected, generation=generation)
     cli(monkeypatch, volume, store, "--date", generation)
     restore.main()
     report = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert report["date"] == generation and report["restored_verified"] == 2
+    assert report["date"] == generation and report["restored_verified"] == (2 if generation == DAY else 5)
     assert store.reads == list(store.objects)
-    assert contents(volume) == NEW and (volume / FIRST).stat().st_mode & 0o777 == 0o600
+    assert contents(volume) == expected and (volume / FIRST).stat().st_mode & 0o777 == 0o600
     assert not receipts(volume)
 
 

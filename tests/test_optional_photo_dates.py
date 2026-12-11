@@ -68,7 +68,7 @@ def test_successful_scan_including_empty_is_cached(store, empty):
     assert main.load_photo_registry() is registry
     assert registry.get_metadata(PHOTO) == ({} if empty else DATES)
     assert main.get_photo_metadata(PHOTO).get("date_taken") == (None if empty else "1931")
-    assert store.reads["photos"] == store.reads["photo_faces"] == 1
+    assert store.reads["photos"] == store.reads["photo_faces"] == 2
     assert store.reads["date_labels"] == (1 if empty else 2)
 
 
@@ -164,3 +164,13 @@ def test_scoped_download_during_date_outage(store, tmp_path, monkeypatch):
             assert response.status_code == 200 and response.content == b"synthetic"
             assert http.get(f"/photo/{main.generate_photo_id('other.jpg')}/download").status_code == 404
     assert store.reads["date_labels"] >= 2 and main._photo_registry_cache is None
+
+
+def test_required_pages_include_one_terminal_read_then_stay_cached(store):
+    first = main.load_photo_registry()
+    for table in ("photos", "photo_faces"):
+        records = len(store.client.store.rows(table))
+        assert store.reads[table] == (records + 999) // 1000 + 1
+    before = store.reads.copy()
+    assert main.load_photo_registry() is first
+    assert store.reads == before

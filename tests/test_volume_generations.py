@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from scripts import backup_to_r2 as legacy
@@ -82,8 +83,18 @@ class Bucket:
 
 @pytest.fixture
 def bucket(monkeypatch, tmp_path):
+    embeddings = BytesIO()
+    np.save(embeddings, np.array([0], dtype=np.uint8), allow_pickle=False)
+    files = {
+        "identities.json": b'{"identities":{}}',
+        "photo_index.json": b'{"photos":{}}',
+        "embeddings.npy": embeddings.getvalue(),
+        "date_labels.json": b'{"labels":[]}',
+        # Keep the altered read-back the same length as the valid location map.
+        "photo_locations.json": b'{"test":{}}',
+    }
     for name in backup.BACKUP_FILES:
-        (tmp_path / name).write_bytes(b"\x00\x01" if name.endswith(".npy") else b'{"value":1}')
+        (tmp_path / name).write_bytes(files[name])
     store = Bucket()
     monkeypatch.setattr(backup, "datetime", Clock)
     monkeypatch.setattr(backup, "R2_BUCKET_NAME", "synthetic")
@@ -144,7 +155,7 @@ def test_distinct_at_same_microsecond_and_disjoint_from_legacy(bucket, tmp_path,
     monkeypatch.setattr(backup.secrets, "token_hex", lambda size: next(tokens))
     first = backup.run_backup(False, tmp_path)
     before = bucket.data.copy()
-    (tmp_path / "photo_index.json").write_bytes(b"[]")
+    (tmp_path / "photo_index.json").write_bytes(b'{"photos":{},"face_to_photo":{}}')
     second = backup.run_backup(False, tmp_path)
     assert not first["errors"] and not second["errors"]
     assert first["generation"] != second["generation"]
@@ -212,7 +223,7 @@ def test_failed_repeat_cannot_damage_previous_good_set_or_prune(bucket, tmp_path
         return put(**kwargs)
 
     monkeypatch.setattr(bucket, "put_object", fail_second)
-    (tmp_path / "identities.json").write_bytes(b"[]")
+    (tmp_path / "identities.json").write_bytes(b'{"identities":{},"history":[]}')
     bucket.events.clear()
     result = backup.run_backup(False, tmp_path)
     assert result["errors"] and 0 < result["uploaded"] < len(backup.BACKUP_FILES)
@@ -227,7 +238,7 @@ def test_collision_cannot_overwrite_existing_keys(bucket, tmp_path, monkeypatch)
     first = backup.run_backup(False, tmp_path)
     assert not first["errors"]
     before = bucket.data.copy()
-    (tmp_path / "photo_index.json").write_bytes(b"[]")
+    (tmp_path / "photo_index.json").write_bytes(b'{"photos":{},"face_to_photo":{}}')
     retry = backup.run_backup(False, tmp_path)
     assert retry["errors"] and retry["pruned"] == retry["uploaded"] == 0
     assert before == bucket.data and not bucket.deletes
