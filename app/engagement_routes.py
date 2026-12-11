@@ -1404,20 +1404,26 @@ async def post(email: str, password: str, sess):
 @rt("/my-contributions")
 def get(request=None, sess=None):
     """User's contribution history — annotations AND uploads."""
+    from app.archive_account import account_scope, has_account, owns_annotation, owns_upload
+
     denied = _main_mod._check_login(sess)
     if denied:
         return RedirectResponse("/login", status_code=303)
 
     user = _main_mod.get_current_user(sess)
-    if not user:
+    scope = account_scope()
+    if not user or (scope and (not _main_mod.is_auth_enabled() or not has_account(user))):
         return RedirectResponse("/login", status_code=303)
 
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     # --- Annotation contributions ---
-    annotations = _main_mod._load_annotations()
-    my_anns = [a for a in annotations["annotations"].values() if a.get("submitted_by") == user.email]
+    annotations = _main_mod._load_annotations()["annotations"].values()
+    if scope:
+        my_anns = [a for a in annotations if owns_annotation(scope, user, a)]
+    else:
+        my_anns = [a for a in annotations if a.get("submitted_by") == user.email]
     my_anns.sort(key=lambda a: a.get("submitted_at", ""), reverse=True)
 
     ann_rows = []
@@ -1447,12 +1453,13 @@ def get(request=None, sess=None):
         )
 
     # --- Upload contributions ---
-    pending = _main_mod._load_pending_uploads()
-    my_uploads = [
-        u
-        for u in pending.get("uploads", {}).values()
-        if u.get("uploader_email") == user.email or u.get("uploaded_by") == user.email
-    ]
+    uploads = _main_mod._load_pending_uploads().get("uploads", {}).values()
+    if scope:
+        my_uploads = [u for u in uploads if owns_upload(scope, user, u)]
+    else:
+        my_uploads = [
+            u for u in uploads if u.get("uploader_email") == user.email or u.get("uploaded_by") == user.email
+        ]
     my_uploads.sort(key=lambda u: u.get("submitted_at", ""), reverse=True)
 
     upload_rows = []
@@ -1541,7 +1548,7 @@ def get(request=None, sess=None):
                     ),
                     A(
                         "Compare Faces",
-                        href="/tools/compare",
+                        href=f"{nav_prefix}/tools/compare" if scope else "/tools/compare",
                         cls="px-4 py-2 bg-slate-700 text-white rounded-lg hover:bg-slate-600 text-sm",
                     ),
                     A(

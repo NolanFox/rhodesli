@@ -12,10 +12,12 @@ Routes:
 import logging
 import os
 from datetime import datetime
+from urllib.parse import quote as _quote_segment
 
 from fasthtml.common import *
 from starlette.responses import JSONResponse, Response
 
+from app.archive_account import account_scope, has_account, owns_notification
 from app.auth import get_current_user, is_auth_enabled
 from app.main import rt
 from app.supabase_data import get_supabase_client
@@ -213,6 +215,39 @@ def _get_unread_count(user_id: str) -> int:
     except _SUPABASE_ERRORS:
         logger.warning("Failed to fetch unread count from Supabase")
         return 0
+
+
+def _notification_viewer(sess, scope):
+    user = get_current_user(sess or {})
+    if scope and (not is_auth_enabled() or not has_account(user)):
+        return None
+    return user
+
+
+def _archive_notifications(scope, user, *, unread_only=False):
+    """Read complete account pages. The database count spans archives and is never displayed."""
+    from app.event_routes import _read_pages
+
+    sb = get_supabase_client()
+    if not sb:
+        return []
+
+    def query():
+        q = sb.table("notifications").select("*", count="exact").eq("user_id", user.id)
+        if unread_only:
+            q = q.eq("is_read", False)
+        return q.order("created_at", desc=True).order("id")
+
+    try:
+        rows = _read_pages(query, ("id",))
+    except _SUPABASE_ERRORS + (RuntimeError, KeyError, TypeError, ValueError):
+        logger.warning("Could not verify complete notification pages")
+        return []
+    return [row for row in rows if owns_notification(scope, user, row)]
+
+
+def _unread(rows):
+    return sum(row.get("is_read", False) is False for row in rows)
 
 
 def _mark_read(notification_id: str, user_id: str) -> bool:
@@ -462,10 +497,11 @@ def _time_ago(created_at: str) -> str:
 # =============================================================================
 
 
-def _notification_item(notif: dict, nav_prefix: str = "") -> object:
+def _notification_item(notif: dict, nav_prefix: str = "", *, read_only: bool = False) -> object:
     """Render a single notification as a list item."""
     notif_id = notif.get("id", "")
     is_read = notif.get("is_read", False)
+    mark_read = not read_only and not is_read
     notification_type = notif.get("notification_type", "default")
     title = notif.get("title", "")
     body = notif.get("body", "")
@@ -476,8 +512,12 @@ def _notification_item(notif: dict, nav_prefix: str = "") -> object:
     # Build link target
     link_href = "#"
     if identity_id:
+        if read_only:
+            identity_id = _quote_segment(identity_id, safe="")
         link_href = f"{nav_prefix}/person/{identity_id}"
     elif photo_id:
+        if read_only:
+            photo_id = _quote_segment(photo_id, safe="")
         link_href = f"{nav_prefix}/photo/{photo_id}"
 
     bg_cls = "bg-slate-800/30" if is_read else "bg-slate-800/80 border-l-2 border-amber-500"
@@ -498,9 +538,9 @@ def _notification_item(notif: dict, nav_prefix: str = "") -> object:
                 cls="flex gap-3 items-start",
             ),
             href=link_href,
-            hx_post=f"/api/notifications/{notif_id}/read" if not is_read else None,
-            hx_swap="outerHTML" if not is_read else None,
-            hx_target=f"#notif-{notif_id}" if not is_read else None,
+            hx_post=f"/api/notifications/{notif_id}/read" if mark_read else None,
+            hx_swap="outerHTML" if mark_read else None,
+            hx_target=f"#notif-{notif_id}" if mark_read else None,
             cls="block no-underline",
         ),
         cls=f"px-4 py-3 {bg_cls} hover:bg-slate-700/50 transition-colors rounded-lg",
@@ -509,10 +549,17 @@ def _notification_item(notif: dict, nav_prefix: str = "") -> object:
 
 
 def _notifications_list(
-    notifications: list[dict], offset: int = 0, page_size: int = 20, nav_prefix: str = ""
+    notifications: list[dict],
+    offset: int = 0,
+    page_size: int = 20,
+    nav_prefix: str = "",
+    *,
+    partial: bool = False,
+    read_only: bool = False,
+    has_more: bool | None = None,
 ) -> object:
     """Render the notification list with optional load-more button."""
-    if not notifications:
+    if not notifications and not partial:
         return Div(
             Div(
                 NotStr(_ICON_MAP["default"]),
@@ -526,20 +573,24 @@ def _notifications_list(
             id="notifications-list",
         )
 
-    items = [_notification_item(n, nav_prefix=nav_prefix) for n in notifications]
+    items = [_notification_item(n, nav_prefix=nav_prefix, read_only=read_only) for n in notifications]
 
-    # Load more button if we got a full page
+    if has_more is None:
+        has_more = len(notifications) >= page_size
     load_more = None
-    if len(notifications) >= page_size:
+    if has_more:
         next_offset = offset + page_size
+        prefix = nav_prefix if read_only else ""
         load_more = Button(
             "Load more",
-            hx_get=f"/notifications?offset={next_offset}&partial=1",
-            hx_target="#notifications-list",
-            hx_swap="beforeend",
+            hx_get=f"{prefix}/notifications?offset={next_offset}&partial=1",
+            hx_target="this" if read_only else "#notifications-list",
+            hx_swap="outerHTML" if read_only else "beforeend",
             cls="w-full py-2 text-sm text-slate-400 hover:text-white transition-colors mt-2",
         )
 
+    if partial:
+        return Div(*items, load_more)
     return Div(*items, load_more, id="notifications-list", cls="space-y-1")
 
 
@@ -551,38 +602,51 @@ def _notifications_list(
 @rt("/notifications")
 def get(sess, offset: int = 0, partial: int = 0, request=None):
     """GET /notifications — Full notifications page or partial list for pagination."""
-    denied = _check_login(sess)
-    if denied:
-        return denied
+    scope = account_scope()
+    user = _notification_viewer(sess, scope)
+    if not user:
+        return Response("", status_code=401)
 
-    user = get_current_user(sess or {})
     page_size = 20
-    notifications = _get_notifications(user.id, limit=page_size, offset=offset)
+    has_more = None
+    if scope:
+        visible = _archive_notifications(scope, user)
+        offset = max(0, offset)
+        notifications = visible[offset : offset + page_size]
+        has_more = len(visible) > offset + page_size
+    else:
+        notifications = _get_notifications(user.id, limit=page_size, offset=offset)
 
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
-
-    # Partial response for HTMX pagination
+    listing = _notifications_list(
+        notifications,
+        offset=offset,
+        page_size=page_size,
+        nav_prefix=nav_prefix,
+        partial=bool(partial),
+        read_only=scope is not None,
+        has_more=has_more,
+    )
     if partial:
-        items = [_notification_item(n, nav_prefix=nav_prefix) for n in notifications]
-        load_more = None
-        if len(notifications) >= page_size:
-            next_offset = offset + page_size
-            load_more = Button(
-                "Load more",
-                hx_get=f"/notifications?offset={next_offset}&partial=1",
-                hx_target="#notifications-list",
-                hx_swap="beforeend",
-                cls="w-full py-2 text-sm text-slate-400 hover:text-white transition-colors mt-2",
-            )
-        return Div(*items, load_more)
+        return listing
 
-    unread_count = _get_unread_count(user.id)
-    nav_links = _main_mod._public_nav_links(active="notifications", user=user, community_slug=community_slug)
-    nav = _main_mod._public_page_nav(nav_links, active="notifications", user=user, community_slug=community_slug)
+    if scope:
+        unread_count = _unread(visible)
+        # The shared bell polls the bare default archive and the admin bar has global counts.
+        nav_links = [
+            A(label, href=f"{nav_prefix}/{path}", cls="text-amber-200 text-sm")
+            for label, path in (("Photos", "photos"), ("People", "people"), ("My Contributions", "my-contributions"))
+        ]
+    else:
+        unread_count = _get_unread_count(user.id)
+        nav_links = _main_mod._public_nav_links(active="notifications", user=user, community_slug=community_slug)
+    nav = _main_mod._public_page_nav(
+        nav_links, active="notifications", user=user, community_slug=community_slug, include_admin_bar=scope is None
+    )
 
     mark_all_btn = None
-    if unread_count > 0:
+    if not scope and unread_count > 0:
         mark_all_btn = Button(
             "Mark all as read",
             hx_post="/api/notifications/mark-all-read",
@@ -606,7 +670,7 @@ def get(sess, offset: int = 0, partial: int = 0, request=None):
             mark_all_btn,
             cls="flex items-center justify-between mb-6",
         ),
-        _notifications_list(notifications, offset=offset, page_size=page_size, nav_prefix=nav_prefix),
+        listing,
         cls="max-w-2xl mx-auto px-6 py-8",
         id="notifications-container",
     )
@@ -669,12 +733,11 @@ def post(sess):
 @rt("/api/notifications/count")
 def get(sess, target: str = ""):
     """GET /api/notifications/count — Returns unread count for bell icon polling."""
-    denied = _check_login(sess)
-    if denied:
-        return denied
-
-    user = get_current_user(sess or {})
-    count = _get_unread_count(user.id)
+    scope = account_scope()
+    user = _notification_viewer(sess, scope)
+    if not user:
+        return Response("", status_code=401)
+    count = _unread(_archive_notifications(scope, user, unread_only=True)) if scope else _get_unread_count(user.id)
 
     # Sidebar variant: inline badge for sidebar nav item
     if target == "sidebar":

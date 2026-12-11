@@ -433,11 +433,26 @@ def favicon_ico():
 
 
 @rt("/sitemap.xml")
-def sitemap_xml():
+def sitemap_xml(request):
     """Public XML sitemap for organic discovery."""
     global _sitemap_cache_body, _sitemap_cache_site_url, _sitemap_cache_ts
 
     site_url = _main_mod.SITE_URL.rstrip("/")
+    scope = scope_for(request)
+    if scope.mode != "open":
+        from app.archive_gate import denied
+        from app.archive_sitemap import archive_paths
+
+        community = scope.community or {}
+        slug = request.state.community_slug
+        if scope.mode != "scoped" or community.get("slug") != slug or community.get("privacy", "public") != "public":
+            return denied()
+
+        # Keep each sitemap under its own directory and outside the site-wide cache.
+        prefix = f"/c/{slug}" if request.state.community_prefixed else ""
+        paths = archive_paths(scope, _SITEMAP_URL_LIMIT)
+        return Response(content=_sitemap_xml(site_url + prefix, paths), media_type="application/xml")
+
     now = time.time()
     if (
         _sitemap_cache_body

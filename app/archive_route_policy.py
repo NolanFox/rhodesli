@@ -172,7 +172,6 @@ _allow(
 /api/identity/{target_id}/co-occurrence-preview/{neighbor_id}
 /api/identity/{target_id}/compare/{neighbor_id}
 /api/match/next-pair
-/api/notifications/count
 /api/onboarding/discover
 /api/proposed-matches
 /compare/pair
@@ -181,10 +180,7 @@ _allow(
 /discoveries
 /facecompare/result/{result_id}
 /identify/{person_a}/match/{person_b}
-/my-contributions
-/notifications
 /people/{identity_id}/similar
-/sitemap.xml
 /upload
 /upload/status/{job_id}
 /uploads/facecompare/{filename:path}
@@ -342,3 +338,5 @@ PENDING_PATHS = frozenset(
     ]
 )
 _allow("MUTATION", "POST", *PENDING_PATHS)
+
+_allow("SCOPED_LIST", "GET", "/sitemap.xml", "/notifications", "/api/notifications/count", "/my-contributions")
