@@ -384,14 +384,14 @@ class PhotoRegistry:
     def load_from_postgres(cls) -> "PhotoRegistry | None":
         """Load registry from Supabase Postgres.
 
-        Queries photos + photo_faces tables and reconstructs the same
+        Queries photos, photo_faces and date_labels and reconstructs the same
         in-memory structure as the JSON load() method.
 
         Returns:
             PhotoRegistry instance, or None if Supabase is unavailable.
         """
         try:
-            from app.supabase_data import get_supabase_client
+            from app.supabase_data import get_supabase_client, load_photo_dates
         except ImportError:
             logger.warning("supabase_data not available for Postgres photo load")
             return None
@@ -448,6 +448,7 @@ class PhotoRegistry:
                 face_to_photo[fid] = pid
                 photo_face_ids.setdefault(pid, set()).add(fid)
 
+            photo_dates = load_photo_dates(client)
             registry = cls()
             for row in all_photos:
                 photo_id = row["photo_id"]
@@ -473,6 +474,7 @@ class PhotoRegistry:
                     entry["created_at"] = row["created_at"]
                 if row.get("updated_at"):
                     entry["updated_at"] = row["updated_at"]
+                entry.update(photo_dates.get(photo_id, {}))
                 registry._photos[photo_id] = entry
 
             registry._face_to_photo = face_to_photo

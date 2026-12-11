@@ -27,12 +27,15 @@ class Objects:
 
     def __init__(self):
         self.data = {}
+        self.metadata = {}
 
     def put_object(self, Key, Body, **kwargs):
         self.data[Key] = Body
+        self.metadata[Key] = kwargs.get("Metadata", {}).copy()
 
     def get_object(self, Key, **kwargs):
-        return {"Body": BytesIO(self.data[Key])}
+        data = self.data[Key]
+        return {"Body": BytesIO(data), "ContentLength": len(data), "Metadata": self.metadata.get(Key, {})}
 
     def list_objects_v2(self, **kwargs):
         return {"CommonPrefixes": []}
@@ -59,21 +62,34 @@ def exercise_restore():
         ):
             status = backup.run_backup(False, root)
         assert status["uploaded"] == len(backup.BACKUP_FILES) and not status["errors"]
-        date = next(iter(store.data)).split("/")[1]
+        key = next(reversed(store.data))
+        date = key.split("/")[1]
         outcomes = {}
-        for case in ["complete", "truncated", "missing"]:
-            key = next(iter(store.data))
+        for case in ["complete", "truncated", "altered", "missing", "legacy"]:
+            sample = Objects()
+            sample.data = store.data.copy()
+            sample.metadata = store.metadata.copy()
             if case == "truncated":
-                store.data[key] = b"{"
-            if case == "missing":
-                del store.data[key]
+                sample.data[key] = b"{"
+            elif case == "altered":
+                sample.data[key] = store.data[key].replace(b"fixture", b"Fixture")
+                assert sample.data[key] != store.data[key] and len(sample.data[key]) == len(store.data[key])
+            elif case == "missing":
+                del sample.data[key]
+            elif case == "legacy":
+                sample.metadata.clear()
             dest = root / case
-            n = restore.restore_backup(store, "synthetic", date, dest)
-            exact = sum(
-                (dest / name).exists() and (dest / name).read_bytes() == (root / name).read_bytes()
-                for name in backup.BACKUP_FILES
-            )
-            outcomes[case] = {"reported": n, "identical": exact}
+            dest.mkdir()
+            previous = {name: f"previous {name}".encode() for name in backup.BACKUP_FILES}
+            for name, data in previous.items():
+                (dest / name).write_bytes(data)
+            n = restore.restore_backup(sample, "synthetic", date, dest)
+            current = {name: (dest / name).read_bytes() for name in previous}
+            outcomes[case] = {
+                "reported": n,
+                "identical": sum(current[name] == (root / name).read_bytes() for name in previous),
+                "preserved": sum(current[name] == previous[name] for name in previous),
+            }
             assert not (dest / "annotations.json").exists() and not (dest / "proposals.json").exists()
         return outcomes
 
@@ -149,6 +165,12 @@ def exercise_dates(store):
         reports = {}
         for mode in ["single", "batch"]:
             if mode == "batch":
+                # Start from an independent empty synthetic transport. The single
+                # writer must never supply a missing field on behalf of the batch.
+                if store.pg is None:
+                    store.rows.clear()
+                else:
+                    store.pg.execute("truncate table pg_temp.probe_rows")
                 assert db.shadow_write_photos_batch(rows, strict=True) == len(rows)
                 assert db.sync_date_labels_batch(labels) == len(labels)
             photos = PhotoRegistry.load_from_postgres()._photos

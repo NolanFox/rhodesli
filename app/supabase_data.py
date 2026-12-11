@@ -664,6 +664,7 @@ def shadow_write_photo(photo_data: dict, strict: bool = False) -> None:
             "job_id": photo_data.get("job_id"),
         }
         client.table("photos").upsert(row).execute()
+        _write_photo_dates(client, [photo_data])
     except Exception as e:
         logger.error(f"Shadow write photo failed: {e}")
         try:
@@ -779,6 +780,7 @@ def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> 
             )
         try:
             client.table("photos").upsert(rows).execute()
+            _write_photo_dates(client, batch)
             written += len(rows)
         except Exception as e:
             logger.error(f"Shadow write photos batch failed: {e}")
@@ -956,8 +958,116 @@ def shadow_write_identities_batch(identities_list: list[dict], strict: bool = Fa
 
 
 # =========================================================================
-# DATE LABELS SYNC (JSON → Supabase)
+# PHOTO DATES AND DATE LABELS
 # =========================================================================
+
+
+# The photos table has no capture-date columns. Keep literal registry values
+# separate from the estimate in the existing per-photo date_labels.data JSONB.
+_PHOTO_DATE_KEY = "_photo_date"
+_PHOTO_DATE_FIELDS = ("date_taken", "date_taken_source", "exif_datetime", "exif_datetime_tag", "date_estimate")
+
+
+def _date_documents(client, photo_ids=None):
+    """Read whole documents before changing either part. Never merge after a failed read."""
+    page_size = 1000
+    offset = 0
+    seen = set()
+    while True:
+        query = client.table("date_labels").select("photo_id, data")
+        if photo_ids is not None and hasattr(query, "in_"):
+            query = query.in_("photo_id", list(photo_ids))
+        if hasattr(query, "order"):
+            query = query.order("photo_id")
+        rows = query.range(offset, offset + page_size - 1).execute().data
+        if not isinstance(rows, list):
+            raise ConnectionError("Missing date label query result")
+        if not rows:
+            break
+        for row in rows:
+            photo_id = row["photo_id"]
+            if not photo_id or photo_id in seen:
+                raise ValueError("Incomplete or repeated date label page")
+            seen.add(photo_id)
+            if photo_ids is not None and photo_id not in photo_ids:
+                continue
+            data = row.get("data")
+            if data is None:
+                continue
+            if not isinstance(data, dict):
+                if photo_ids is not None:
+                    raise ValueError("Cannot merge non-object date label data")
+                continue
+            yield photo_id, data
+        offset += len(rows)
+
+
+def _photo_date_fields(photo):
+    return {key: photo[key] for key in _PHOTO_DATE_FIELDS if key in photo}
+
+
+def load_photo_dates(client) -> dict:
+    """Only allow registry date fields through, never arbitrary label metadata."""
+    return {
+        pid: _photo_date_fields(data[_PHOTO_DATE_KEY])
+        for pid, data in _date_documents(client)
+        if isinstance(data.get(_PHOTO_DATE_KEY), dict)
+    }
+
+
+def _merge_photo_dates(previous, fields):
+    from core.photo_dates import DOCUMENTED, date_taken_kind
+
+    # Legacy imports put device clocks in date_taken. If both kinds arrive
+    # separately, keep the documented value there and the clock in EXIF.
+    if "date_taken" in previous and "date_taken" in fields:
+        old_kind = date_taken_kind(previous["date_taken"], previous)
+        new_kind = date_taken_kind(fields["date_taken"], fields)
+        if old_kind == "device_timestamp" and new_kind == DOCUMENTED and not previous.get("exif_datetime"):
+            fields.setdefault("exif_datetime", previous["date_taken"])
+        elif old_kind == DOCUMENTED and new_kind == "device_timestamp":
+            clock = fields.pop("date_taken")
+            fields.pop("date_taken_source", None)
+            if not previous.get("exif_datetime"):
+                fields.setdefault("exif_datetime", clock)
+
+    dates = {**previous, **fields}
+    # A changed value must not inherit a different value's provenance.
+    for value, source in (("date_taken", "date_taken_source"), ("exif_datetime", "exif_datetime_tag")):
+        if value in fields and fields[value] != previous.get(value) and source not in fields:
+            dates.pop(source, None)
+    return dates
+
+
+def _write_photo_dates(client, photos):
+    """Update supplied date fields only, leaving estimates and other enrichment intact."""
+    updates = {p["photo_id"]: fields for p in photos if (fields := _photo_date_fields(p))}
+    if not updates:
+        return
+    existing = dict(_date_documents(client, updates))
+    rows = []
+    for pid, fields in updates.items():
+        data = existing.get(pid, {})
+        previous = data.get(_PHOTO_DATE_KEY, {})
+        dates = _merge_photo_dates(previous, fields)
+        if dates != previous:
+            rows.append({"photo_id": pid, "data": {**data, _PHOTO_DATE_KEY: dates}})
+    if rows:
+        client.table("date_labels").upsert(rows, on_conflict="photo_id").execute()
+
+
+def _preserve_photo_dates(client, rows):
+    """Label updates cannot supply, replace or clear the registry's date provenance."""
+    if not rows:
+        return
+    existing = dict(_date_documents(client, {row["photo_id"] for row in rows}))
+    for row in rows:
+        data = dict(row["data"])
+        data.pop(_PHOTO_DATE_KEY, None)
+        stored = existing.get(row["photo_id"], {})
+        if _PHOTO_DATE_KEY in stored:
+            data[_PHOTO_DATE_KEY] = stored[_PHOTO_DATE_KEY]
+        row["data"] = data
 
 
 def sync_date_label(photo_id: str, label_data: dict) -> None:
@@ -972,7 +1082,7 @@ def sync_date_label(photo_id: str, label_data: dict) -> None:
         client = get_supabase_client()
         if not client:
             return
-        prob_range = label_data.get("probable_range", [])
+        prob_range = label_data.get("probable_range") or []
         row = {
             "photo_id": photo_id,
             "data": label_data,
@@ -988,9 +1098,10 @@ def sync_date_label(photo_id: str, label_data: dict) -> None:
             "location_evidence": label_data.get("location_estimate"),
             "gemini_raw_location": label_data.get("gemini_raw_location"),
         }
+        _preserve_photo_dates(client, [row])
         client.table("date_labels").upsert(row, on_conflict="photo_id").execute()
         logger.debug(f"Synced date label for {photo_id}")
-    except _SUPABASE_ERRORS as e:
+    except (*_SUPABASE_ERRORS, ValueError) as e:
         logger.warning(f"Supabase date label sync failed for {photo_id}: {e}")
 
 
@@ -1009,7 +1120,7 @@ def sync_date_labels_batch(labels_list: list) -> int:
             photo_id = label.get("photo_id")
             if not photo_id:
                 continue
-            prob_range = label.get("probable_range", [])
+            prob_range = label.get("probable_range") or []
             rows.append(
                 {
                     "photo_id": photo_id,
@@ -1028,9 +1139,10 @@ def sync_date_labels_batch(labels_list: list) -> int:
                 }
             )
         try:
+            _preserve_photo_dates(client, rows)
             client.table("date_labels").upsert(rows, on_conflict="photo_id").execute()
             written += len(rows)
-        except _SUPABASE_ERRORS as e:
+        except (*_SUPABASE_ERRORS, ValueError) as e:
             logger.warning(f"Supabase date labels batch sync failed: {e}")
     return written
 
@@ -1042,19 +1154,12 @@ def load_date_labels_from_supabase() -> dict | None:
         return None
 
     try:
-        all_rows = []
-        page_size = 1000
-        offset = 0
-        while True:
-            result = sb.table("date_labels").select("photo_id, data").range(offset, offset + page_size - 1).execute()
-            if not result.data:
-                break
-            all_rows.extend(result.data)
-            if len(result.data) < page_size:
-                break
-            offset += page_size
-
-        return {row["photo_id"]: row["data"] for row in all_rows if row.get("data")}
+        labels = {}
+        for pid, data in _date_documents(sb):
+            label = {key: value for key, value in data.items() if key != _PHOTO_DATE_KEY}
+            if label:
+                labels[pid] = label
+        return labels
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase date labels load failed: {e}")
         return None

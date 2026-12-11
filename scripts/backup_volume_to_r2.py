@@ -2,6 +2,7 @@
 Backup critical Railway volume data files to Cloudflare R2.
 
 Uploads data files to R2 under backups/YYYY-MM-DD/ prefix.
+Each object carries the same manifest for the files present in this run.
 Keeps last 7 days of backups, pruning older ones.
 
 Can be called from Railway startup or cron.
@@ -13,6 +14,8 @@ Usage:
 """
 
 import argparse
+import hashlib
+import json
 import logging
 import os
 import sys
@@ -48,9 +51,19 @@ BACKUP_FILES = [
 
 # R2 prefix for backups
 BACKUP_PREFIX = "backups"
+MANIFEST_KEY = "volume-manifest-v1"
 
 # Number of days of backups to keep
 RETENTION_DAYS = 7
+
+
+def file_integrity(data: bytes) -> dict:
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def volume_manifest(date_str: str, entries: dict) -> str:
+    """Canonical ASCII metadata for one snapshot. The five entries fit in one header."""
+    return json.dumps({"date": date_str, "files": entries}, sort_keys=True, separators=(",", ":"))
 
 
 def get_backup_key(date_str: str, filename: str) -> str:
@@ -223,23 +236,39 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
 
     client = _get_r2_client()
 
-    # Upload files
+    # Hash the exact bytes sent. A second disk read could race a local update.
+    # Repeating the small manifest keeps the existing keys and one PUT per file.
+    if not dry_run:
+        try:
+            contents = {}
+            for filepath, filename in files:
+                if filepath.is_symlink() or not filepath.is_file():
+                    raise ValueError(f"Unsafe backup input: {filename}")
+                contents[filename] = filepath.read_bytes()
+        except (OSError, ValueError) as e:
+            print(f"[backup] Cannot prepare snapshot: {e}")
+            result["errors"].append(f"Cannot prepare snapshot: {e}")
+            return result
+        manifest = volume_manifest(date_str, {name: file_integrity(data) for name, data in contents.items()})
+
     for filepath, filename in files:
         key = get_backup_key(date_str, filename)
-        size_kb = filepath.stat().st_size / 1024
 
         if dry_run:
+            size_kb = filepath.stat().st_size / 1024
             print(f"  [dry-run] Would upload: {filename} ({size_kb:.1f} KB) -> {key}")
             result["uploaded"] += 1
         else:
             try:
-                data = filepath.read_bytes()
+                data = contents[filename]
+                size_kb = len(data) / 1024
                 content_type = "application/json" if filename.endswith(".json") else "application/octet-stream"
                 client.put_object(
                     Bucket=R2_BUCKET_NAME,
                     Key=key,
                     Body=data,
                     ContentType=content_type,
+                    Metadata={MANIFEST_KEY: manifest},
                 )
                 print(f"  Uploaded: {filename} ({size_kb:.1f} KB) -> {key}")
                 result["uploaded"] += 1
