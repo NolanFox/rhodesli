@@ -4,7 +4,7 @@ Notification routes for PRD-028: Contributor Notifications P0.
 Routes:
 - GET /notifications — Full notifications page (logged-in users)
 - POST /api/notifications/{id}/read — Mark single notification as read
-- POST /api/notifications/mark-all-read — Mark all as read for user
+- POST /api/notifications/mark-all-read — Mark the account's notices in this archive as read
 - GET /api/notifications/count — Unread count for bell icon polling
 - POST /api/notifications/create — Admin-only: create notification for testing
 """
@@ -17,6 +17,7 @@ from urllib.parse import quote as _quote_segment
 from fasthtml.common import *
 from starlette.responses import JSONResponse, Response
 
+from app import archive_scope
 from app.archive_account import account_scope, has_account, owns_notification
 from app.auth import get_current_user, is_auth_enabled
 from app.main import rt
@@ -160,16 +161,6 @@ def _fire_notification_email(
 # =============================================================================
 
 
-def _check_login(sess) -> Response | None:
-    """Return a 401 Response if user is not logged in, else None."""
-    if not is_auth_enabled():
-        return None
-    user = get_current_user(sess or {})
-    if not user:
-        return Response("", status_code=401)
-    return None
-
-
 def _check_admin(sess) -> Response | None:
     """Return a 401/403 Response if user is not admin, else None."""
     if not is_auth_enabled():
@@ -224,56 +215,94 @@ def _notification_viewer(sess, scope):
     return user
 
 
-def _archive_notifications(scope, user, *, unread_only=False):
-    """Read complete account pages. The database count spans archives and is never displayed."""
-    from app.event_routes import _read_pages
+_NOTICE_ERRORS = _SUPABASE_ERRORS + (RuntimeError, KeyError, TypeError, ValueError, AttributeError)
 
-    sb = get_supabase_client()
-    if not sb:
-        return []
+
+def _owned_notices(sb, scope, user, *, unread_only=False, notification_id=None):
+    """Require complete account pages. Only the filtered rows can authorize a receipt."""
+    from app.event_routes import _read_pages
 
     def query():
         q = sb.table("notifications").select("*", count="exact").eq("user_id", user.id)
+        if notification_id is not None:
+            q = q.eq("id", notification_id)
         if unread_only:
             q = q.eq("is_read", False)
         return q.order("created_at", desc=True).order("id")
 
+    rows = _read_pages(query, ("id",))
+    return [
+        row
+        for row in rows
+        if (notification_id is None or row["id"] == notification_id) and owns_notification(scope, user, row)
+    ]
+
+
+def _archive_notifications(scope, user, *, unread_only=False):
+    """Only display reads may degrade to an empty list or hidden badge."""
     try:
-        rows = _read_pages(query, ("id",))
-    except _SUPABASE_ERRORS + (RuntimeError, KeyError, TypeError, ValueError):
+        sb = get_supabase_client()
+        return _owned_notices(sb, scope, user, unread_only=unread_only) if sb else []
+    except _NOTICE_ERRORS:
         logger.warning("Could not verify complete notification pages")
         return []
-    return [row for row in rows if owns_notification(scope, user, row)]
 
 
 def _unread(rows):
     return sum(row.get("is_read", False) is False for row in rows)
 
 
-def _mark_read(notification_id: str, user_id: str) -> bool:
-    """Mark a single notification as read. Returns True on success."""
+def _receipt_user(sess):
+    user = get_current_user(sess or {}) if is_auth_enabled() else None
+    return user if has_account(user) else None
+
+
+def _mark_read(notification_id: str, user_id: str, *, rows=(), sess=None, scope=None) -> bool:
+    """Restrict a batch of authorized receipts to the requested notice."""
+    selected = [row for row in rows if row["id"] == notification_id]
+    return _mark_all_read(user_id, rows=selected, sess=sess, scope=scope)
+
+
+def _mark_all_read(user_id: str, *, rows=(), sess=None, scope=None) -> bool:
+    """Apply only supplied receipts. An empty batch never issues an update."""
     sb = get_supabase_client()
     if not sb:
         return False
-    try:
-        sb.table("notifications").update({"is_read": True}).eq("id", notification_id).eq("user_id", user_id).execute()
-        return True
-    except _SUPABASE_ERRORS:
-        logger.warning(f"Failed to mark notification {notification_id} as read")
-        return False
+    for row in rows:
+        if row["is_read"] is True:
+            continue
+        if row["is_read"] is not False or not isinstance(row["id"], str) or not row["id"].strip():
+            return False
 
+        # Pin both nullable targets. A previously absent target can also
+        # change ownership. Older tables have no community_id column.
+        predicates = {
+            "id": row["id"],
+            "user_id": user_id,
+            "photo_id": row.get("photo_id"),
+            "identity_id": row.get("identity_id"),
+        }
+        if "community_id" in row:
+            predicates["community_id"] = row["community_id"]
+        query = sb.table("notifications").update({"is_read": True}).eq("is_read", False)
+        for key, value in predicates.items():
+            query = query.is_(key, "null") if value is None else query.eq(key, value)
 
-def _mark_all_read(user_id: str) -> bool:
-    """Mark all notifications as read for a user. Returns True on success."""
-    sb = get_supabase_client()
-    if not sb:
-        return False
-    try:
-        sb.table("notifications").update({"is_read": True}).eq("user_id", user_id).eq("is_read", False).execute()
-        return True
-    except _SUPABASE_ERRORS:
-        logger.warning("Failed to mark all notifications as read")
-        return False
+        with archive_scope.write_access() as current:
+            if not current or not scope or account_scope() is not scope:
+                return False
+            user = _receipt_user(sess)
+            if not user or user.id != user_id or not owns_notification(scope, user, row):
+                return False
+            changed = query.execute().data
+            if not isinstance(changed, list) or len(changed) != 1:
+                return False
+            updated = changed[0]
+            if updated.get("is_read") is not True or not owns_notification(scope, user, updated):
+                return False
+            if any(updated.get(key) != value for key, value in predicates.items()):
+                return False
+    return True
 
 
 def _create_notification(
@@ -685,49 +714,66 @@ def get(sess, offset: int = 0, partial: int = 0, request=None):
     )
 
 
+def _receipt_response(sess, *, notification_id=None):
+    from app.supabase_data import load_photos_for_community
+
+    user = _receipt_user(sess)
+    if not user:
+        return Response(status_code=401)
+    user_id = user.id
+    scope = account_scope()
+    community = scope.community if scope else None
+    if not community or not scope.ids or not community.get("id") or not community.get("slug"):
+        return Response(status_code=404)
+
+    try:
+        sb = get_supabase_client()
+        if not sb:
+            return Response(status_code=503)
+        rows = _owned_notices(sb, scope, user, notification_id=notification_id, unread_only=notification_id is None)
+        if notification_id is not None and not rows:
+            return Response(status_code=404)
+
+        # The display membership cache can outlive a reassignment. Compare
+        # durable registry IDs before applying the selected receipts.
+        membership = load_photos_for_community(community["id"])
+        if membership is None or frozenset(membership) != scope.ids:
+            return Response(status_code=503)
+        if notification_id is None:
+            success = _mark_all_read(user_id, rows=rows, sess=sess, scope=scope)
+        else:
+            success = _mark_read(notification_id, user_id, rows=rows, sess=sess, scope=scope)
+        if not success:
+            return Response(status_code=503)
+
+        visible = _owned_notices(sb, scope, user, notification_id=notification_id)
+        with archive_scope.write_access() as current:
+            viewer = _receipt_user(sess)
+            if not current or account_scope() is not scope or not viewer or viewer.id != user_id:
+                return Response(status_code=503)
+            prefix = _main_mod.community_url_prefix(community["slug"])
+            if notification_id is not None:
+                if not visible or visible[0]["is_read"] is not True:
+                    return Response(status_code=503)
+                return _notification_item(visible[0], nav_prefix=prefix, read_only=True)
+            return _notifications_list(visible[:20], nav_prefix=prefix, read_only=True, has_more=len(visible) > 20)
+    except _NOTICE_ERRORS:
+        logger.warning("Could not verify notification read receipts")
+        return Response(status_code=503)
+
+
 @rt("/api/notifications/{notification_id}/read")
-def post(sess, notification_id: str, request=None):
-    """POST /api/notifications/{id}/read — Mark a single notification as read."""
-    denied = _check_login(sess)
-    if denied:
-        return denied
-
-    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
-
-    user = get_current_user(sess or {})
-    _mark_read(notification_id, user.id)
-
-    # Re-fetch the notification to render the updated item
-    sb = get_supabase_client()
-    if sb:
-        try:
-            result = sb.table("notifications").select("*").eq("id", notification_id).execute()
-            if result.data:
-                return _notification_item(result.data[0], nav_prefix=nav_prefix)
-        except _SUPABASE_ERRORS:
-            pass
-
-    # Fallback: just return a minimal read indicator
-    return Div(
-        P("Notification marked as read", cls="text-xs text-slate-500"),
-        id=f"notif-{notification_id}",
-    )
+def post(sess, notification_id: str):
+    """Mark one notice from the signed-in account's current archive."""
+    if not isinstance(notification_id, str) or not notification_id.strip():
+        return Response(status_code=404)
+    return _receipt_response(sess, notification_id=notification_id)
 
 
 @rt("/api/notifications/mark-all-read")
 def post(sess):
-    """POST /api/notifications/mark-all-read — Mark all notifications as read."""
-    denied = _check_login(sess)
-    if denied:
-        return denied
-
-    user = get_current_user(sess or {})
-    _mark_all_read(user.id)
-
-    # Re-fetch all notifications (now marked read)
-    notifications = _get_notifications(user.id, limit=20, offset=0)
-    return _notifications_list(notifications, offset=0, page_size=20)
+    """Mark only the owned notices from a complete account snapshot."""
+    return _receipt_response(sess)
 
 
 @rt("/api/notifications/count")

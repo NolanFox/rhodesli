@@ -275,8 +275,6 @@ _allow(
 /api/ml-review/birth-year/{identity_id}/accept
 /api/ml-review/birth-year/{identity_id}/reject
 /api/notifications/create
-/api/notifications/mark-all-read
-/api/notifications/{notification_id}/read
 /api/person/{person_id}/comment
 /api/person/{person_id}/comment/{comment_id}/hide
 /api/photo/{photo_id}/anchor-compare
@@ -339,3 +337,7 @@ PENDING_PATHS = frozenset(
 _allow("MUTATION", "POST", *PENDING_PATHS)
 
 _allow("SCOPED_LIST", "GET", "/sitemap.xml", "/notifications", "/api/notifications/count", "/my-contributions")
+
+# Signed-in accounts can acknowledge their own archive-bound notices only.
+RECEIPT_PATHS = frozenset(("/api/notifications/{notification_id}/read", "/api/notifications/mark-all-read"))
+_allow("MUTATION", "POST", *RECEIPT_PATHS)

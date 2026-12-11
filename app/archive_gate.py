@@ -8,7 +8,7 @@ from starlette.responses import RedirectResponse, Response
 from starlette.routing import Match, Mount
 
 from app import archive_scope
-from app.archive_route_policy import GRAPH_PATHS, PENDING_PATHS, POLICY
+from app.archive_route_policy import GRAPH_PATHS, PENDING_PATHS, POLICY, RECEIPT_PATHS
 
 
 def denied():
@@ -155,6 +155,21 @@ class ArchiveGate(BaseHTTPMiddleware):
                 from app.archive_contributions import valid_submission
 
                 if not await valid_submission(request, scope, path):
+                    return denied()
+            elif category == "MUTATION" and path in RECEIPT_PATHS:
+                from app.archive_account import has_account
+                from app.auth import _check_origin
+
+                if not auth or not has_account(user):
+                    return Response(status_code=401)
+                # Only the path may choose the notice. The endpoints take no form data.
+                if (
+                    _check_origin(request) is not None
+                    or request.query_params
+                    or await request.body()
+                    or "notification_id" in request.cookies
+                    or any(k.replace("-", "_") == "notification_id" for k in request.headers)
+                ):
                     return denied()
             elif category == "MUTATION" and not admin:
                 return Response(status_code=403 if user else 401)

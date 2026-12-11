@@ -22,3 +22,5 @@ POST	/api/annotations/guest-submit	MUTATION	tests/test_archive_contributions.py:
 POST	/api/annotations/login-and-submit	MUTATION	tests/test_archive_contributions.py::test_pending_rechecks_the_original_archive_on_login
 POST	/api/annotations/stash-and-login	MUTATION	tests/test_archive_contributions.py::test_pending_rechecks_the_original_archive_on_login
 POST	/api/annotations/submit	MUTATION	tests/test_archive_contributions.py::test_pending_only
+POST	/api/notifications/mark-all-read	MUTATION	tests/test_archive_read_receipts.py::test_http_mark_all_filters_before_paging_and_writing
+POST	/api/notifications/{notification_id}/read	MUTATION	tests/test_archive_read_receipts.py::test_http_one_is_idempotent_and_keeps_links_and_badges_local
