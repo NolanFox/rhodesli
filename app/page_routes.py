@@ -25,7 +25,7 @@ from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
 
 from app.components.nav import _archive_brand, _archive_name
-from app.components.photo_analysis import _indexed_photo_date
+from app.components.photo_analysis import _get_date_badge, _indexed_photo_date
 from app.main import rt
 from app.utils import photo_url, _section_for_state
 from app.rate_limit import check_rate_limit
@@ -12277,7 +12277,7 @@ def public_photo_page(
 
     # Build compact metadata overlay for the photo hero (UX-103)
     # Shows date estimate, face count, and collection on the photo itself
-    date_text_overlay, _, _ = _main_mod._get_date_badge(photo_id, photo)
+    date_text_overlay, _, _ = _get_date_badge(photo_id, photo)
     overlay_meta_parts = []
     if date_text_overlay:
         overlay_meta_parts.append(

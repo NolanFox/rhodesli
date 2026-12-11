@@ -183,7 +183,7 @@ def _analysis_field(title, content, field_key="ai", expanded=False, *, date_revi
     icon = "\u2713" if is_human else "\u2728"
     provenance_text = "Verified" if is_human else "AI Estimated"
     if field_key == "date" and date_reviewed:
-        provenance_text = "Reviewed estimate"
+        provenance_text = "Verified by a reviewer · estimated date"
     provenance_cls = "text-emerald-300" if is_human else "text-indigo-300"
 
     return Details(

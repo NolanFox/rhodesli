@@ -470,7 +470,7 @@ def get(
                 P("Loading more photos...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                 id="photos-lazy-sentinel",
                 cls="flex flex-col items-center py-8",
-                style="break-inside: avoid; column-span: all;",
+                style="break-inside: avoid; column-span: all; grid-column: 1/-1;",
                 hx_get=f"{nav_prefix}/api/photos/more?{_ue(_lazy_params)}",
                 hx_trigger="revealed",
                 hx_swap="outerHTML",
@@ -587,7 +587,6 @@ def get(
         .masonry-grid { column-count: 1; column-gap: 1rem; }
         .chronological-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); column-gap: 1rem; }
         .chronological-grid > a { max-width: 25rem; }
-        .chronological-grid > #photos-lazy-sentinel { grid-column: 1/-1; }
         @media (min-width: 640px) { .masonry-grid { column-count: 2; } }
         @media (min-width: 1024px) { .masonry-grid { column-count: 3; } }
         @media (min-width: 1280px) { .masonry-grid { column-count: 4; } }
@@ -889,7 +888,7 @@ def photos_more(
                 P("Loading more photos...", cls="text-slate-500 text-sm sm:text-xs mt-2"),
                 id="photos-lazy-sentinel",
                 cls="flex flex-col items-center py-8",
-                style="break-inside: avoid; column-span: all;",
+                style="break-inside: avoid; column-span: all; grid-column: 1/-1;",
                 hx_get=f"{nav_prefix}/api/photos/more?{_ue(_lazy_params)}",
                 hx_trigger="revealed",
                 hx_swap="outerHTML",
