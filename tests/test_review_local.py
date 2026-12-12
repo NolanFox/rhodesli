@@ -1,4 +1,4 @@
-"""Small synthetic album. No production imports or external requests."""
+"""Synthetic album with dates in the distant future. No private records."""
 
 import csv
 import hashlib
@@ -31,11 +31,11 @@ def album(tmp_path):
         Image.new("RGB", (100, 150), color).save(root / path)
         photos[pid] = dict(collection="Test", path=path, face_ids=[pid + "1"], source="Album", source_url="ref")
     photos["p"].update(
-        date_taken="2021-10-01",
+        date_taken="3021-10-01",
         face_boxes={"p1": [10, 30, 40, 70]},
         source_url="",
         caption="<sample>",
-        notes="Margin 1920",
+        notes="Margin 2920",
     )
     photos["x"] = dict(collection="Outside")
     ids = {
@@ -50,11 +50,11 @@ def album(tmp_path):
         "id4": dict(name="Former", state="CONFIRMED", merged_into="id1", anchor_ids=["p1"]),
     }
     notes = {
-        "n": dict(type="year", value="1923", target_id="q", submitted_by="Tester", submitted_at="2020"),
-        "m": dict(type="date", value="1926–1928", target_id="q"),
+        "n": dict(type="year", value="2923", target_id="q", submitted_by="Tester", submitted_at="3020"),
+        "m": dict(type="date", value="2926–2928", target_id="q"),
     }
     audit = [dict(target_id="q1", action="rename", actor="human"), dict(target_id="r", action="merge", actor="system")]
-    dates = [dict(photo_id="q", best_year_estimate=1927, probable_range=[1925, 1930], source="gemini")]
+    dates = [dict(photo_id="q", best_year_estimate=2927, probable_range=[2925, 2930], source="gemini")]
     mirrors = [
         dict(photos=photos),
         dict(identities=ids),
@@ -131,14 +131,14 @@ def test_documentary_intervals_and_metadata(album):
     estimate = next(k for k in r["q"]["assertions"] if k.startswith("estimate-"))
     assert r["q"]["conflicts"] == [["annotation-n", "annotation-m"], ["annotation-n", estimate]]
     claim = r["q"]["assertions"]["annotation-n"]
-    assert (claim["author"], claim["time"]) == ("Tester", "2020")
+    assert (claim["author"], claim["time"]) == ("Tester", "3020")
     assert r["q"]["assertions"][estimate]["origin"] == AI
-    assert r["p"]["scan"]["label"] == SCAN and "2021" not in str(r["p"]["assertions"])
+    assert r["p"]["scan"]["label"] == SCAN and "3021" not in str(r["p"]["assertions"])
 
 
 def test_overlap_and_scan_do_not_create_conflict(album):
-    album[3]["n"]["value"] = "1926"
-    album[1]["q"]["date_taken"] = "2010"
+    album[3]["n"]["value"] = "2926"
+    album[1]["q"]["date_taken"] = "3010"
     album[1]["r"]["source"] = " "
     album[1]["r"]["face_ids"] = []
     _, r = album[0]()
@@ -317,12 +317,12 @@ def test_detail_scan_label_grid_and_order(server):
     cookie = login(server)
     res, body = request(server, "/photo?id=p&order=counter", cookie)
     assert res.status == 200 and "no-store" in res.headers["Cache-Control"]
-    assert SCAN.encode() in body and body.count(b"2021-10-01") == 1 and b"date_taken" not in body
+    assert SCAN.encode() in body and body.count(b"3021-10-01") == 1 and b"date_taken" not in body
     assert b'<span class="box"' in body and b"human-confirmed" in body
     assert b"&lt;sample&gt;" in body and b"<sample>" not in body
     assert b'rel="next" href="/photo?id=q&amp;order=counter' in body
     body = request(server, "/photo?id=q", cookie)[1].decode()
-    assert AI in body and "1925–1930" in body and "machine-proposed" in body
+    assert AI in body and "2925–2930" in body and "machine-proposed" in body
     grid = request(server, "/?flag=date", cookie)[1]
     assert b"z0001" in grid and b"a0002" not in grid
     assert request(server, "/?flag=nope", cookie)[0].status == 400
@@ -363,7 +363,7 @@ def test_browser_form_origin_and_pending_navigation(server):
 
 
 def test_scan_annotation_and_human_history(album):
-    album[3]["scan"] = dict(target_id="r", type="date_taken", value="2001")
+    album[3]["scan"] = dict(target_id="r", type="date_taken", value="3001")
     album[2]["id3"]["state"] = "CONFIRMED"
     album[2]["id3"]["history"] = [dict(action="rename", actor="owner")]
     _, rows = album[0]()
@@ -531,7 +531,7 @@ def test_search_confirmed_names_and_literal_human_text(located):
     assert 'class="card"' not in results("pending text")
     assert "z0001.png" in results("mARGin")
     assert "a0002.png" in results("rück")
-    for text in ("subject b", "Inbox name", "machine text", "2021-10", "Tester", "gemini", "<script>"):
+    for text in ("subject b", "Inbox name", "machine text", "3021-10", "Tester", "gemini", "<script>"):
         html = results(text)
         assert 'class="card"' not in html and "<script>" not in html
     detail = request(s, "/photo?id=p&q=subject&order=counter", cookie)[1]
@@ -621,8 +621,8 @@ def test_non_photo_dates_and_estimates_do_not_supply_documentary_evidence(album)
     from tools.review.pages import detail
 
     for target, kind in (("id1", "year"), ("p1", "date")):
-        album[3][target] = dict(type=kind, value="1900", target_id=target, created_at="Yesterday")
-    album[5].append(dict(photo_id="p", best_year_estimate=1954, probable_range=[1952, 1956]))
+        album[3][target] = dict(type=kind, value="2900", target_id=target, created_at="Yesterday")
+    album[5].append(dict(photo_id="p", best_year_estimate=2954, probable_range=[2952, 2956]))
     m, rows = album[0]()
     row = rows["p"]
     assert "date" in row["flags"] and "conflict" not in row["flags"]
@@ -686,7 +686,7 @@ def test_raw_boxes_follow_display_orientation(album, tmp_path, orientation):
 def test_estimate_keys_survive_reordering_and_change_with_content(album):
     from tools.review.build_bundle import documentary
 
-    estimates = [dict(best_year_estimate=y) for y in [1901, 1902]]
+    estimates = [dict(best_year_estimate=y) for y in [2901, 2902]]
 
     def project(labels):
         row = dict(
@@ -705,7 +705,7 @@ def test_estimate_keys_survive_reordering_and_change_with_content(album):
 
     original = project(estimates)
     assert original == project(reversed(estimates))
-    estimates[1]["best_year_estimate"] = 1903
+    estimates[1]["best_year_estimate"] = 2903
     assert len(set(original) & set(project(estimates))) == 1
 
 

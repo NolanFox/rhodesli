@@ -60,7 +60,7 @@ def normalized(value):
 
 
 def years(value):
-    """Only explicit year or closed year range in a date field. Never mine prose."""
+    """Only explicit year or closed year range in a date field. Only parse dedicated fields."""
     if isinstance(value, list) and len(value) == 2:
         value = "-".join(map(str, value))
     match = re.fullmatch(r"(\d{4})(?:\s*[-–/]\s*(\d{4})|-\d\d-\d\d)?", str(value).strip())
