@@ -302,7 +302,11 @@ class PhotoRegistry:
         if photo_id not in self._photos:
             return False
 
+        if "collection" in metadata and (not isinstance(metadata["collection"], str) or not metadata["collection"].strip()):
+            return False
+
         valid_keys = {
+            "collection",
             "date_taken",
             "date_taken_source",
             "exif_datetime",

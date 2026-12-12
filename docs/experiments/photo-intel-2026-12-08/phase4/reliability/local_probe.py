@@ -63,8 +63,8 @@ def exercise_restore():
         binary = BytesIO()
         np.save(binary, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
         files = {
-            "identities.json": b'{"identities":{"fixture":{}}}',
-            "photo_index.json": b'{"photos":{"fixture":{"path":"print.jpg"}}}',
+            "identities.json": b'{"schema_version":1,"history":[],"identities":{"fixture":{"identity_id":"fixture","anchor_ids":[],"candidate_ids":[]}}}',
+            "photo_index.json": b'{"schema_version":1,"face_to_photo":{},"photos":{"fixture":{"path":"print.jpg","face_ids":[]}}}',
             "embeddings.npy": binary.getvalue(),
             "date_labels.json": b'{"labels":[{"id":"fixture"}]}',
             "photo_locations.json": b'{"locations":{"fixture":{}}}',

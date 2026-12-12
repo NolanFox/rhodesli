@@ -5,12 +5,12 @@ Each run writes a distinct UTC generation under volume-backups/. The old
 backups/YYYY-MM-DD/ keys remain readable. Only a complete, read-back verified
 generation can trigger pruning of backups older than seven days.
 
-Can be called from Railway startup or cron.
-Dry-run by default; pass --execute to actually upload.
+Railway startup uses upload-only mode. Reserve --execute for manual retention.
+Dry-run by default; pass --execute to upload and prune or --upload-only to retain all history.
 
 Usage:
     python scripts/backup_volume_to_r2.py           # dry-run
-    python scripts/backup_volume_to_r2.py --execute  # upload for real
+    python scripts/backup_volume_to_r2.py --execute  # upload, verify and prune
 """
 
 import argparse
@@ -354,6 +354,12 @@ def prune_old_backups(
         # Even the calendar is unsafe if it would expire a known recent write.
         logger.warning("Skipping retention due to conflicting writer clocks")
         return 0
+    if not times.required:
+        # A bare listing cannot establish age across machines. Always keep
+        # the latest prior generation even when the new writer is far ahead.
+        previous = [date for date in dates if "T" in date and date != generation]
+        if previous:
+            protected.add(max(previous))
     plan = {date: keys for date, keys in plan.items() if date not in protected}
 
     for completed, (date_str, keys) in enumerate(plan.items()):
@@ -361,7 +367,10 @@ def prune_old_backups(
             count = _delete_keys(client, bucket, keys, dry_run)
         except Exception as exc:
             raise _PruneFailure(completed, date_str) from exc
-        print(f"  {'Would prune' if dry_run else 'Pruned'} {date_str} ({count} objects)")
+        if dry_run:
+            print(f"  Would prune {date_str} ({count} objects)")
+        else:
+            logger.info("Pruned %s (%d objects)", date_str, count)
     return len(plan)
 
 
@@ -418,7 +427,7 @@ def _verify_generation(client, bucket: str, generation: str, entries: dict, time
             validate_member(name, payload.getvalue())
 
 
-def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
+def run_backup(dry_run: bool = True, data_dir: Path | None = None, *, upload_only: bool = False) -> dict:
     """Upload one complete snapshot. PUT counts alone do not authorize pruning."""
     result = {"uploaded": 0, "pruned": 0, "errors": [], "skipped": []}
     if not can_write_r2():
@@ -448,10 +457,10 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
         return result
 
     with nullcontext() if dry_run else _writing(R2_BUCKET_NAME, generation):
-        return _upload_snapshot(client, contents, entries, manifest, result, dry_run)
+        return _upload_snapshot(client, contents, entries, manifest, result, dry_run, upload_only)
 
 
-def _upload_snapshot(client, contents, entries, manifest, result, dry_run):
+def _upload_snapshot(client, contents, entries, manifest, result, dry_run, upload_only):
     generation = result["generation"]
     for name, data in contents.items():
         key = get_backup_key(generation, name)
@@ -479,8 +488,15 @@ def _upload_snapshot(client, contents, entries, manifest, result, dry_run):
 
     def record_digest():
         result["manifest_sha256"] = hashlib.sha256(manifest.encode()).hexdigest()
+        print_verified_receipt(result)
 
     try:
+        if upload_only:
+            if not dry_run:
+                _verify_generation(client, R2_BUCKET_NAME, generation, entries, _StorageTimes())
+                print(f"  Backup complete: {result['uploaded']} file(s) verified")
+                record_digest()
+            return result
         result["pruned"] = prune_old_backups(
             client,
             R2_BUCKET_NAME,
@@ -506,13 +522,13 @@ def print_verified_receipt(result):
 
 def main():
     parser = argparse.ArgumentParser(description="Backup Railway volume data to R2")
-    parser.add_argument("--execute", action="store_true", help="Actually upload (default is dry-run)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true", help="Upload, verify and prune expired backups")
+    mode.add_argument("--upload-only", action="store_true", help="Upload and verify without retention")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
-    result = run_backup(dry_run=not args.execute)
-    if args.execute:
-        print_verified_receipt(result)
+    result = run_backup(dry_run=not (args.execute or args.upload_only), upload_only=args.upload_only)
     if result["errors"]:
         phase = "retention" if "manifest_sha256" in result else "upload or verification"
         logger.error("Backup reported %d error(s) during %s", len(result["errors"]), phase)

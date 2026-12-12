@@ -82,12 +82,14 @@ class RestoreReport:
     verification: str = "none"
     restored_verified: int = 0
     restored_unverified: int = 0
+    pinned: bool = False
 
     def record(self, outcome: "RestoreReport") -> None:
         self.status = outcome.status
         self.verification = outcome.verification
         self.restored_verified = outcome.restored_verified
         self.restored_unverified = outcome.restored_unverified
+        self.pinned = outcome.pinned
 
 
 def _is_daily_backup(date_str: str) -> bool:
@@ -158,9 +160,7 @@ def _stage_snapshot(
         data = path.read_bytes()
         if not data or len(data) != size:
             raise ValueError(f"Empty or incomplete staged file: {name}")
-        # Historical empty photo maps predate the modern photos wrapper.
-        if not (_is_daily_backup(date_str) and name == "photo_index.json" and data == b"{}"):
-            validate_member(name, data)
+        validate_member(name, data)
         entries[name] = file_integrity(data)
         del data
 
@@ -188,6 +188,7 @@ class _Journal:
     # For each allowed name, original digest (None means absent) and staged digest.
     files: dict = field(default_factory=dict)
     error: str | None = None
+    pinned: bool = False
 
     def report(self) -> RestoreReport:
         count = len(self.files) if self.status == "complete" else 0
@@ -197,6 +198,7 @@ class _Journal:
             self.verification,
             count if self.verification == "verified" else 0,
             count if self.verification == "unverified" else 0,
+            pinned=self.pinned,
         )
 
 
@@ -336,11 +338,15 @@ def _rollback(root: Path, journal: _Journal) -> None:
 
 def _load_journal(path: Path) -> _Journal:
     record = json.loads(path.read_bytes())
+    if isinstance(record, dict):
+        record.setdefault("pinned", False)  # Earlier journals recorded no pin evidence.
     if not isinstance(record, dict) or record.keys() != {f.name for f in fields(_Journal)}:
         raise ValueError("Incomplete restore journal")
     journal = _Journal(**record)
     if (
         not valid_generation(journal.date)
+        or type(journal.pinned) is not bool
+        or (journal.pinned and journal.verification != "verified")
         or type(journal.allow_unverified) is not bool
         or not isinstance(journal.attempt, str)
         or len(journal.attempt) != 32
@@ -502,8 +508,9 @@ def _restore(source, report: RestoreReport, data_dir: Path, *, allow_unverified:
             )
             if manifest_sha256 is not None:
                 digest = hashlib.sha256(volume_manifest(report.date, entries).encode()).hexdigest()
-                if not verified or digest != manifest_sha256:
+                if not verified or digest != manifest_sha256.lower():
                     raise ValueError("Snapshot does not match the separately retained manifest digest")
+                journal.pinned = True
             journal.verification = "verified" if verified else "unverified"
             if not verified:
                 print(

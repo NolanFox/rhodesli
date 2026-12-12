@@ -86,8 +86,8 @@ def bucket(monkeypatch, tmp_path):
     embeddings = BytesIO()
     np.save(embeddings, np.array([0], dtype=np.uint8), allow_pickle=False)
     files = {
-        "identities.json": b'{"identities":{}}',
-        "photo_index.json": b'{"photos":{}}',
+        "identities.json": b'{"schema_version":1,"history":[],"identities":{}}',
+        "photo_index.json": b'{"schema_version":1,"face_to_photo":{},"photos":{}}',
         "embeddings.npy": embeddings.getvalue(),
         "date_labels.json": b'{"labels":[]}',
         # Keep the altered read-back the same length as the valid location map.
@@ -155,7 +155,7 @@ def test_distinct_at_same_microsecond_and_disjoint_from_legacy(bucket, tmp_path,
     monkeypatch.setattr(backup.secrets, "token_hex", lambda size: next(tokens))
     first = backup.run_backup(False, tmp_path)
     before = bucket.data.copy()
-    (tmp_path / "photo_index.json").write_bytes(b'{"photos":{},"face_to_photo":{}}')
+    (tmp_path / "photo_index.json").write_bytes(b'{"schema_version":1,"photos":{},"face_to_photo":{}}')
     second = backup.run_backup(False, tmp_path)
     assert not first["errors"] and not second["errors"]
     assert first["generation"] != second["generation"]
@@ -223,7 +223,7 @@ def test_failed_repeat_cannot_damage_previous_good_set_or_prune(bucket, tmp_path
         return put(**kwargs)
 
     monkeypatch.setattr(bucket, "put_object", fail_second)
-    (tmp_path / "identities.json").write_bytes(b'{"identities":{},"history":[]}')
+    (tmp_path / "identities.json").write_bytes(b'{"schema_version":1,"identities":{},"history":[]}')
     bucket.events.clear()
     result = backup.run_backup(False, tmp_path)
     assert result["errors"] and 0 < result["uploaded"] < len(backup.BACKUP_FILES)
@@ -238,7 +238,7 @@ def test_collision_cannot_overwrite_existing_keys(bucket, tmp_path, monkeypatch)
     first = backup.run_backup(False, tmp_path)
     assert not first["errors"]
     before = bucket.data.copy()
-    (tmp_path / "photo_index.json").write_bytes(b'{"photos":{},"face_to_photo":{}}')
+    (tmp_path / "photo_index.json").write_bytes(b'{"schema_version":1,"photos":{},"face_to_photo":{}}')
     retry = backup.run_backup(False, tmp_path)
     assert retry["errors"] and retry["pruned"] == retry["uploaded"] == 0
     assert before == bucket.data and not bucket.deletes
@@ -335,6 +335,7 @@ def test_prune_only_after_every_get_and_use_full_timestamp(bucket, tmp_path):
 
 def test_no_blind_live_prune_and_no_dry_run_writes(bucket, tmp_path):
     bucket.seed(OLD)
+    bucket.seed(RECENT)  # Keep one prior generation on bare listings.
     with pytest.raises(ValueError):
         backup.prune_old_backups(bucket, "synthetic", dry_run=False)
     result = backup.run_backup(True, tmp_path)

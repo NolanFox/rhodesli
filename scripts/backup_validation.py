@@ -38,39 +38,29 @@ def _records(value):
     return isinstance(value, dict) and all(_text(key) and isinstance(row, dict) for key, row in value.items())
 
 
-def _versioned_registry(root):
-    # Only unversioned wrappers may omit fields required by v1. An invalid
-    # version must never select that compatibility path (True also equals 1).
-    if "schema_version" not in root:
-        return False
-    version = root["schema_version"]
+def _require_registry_version(root):
+    version = root.get("schema_version")
     _require(type(version) is int and version == 1)
-    return True
 
 
 def _validate_photo_index(root):
-    versioned = _versioned_registry(root)
+    _require_registry_version(root)
     photos = root.get("photos")
     _require(_records(photos))
     links = root.get("face_to_photo")
-    if versioned or "face_to_photo" in root:
-        _require(isinstance(links, dict))
-        _require(all(_text(face) and _text(pid) and pid in photos for face, pid in links.items()))
+    _require(isinstance(links, dict))
+    _require(all(_text(face) and _text(pid) and pid in photos for face, pid in links.items()))
 
     for pid, photo in photos.items():
-        # PhotoRegistry.load indexes path and face_ids directly. Unversioned
-        # rows can be path-only. Collection and source have reader defaults.
         _require(_text(photo.get("path")))
         # The reader hashes UTF-8 filenames. JSON escapes can hide a lone surrogate.
         photo["path"].encode("utf-8")
         for field in ("source", "collection", "source_url"):
             _require(photo.get(field) is None or isinstance(photo[field], str))
-        if versioned or "face_ids" in photo:
-            faces = photo.get("face_ids")
-            _require(isinstance(faces, list) and all(_text(face) for face in faces))
-            if links is not None:
-                # Some indexes have sparse reverse maps. Reject contradictions.
-                _require(all(links[face] == pid for face in faces if face in links))
+        faces = photo.get("face_ids")
+        _require(isinstance(faces, list) and all(_text(face) for face in faces))
+        # Some indexes have sparse reverse maps. Reject contradictions.
+        _require(all(links[face] == pid for face in faces if face in links))
 
 
 def _validate_face_entries(entries):
@@ -81,30 +71,26 @@ def _validate_face_entries(entries):
 
 
 def _validate_identities(root):
-    versioned = _versioned_registry(root)
+    _require_registry_version(root)
     identities = root.get("identities")
     _require(_records(identities))
     for key, row in identities.items():
-        _require(row.get("identity_id", key) == key)
+        _require(row.get("identity_id") == key)
         _require("state" not in row or _text(row["state"]))
         _require(row.get("name") is None or isinstance(row["name"], str))
         _require(row.get("merged_into") is None or _text(row["merged_into"]))
         for field in ("anchor_ids", "candidate_ids"):
-            if field in row:
-                _validate_face_entries(row[field])
+            _validate_face_entries(row.get(field))
         if "negative_ids" in row:
             negatives = row["negative_ids"]
             _require(isinstance(negatives, list) and all(_text(ref) for ref in negatives))
 
-    if not versioned and "history" not in root:
-        return
     history = root.get("history")
     _require(isinstance(history, list))
     for event in history:
         _require(isinstance(event, dict))
         # get_history and undo index these event fields after loading.
-        if versioned:
-            _require(all(_text(event.get(field)) for field in ("identity_id", "event_id", "action")))
+        _require(all(_text(event.get(field)) for field in ("identity_id", "event_id", "action")))
         if "face_ids" in event:
             _validate_face_entries(event["face_ids"])
         if "metadata" in event:

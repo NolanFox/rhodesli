@@ -20,10 +20,10 @@ def members():
     buffer = BytesIO()
     np.save(buffer, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
     return {
-        "identities.json": b'{"identities":{"example":{}}}',
+        "identities.json": b'{"schema_version":1,"history":[],"identities":{"example":{"identity_id":"example","anchor_ids":[],"candidate_ids":[]}}}',
         "date_labels.json": b'{"labels":[{}]}',
         "photo_locations.json": b'{"locations":{"example":{}}}',
-        INDEX: b'{"photos":{"example":{"path":"example.jpg"}}}',
+        INDEX: b'{"schema_version":1,"face_to_photo":{},"photos":{"example":{"path":"example.jpg","face_ids":[]}}}',
         ARRAY: buffer.getvalue(),
     }
 

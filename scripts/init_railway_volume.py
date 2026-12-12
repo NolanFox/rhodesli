@@ -518,19 +518,13 @@ def _run_r2_backup():
             print("[init] R2 write credentials not available, skipping startup backup")
             return
 
-        from scripts.backup_volume_to_r2 import print_verified_receipt, run_backup
+        from scripts.backup_volume_to_r2 import run_backup
 
         data_dir = Path(VOLUME_DATA_DIR)
         print("[init] Running startup backup to R2...")
-        result = run_backup(dry_run=False, data_dir=data_dir)
+        result = run_backup(dry_run=False, data_dir=data_dir, upload_only=True)
         if result["errors"]:
-            phase = "retention" if "manifest_sha256" in result else "upload or verification"
-            print(f"[init] Backup completed with {len(result['errors'])} error(s) during {phase}")
-        else:
-            print(
-                f"[init] Backup complete: {result['uploaded']} file(s) uploaded, {result['pruned']} old backup(s) pruned"
-            )
-        print_verified_receipt(result)
+            print(f"[init] Backup reported {len(result['errors'])} upload or verification error(s)")
     except Exception:
         print("[init] WARNING: Startup backup failed (non-fatal)")
 

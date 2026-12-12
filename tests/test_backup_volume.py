@@ -26,9 +26,9 @@ def data_dir(tmp_path):
     d = tmp_path / "data"
     d.mkdir()
     # identities.json
-    (d / "identities.json").write_text(json.dumps({"identities": {}}))
+    (d / "identities.json").write_text(json.dumps({"schema_version": 1, "history": [], "identities": {}}))
     # photo_index.json
-    (d / "photo_index.json").write_text(json.dumps({"photos": {}}))
+    (d / "photo_index.json").write_text(json.dumps({"schema_version": 1, "face_to_photo": {}, "photos": {}}))
     # embeddings.npy
     np.save(str(d / "embeddings.npy"), np.array([{"face_id": "test"}], dtype=object))
     # date_labels.json
@@ -43,8 +43,8 @@ def data_dir_partial(tmp_path):
     """Data directory with only some files."""
     d = tmp_path / "data"
     d.mkdir()
-    (d / "identities.json").write_text(json.dumps({"identities": {}}))
-    (d / "photo_index.json").write_text(json.dumps({"photos": {}}))
+    (d / "identities.json").write_text(json.dumps({"schema_version": 1, "history": [], "identities": {}}))
+    (d / "photo_index.json").write_text(json.dumps({"schema_version": 1, "face_to_photo": {}, "photos": {}}))
     # Missing: embeddings.npy, date_labels.json, photo_locations.json
     return d
 

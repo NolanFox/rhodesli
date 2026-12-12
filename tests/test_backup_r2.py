@@ -264,7 +264,7 @@ class TestRestoreBackup:
     def test_restores_files_to_data_dir(self, tmp_path):
         from scripts.restore_from_r2 import restore_backup
 
-        identities = b'{"identities": {}}'
+        identities = b'{"schema_version": 1, "history": [], "identities": {}}'
         from io import BytesIO
 
         import numpy as np
@@ -306,7 +306,7 @@ class TestRestoreBackup:
 
         dest = tmp_path / "nonexistent" / "subdir"
 
-        identities = b'{"identities": {}}'
+        identities = b'{"schema_version": 1, "history": [], "identities": {}}'
         metadata = _snapshot_metadata({"identities.json": identities})
         client = MagicMock()
         paginator = MagicMock()

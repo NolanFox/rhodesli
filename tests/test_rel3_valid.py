@@ -25,8 +25,8 @@ def _npy(array, version=None):
 
 def _snapshot():
     return {
-        IDENTITIES: b'{"identities":{},"history":[]}',
-        INDEX: b'{"photos":{"sample":{"path":"sample.jpg","face_ids":[]}},"face_to_photo":{}}',
+        IDENTITIES: b'{"schema_version":1,"identities":{},"history":[]}',
+        INDEX: b'{"schema_version":1,"photos":{"sample":{"path":"sample.jpg","face_ids":[]}},"face_to_photo":{}}',
         EMBEDDINGS: _npy(np.array([[1, 2]], dtype=np.float32)),
         LABELS: b'{"schema_version":2,"labels":[{"estimated_decade":1930}]}',
         LOCATIONS: b'{"locations":{"sample":{}}}',
@@ -34,8 +34,8 @@ def _snapshot():
 
 
 @pytest.mark.parametrize("name,raw", [
-    (IDENTITIES, b'{"identities":{"sample":{}}}'),
-    (INDEX, b'{"photos":{}}'),
+    (IDENTITIES, b'{"schema_version":1,"history":[],"identities":{"sample":{"identity_id":"sample","anchor_ids":[],"candidate_ids":[]}}}'),
+    (INDEX, b'{"schema_version":1,"face_to_photo":{},"photos":{}}'),
     (LABELS, b'{"labels":[]}'),
     (LABELS, b'{"sample":{"label":"1930s"}}'),
     (LOCATIONS, b'{"sample":{"location":"example"}}'),
@@ -54,7 +54,7 @@ def test_supported_json_envelopes(name, raw):
     (INDEX, b'{"photos":{},"value":NaN}'),
     (INDEX, b'{"photos":{},"value":1e999}'),
     (INDEX, b'{"photos":{},"value":"\xff"}'),
-    (IDENTITIES, b'{"photos":{}}'),
+    (IDENTITIES, b'{"schema_version":1,"face_to_photo":{},"photos":{}}'),
     (IDENTITIES, b'{"identities":{"sample":false}}'),
     (IDENTITIES, b'{"identities":{},"history":{}}'),
     (LABELS, b'{"labels":{}}'),
@@ -63,7 +63,7 @@ def test_supported_json_envelopes(name, raw):
     (LOCATIONS, b'{"locations":null}'),
     (LOCATIONS, b'{"photos":{"sample":[]}}'),
     (LOCATIONS, b'{"photos":{},"locations":{}}'),
-    ("nested/photo_index.json", b'{"photos":{}}'),
+    ("nested/photo_index.json", b'{"schema_version":1,"face_to_photo":{},"photos":{}}'),
 ])
 def test_wrong_structure_or_invalid_json(name, raw):
     with pytest.raises(ValueError):

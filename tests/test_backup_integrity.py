@@ -62,8 +62,8 @@ def snapshot(bucket, tmp_path):
     binary = BytesIO()
     np.save(binary, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
     files = {
-        "identities.json": b'{"identities":{"fixture":{}}}',
-        "photo_index.json": b'{"photos":{"fixture":{"path":"print.jpg"}}}',
+        "identities.json": b'{"schema_version":1,"history":[],"identities":{"fixture":{"identity_id":"fixture","anchor_ids":[],"candidate_ids":[]}}}',
+        "photo_index.json": b'{"schema_version":1,"face_to_photo":{},"photos":{"fixture":{"path":"print.jpg","face_ids":[]}}}',
         "embeddings.npy": binary.getvalue(),
         "date_labels.json": b'{"labels":[{"id":"fixture"}]}',
         "photo_locations.json": b'{"locations":{"fixture":{}}}',
@@ -97,12 +97,13 @@ def test_only_files_present_at_backup_are_required(bucket, tmp_path):
     # Historical daily backups could legitimately have a smaller manifest.
     day = "2026-01-02"
     key = "backups/" + day + "/photo_index.json"
-    bucket.data[key] = b"{}"
-    entries = {"photo_index.json": {"size": 2, "sha256": hashlib.sha256(b"{}").hexdigest()}}
+    index = b'{"schema_version":1,"photos":{},"face_to_photo":{}}'
+    bucket.data[key] = index
+    entries = {"photo_index.json": {"size": len(index), "sha256": hashlib.sha256(index).hexdigest()}}
     bucket.metadata[key] = {"volume-manifest-v1": json.dumps({"date": day, "files": entries}, sort_keys=True, separators=(",", ":"))}
     dest = tmp_path / "restored"
     assert restore.restore_backup(bucket, "synthetic", day, dest) == 1
-    assert (dest / "photo_index.json").read_bytes() == b"{}"
+    assert (dest / "photo_index.json").read_bytes() == index
 
 
 @pytest.mark.parametrize(
@@ -255,6 +256,7 @@ def test_override_reports_actual_verification(bucket, snapshot, tmp_path, monkey
     assert json.loads(output.out.splitlines()[-1]) == {
         "date": day,
         "status": "complete",
+        "pinned": False,
         "verification": "unverified" if legacy else "verified",
         "restored_verified": 0 if legacy else len(files),
         "restored_unverified": len(files) if legacy else 0,

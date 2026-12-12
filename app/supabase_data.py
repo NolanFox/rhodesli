@@ -656,7 +656,7 @@ def _require_photo_ack(result, rows, *, id_key="photo_id"):
 
 
 def shadow_write_photo(photo_data: dict, strict: bool = False) -> None:
-    """Shadow-write photo metadata to Supabase.
+    """Apply one intentional photo edit. Mirror imports must use shadow_write_photos_batch.
 
     Args:
         photo_data: Photo metadata dict with photo_id, path, etc.
@@ -682,7 +682,7 @@ def shadow_write_photo(photo_data: dict, strict: bool = False) -> None:
             "uploaded_by": photo_data.get("uploaded_by"),
             "job_id": photo_data.get("job_id"),
         }
-        plan = _prepare_photo_dates(client, [photo_data])
+        plan = _prepare_photo_dates(client, [photo_data], single_edit=True)
         result = client.table("photos").upsert(row).execute()
         if strict:
             _require_photo_ack(result, [row])
@@ -1234,10 +1234,16 @@ def _registry_photo_date_delta(registry, items):
         loaded = {}
     stored_dates = getattr(registry, "_stored_photo_dates", loaded)
     explicit = getattr(registry, "_explicit_date_edits", {})
-    projected, overlays, edits = {}, {}, {}
+    projected, overlays, edits = {}, _PhotoDates(), {}
     for item in items:
         pid = item["photo_id"]
         current = projected[pid] = _photo_date_fields(item)
+        if pid in getattr(stored_dates, "malformed", ()):
+            if explicit.get(pid) or current != loaded.get(pid, {}):
+                raise ValueError(f"Cannot edit malformed photo dates for {pid!r}")
+            logger.warning("Skipping malformed date_labels row for photo %r", pid)
+            overlays.malformed.add(pid)
+            continue
         stored = stored_dates.get(pid, {}) if pid in loaded else {}
         changes = _capture_changes(loaded.get(pid, {}), current, stored, explicit.get(pid, ()))
         if changes:
@@ -1249,7 +1255,7 @@ def _registry_photo_date_delta(registry, items):
     return projected, overlays, edits
 
 
-def _prepare_photo_dates(client, photos, date_edits=None):
+def _prepare_photo_dates(client, photos, date_edits=None, *, single_edit=False):
     if date_edits is None:
         updates = {p["photo_id"]: fields for p in photos if (fields := _photo_date_fields(p))}
         existing = _date_versions(client, updates)
@@ -1259,7 +1265,15 @@ def _prepare_photo_dates(client, photos, date_edits=None):
             before = existing[pid][0].get(_PHOTO_DATE_KEY, {}) if pid in existing else {}
             if not isinstance(before, dict):
                 raise ValueError("Malformed capture provenance")
-            date_edits[pid] = _capture_changes(before, _merge_photo_dates(before, fields), before)
+            changes = _capture_changes(before, _merge_photo_dates(before, fields), before)
+            # A mirror has no evidence that its author saw the current review.
+            # A single explicit edit and registry edits have separate semantics.
+            if not single_edit and ("date_taken", "date_taken_source") in changes:
+                from core.photo_dates import DOCUMENTED, date_taken_kind
+
+                if date_taken_kind(before.get("date_taken"), before) == DOCUMENTED:
+                    raise ConnectionError(f"Import conflicts with documented capture for {pid!r}")
+            date_edits[pid] = changes
     else:
         existing = _date_versions(client, date_edits)
 

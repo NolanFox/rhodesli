@@ -84,8 +84,8 @@ def test_cli_selects_exact_generation(monkeypatch, volume, generation, capsys):
         stream = BytesIO()
         np.save(stream, np.array([[1, 2]], dtype=np.float32), allow_pickle=False)
         expected.update({
-            "photo_index.json": b'{"photos":{}}',
-            "identities.json": b'{"identities":{}}',
+            "photo_index.json": b'{"schema_version":1,"face_to_photo":{},"photos":{}}',
+            "identities.json": b'{"schema_version":1,"history":[],"identities":{}}',
             "embeddings.npy": stream.getvalue(),
         })
     store = Snapshot(expected, generation=generation)
