@@ -1,0 +1,19 @@
+{
+  "protocol_sha256": "4dc909ae8e4a1be6cf0a5c7b99a40f4075fea446c9077599c740c7ca46275bfd",
+  "input": 1112,
+  "flagged_endpoints": 186,
+  "endpoint_copies": 0,
+  "duplicates": 1,
+  "unreadable": 1,
+  "eligible": 924,
+  "strata": {
+    "high": 231,
+    "low": 693
+  },
+  "presentations": {
+    "development": 48,
+    "held": 144,
+    "control": 8
+  },
+  "unique_sample": 196
+}
