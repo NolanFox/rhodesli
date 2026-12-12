@@ -1,0 +1,83 @@
+{
+  "implementation": {
+    "misses/PROTOCOL.md": "7ade40f9e455535c6261843a589974d224345a929ef7a02a413175c86f5f36e4",
+    "misses/frame.py": "c18b362b3dd5e7b565636625425508dce2b46705aaaff971806548927153d442",
+    "misses/measure.py": "0b0c186a042e5ae2f5076bc223887338ce5a835e82ea708f4b9595965fee0dff",
+    "misses/score.py": "9663c6a4d24db5a05661a629a537bfbf0348e8df5456d1ca4cbc66d3ece1c0e2",
+    "print/dense.py": "25fb180af8c43ba3dff71c639cc0c49c48a26ac371c9e07cc4929b5dc03faa16",
+    "print/packet.py": "2b5fc32ad26bd58cd60eb9d7f0f84e08093c68cf00cc1fa8835f7a81d86583f9"
+  },
+  "private": {
+    "predictions.json": "e3d29a41d5250f5f2f17aecef609c078521ca6e9bfc8866cc5b305ba4ab7d6cf",
+    "key.json": "41bbacd5be080e9d067f60b6f781eaee4f5463e4bc4e19a081f6e1ed846130ca",
+    "manifest.json": "e52d44ee67caddf5f583802ef0d9733ddf86a3414da6ca336e03a52f0eebfe86",
+    "INSTRUCTIONS.md": "beef01f9e3b118cacd49894493534356e4b5ff4ffc2af05cfe8212faa2221ed2"
+  },
+  "versions": {
+    "python": "3.11.9",
+    "numpy": "1.26.4",
+    "opencv": "4.10.0",
+    "pillow": "12.1.0"
+  },
+  "seeds": {
+    "sample": 2026122601,
+    "control": 2026122602,
+    "packet": 2026122603,
+    "fit": 2026122604,
+    "bootstrap": 2026122605
+  },
+  "thresholds": {
+    "m1_max": 10,
+    "ratio_strict": 0.75,
+    "min_matches": 8,
+    "ransac_px": 5,
+    "min_inliers": 40,
+    "min_fraction": 0.3,
+    "abs_det": [
+      0.2,
+      5
+    ],
+    "min_tiles": 8,
+    "min_score": 0.275
+  },
+  "measurements": {
+    "census": {
+      "total": 13,
+      "geometry": 1,
+      "abstain": 12,
+      "usable": 1,
+      "candidate": 0,
+      "m1": 13,
+      "incumbent": 0
+    },
+    "sample": {
+      "total": 375,
+      "geometry": 5,
+      "abstain": 370,
+      "usable": 5,
+      "candidate": 0,
+      "m1": 0,
+      "incumbent": 0
+    },
+    "null": {
+      "total": 6,
+      "geometry": 0,
+      "abstain": 6,
+      "usable": 0,
+      "candidate": 0,
+      "m1": null,
+      "incumbent": null
+    },
+    "rescan": {
+      "total": 6,
+      "geometry": 6,
+      "abstain": 0,
+      "usable": 6,
+      "candidate": 6,
+      "m1": null,
+      "incumbent": null
+    }
+  },
+  "sheets": 50,
+  "blinded_pairs": 150
+}
