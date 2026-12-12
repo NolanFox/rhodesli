@@ -7,13 +7,16 @@ All /tools/estimate/* and /api/estimate/* routes plus estimate-exclusive helpers
 import logging
 import os
 from datetime import datetime, timezone
+from urllib.parse import quote as url_quote
 
 from fasthtml.common import *
 from starlette.datastructures import UploadFile
 
 from starlette.responses import Response as StarletteResponse
 
+from app.components.nav import _archive_name
 from core import storage
+from core.photo_dates import DOCUMENTED
 
 # Import route decorator only
 from app.main import rt
@@ -25,11 +28,77 @@ import app.main as _main_mod
 logger = logging.getLogger(__name__)
 
 
-def _tools_nav_bar(active_tool=None):
-    """Lazy import of tools_nav_bar to avoid circular imports."""
+def _estimate_url(nav_prefix, photo=""):
+    path = f"{nav_prefix}/tools/estimate"
+    return f"{path}?photo={url_quote(photo, safe='')}" if photo else path
+
+
+def _estimate_navigation(user, community_slug, archive_name, nav_prefix):
+    """Keep the archive menu and standalone tools tabs in the current archive."""
     from app.tools_routes import tools_nav_bar
 
-    return tools_nav_bar(active_tool=active_tool)
+    links = _main_mod._public_nav_links(active="estimate", user=user, community_slug=community_slug)
+    tabs = tools_nav_bar(active_tool="estimate", nav_prefix=nav_prefix)
+
+    nav = _main_mod._public_page_nav(
+        links,
+        active="estimate",
+        user=user,
+        community_slug=community_slug,
+        archive_name=archive_name,
+        font_cls="text-lg font-serif font-bold text-white",
+        include_admin_bar=False,
+    )
+    return nav, tabs
+
+
+def _estimate_picker_items(nav_prefix, page=0, selected=""):
+    """Use the same links and archive-wide positions on the first page and each HTMX page."""
+    photos = _main_mod._photo_cache or {}
+    page_size = 24
+    start = page * page_size
+    end = start + page_size
+    items = []
+    for position, pid in enumerate(list(photos)[start:end], start=start + 1):
+        photo = photos.get(pid) or {}
+        path = photo.get("path") or photo.get("filename")
+        if not path:
+            continue
+        count = len(photo.get("faces", []))
+        faces = f"{count} face{'s' if count != 1 else ''}"
+        name = f"Select photo {position} of {len(photos)}"
+        if photo.get("collection"):
+            name += f" · {photo['collection']}"
+        ring = "ring-2 ring-amber-400" if pid == selected else "hover:ring-2 hover:ring-indigo-400"
+        items.append(
+            A(
+                Img(
+                    src=storage.get_photo_url(path),
+                    alt="",
+                    cls=f"w-full h-20 object-cover rounded-lg {ring} transition-all",
+                ),
+                Span(faces, cls="text-[10px] text-slate-500 block text-center mt-0.5"),
+                href=_estimate_url(nav_prefix, pid),
+                aria_label=f"{name} · {faces}",
+                aria_current="true" if pid == selected else None,
+                cls="block",
+            )
+        )
+
+    # Replacing the button appends the next batch and retires the control on the last page.
+    if end < len(photos):
+        items.append(
+            Button(
+                "Load More Photos",
+                hx_get=f"{nav_prefix}/api/estimate/photos?page={page + 1}",
+                hx_target="this",
+                hx_swap="outerHTML",
+                cls="col-span-full justify-self-center mt-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 "
+                "text-slate-300 text-sm font-medium rounded-lg transition-colors",
+                id="load-more-estimate",
+            )
+        )
+    return items
 
 
 @rt("/tools/estimate")
@@ -50,13 +119,8 @@ def get(photo: str = "", sess=None, request=None):
     registry = _main_mod.load_registry()
     crop_files = _main_mod.get_crop_files()
 
-    # Build photo selector from archive
-    photo_options = []
     photo_reg = _main_mod.load_photo_registry()
     labels = _main_mod._load_date_labels()
-
-    # Get all photos, sorted by those with most identified faces first
-    all_photo_ids = list(_main_mod._photo_cache.keys()) if _main_mod._photo_cache else []
 
     # Estimation results
     estimate_result = None
@@ -67,7 +131,9 @@ def get(photo: str = "", sess=None, request=None):
         from core.year_estimation import estimate_photo_year
 
         selected_photo = _main_mod._photo_cache[photo]
-        stored_date, stored_label = _print_date(photo, selected_photo, labels)
+        # Only expand registry aliases for a print this archive can display.
+        allow_aliases = bool(_main_mod._photo_id_aliases) and _main_mod.photo_visibility_predicate(request)(photo)
+        stored_date, stored_label = _print_date(photo, selected_photo, labels, allow_aliases=allow_aliases)
         estimate_result = estimate_photo_year(
             photo_id=photo,
             date_labels=labels,
@@ -77,45 +143,56 @@ def get(photo: str = "", sess=None, request=None):
             face_to_identity_fn=_main_mod.get_identity_for_face,
         )
 
-    # Build the page
-    nav_links = _main_mod._public_nav_links(active="estimate", user=user)
+    archive_name = _archive_name(request, community_slug)
+    photo_grid_items = _estimate_picker_items(nav_prefix, selected=photo)
+    tool_url = _estimate_url(nav_prefix)
+    share_url = _main_mod.SITE_URL.rstrip("/") + _estimate_url(nav_prefix, photo if selected_photo else "")
+    upload_url = f"{nav_prefix}/api/estimate/upload"
 
-    # Photo grid selector — paginated (24 per page via query param)
-    page_size = 24
-    page_num = 0  # Will be overridden by HTMX partial endpoint
-    photo_grid_items = []
-    visible_photos = all_photo_ids[:page_size]
-    has_more = len(all_photo_ids) > page_size
-    for pid in visible_photos:
-        pm = _main_mod._photo_cache.get(pid, {})
-        if not pm:
-            continue
-        photo_path = pm.get("path") or pm.get("filename", "")
-        if not photo_path:
-            continue
-        purl = storage.get_photo_url(photo_path)
-        face_count = len(pm.get("faces", []))
-        is_selected = pid == photo
+    # The date shown, the native Share sheet and the link preview must cite the same source.
+    has_date = stored_date is not None and stored_date.year is not None
+    documented = has_date and stored_date.kind == DOCUMENTED
+    scene_only = (estimate_result or {}).get("method") == "scene_analysis"
+    show_estimate = bool(estimate_result) and not documented and (not scene_only or has_date)
+    share_title = "When Was This Photo Taken? — Date Estimator"
+    share_text = "Find an archive date or estimate when a photo was taken."
+    if documented:
+        share_title = f"Archive date · {stored_date.label}"
+        share_text = f"Photo date {stored_date.source} · {stored_date.label}"
+    elif show_estimate and not scene_only:
+        share_title = f"Estimated date · c. {estimate_result['year']}"
+        if estimate_result.get("margin") is not None:
+            share_title += f" ± {estimate_result['margin']} years"
+        share_text = f"{share_title} · Based on facial age analysis and birth years"
+    elif has_date:
+        share_title = stored_date.label
+        share_text = f"{stored_date.source} · {stored_date.label}"
 
-        photo_grid_items.append(
+    actions = None
+    if has_date or show_estimate:
+        actions = Div(
+            _main_mod.share_button(
+                url=share_url,
+                style="button",
+                label="Share Archive Date" if documented else "Share Estimate",
+                title=share_title,
+                text=share_text,
+            ),
             A(
-                Img(
-                    src=purl,
-                    alt="Archive photo",
-                    cls=f"w-full h-20 object-cover rounded-lg {'ring-2 ring-amber-400' if is_selected else 'hover:ring-2 hover:ring-indigo-400'} transition-all",
-                ),
-                Span(
-                    f"{face_count} face{'s' if face_count != 1 else ''}",
-                    cls="text-[10px] text-slate-500 block text-center mt-0.5",
-                ),
-                href=f"{nav_prefix}/estimate?photo={pid}",
-                cls="block",
-            )
+                "View Photo Page",
+                href=f"{nav_prefix}/photo/{url_quote(photo, safe='')}",
+                cls="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm font-medium rounded-lg transition-colors",
+            ),
+            A(
+                "Try Another",
+                href=tool_url,
+                cls="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-medium rounded-lg transition-colors border border-slate-700",
+            ),
+            cls="flex flex-wrap justify-center gap-3 mt-6",
         )
 
-    # Result display
     result_section = None
-    if estimate_result and selected_photo:
+    if show_estimate and selected_photo:
         photo_path = selected_photo.get("path") or selected_photo.get("filename", "")
         photo_url_val = storage.get_photo_url(photo_path)
 
@@ -167,24 +244,20 @@ def get(photo: str = "", sess=None, request=None):
             )
 
         # The scene fallback uses a fixed margin and confidence. Prefer the actual stored evidence.
-        scene_only = estimate_result.get("method") == "scene_analysis"
         conf = estimate_result.get("confidence")
         margin = estimate_result.get("margin")
         heading = f"Estimated: c. {estimate_result['year']}"
         detail = f"+/- {margin} years" if margin is not None else None
         method_label = "Based on facial age analysis"
         if scene_only:
-            heading, detail, conf = stored_date.label, None, None
-            method_label = stored_date.source
-            if stored_date.is_estimate:
-                heading = "Estimated: " + stored_date.label.partition(" (")[0]
-                conf = stored_label.get("confidence")
-                method_label = "Based on scene analysis"
-                detail = (
-                    f"Likely {stored_date.low}–{stored_date.high}"
-                    if stored_date.low is not None and stored_date.high is not None
-                    else "Range not given"
-                )
+            heading = "Estimated: " + stored_date.label.partition(" (")[0]
+            conf = stored_label.get("confidence")
+            method_label = f"{stored_date.source} · Based on scene analysis"
+            detail = (
+                f"Likely {stored_date.low}–{stored_date.high}"
+                if stored_date.low is not None and stored_date.high is not None
+                else "Range not given"
+            )
         conf_color = {"high": "text-emerald-400", "medium": "text-amber-400", "low": "text-slate-400"}.get(
             conf, "text-slate-400"
         )
@@ -222,39 +295,18 @@ def get(photo: str = "", sess=None, request=None):
             # Photo Detective evidence from Gemini (PRD-022)
             _main_mod._detective_evidence_section(labels.get(photo, {})),
             _main_mod._progressive_refinement_badge(labels.get(photo, {})),
-            # CTAs
-            Div(
-                _main_mod.share_button(
-                    url=f"/tools/estimate?photo={photo}",
-                    style="button",
-                    label="Share Estimate",
-                    title=stored_date.label if scene_only else f"This photo was taken c. {estimate_result['year']}",
-                    text="AI-powered year estimation from historical photo analysis",
-                ),
-                A(
-                    "View Photo Page",
-                    href=f"{nav_prefix}/photo/{photo}",
-                    cls="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm font-medium rounded-lg transition-colors",
-                ),
-                A(
-                    "Try Another",
-                    href="/tools/estimate",
-                    cls="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-medium rounded-lg transition-colors border border-slate-700",
-                ),
-                cls="flex flex-wrap justify-center gap-3 mt-6",
-            ),
+            actions,
             cls="bg-slate-800/30 rounded-xl p-6 border border-slate-700/30 mt-8",
         )
-    elif photo and not estimate_result:
-        # The estimator can return no result even when the archive has a stored date.
-        has_date = stored_date is not None and stored_date.year is not None
+    elif photo:
+        # Keep the print's literal date, conflicts and file timestamp separate from model evidence.
         photo_path = (selected_photo or {}).get("path") or (selected_photo or {}).get("filename", "")
         photo_url_val = storage.get_photo_url(photo_path) if photo_path else ""
         result_section = Div(
             Img(src=photo_url_val, alt="Selected photo", cls="w-full max-w-lg mx-auto rounded-xl shadow-lg mb-4")
             if photo_url_val
             else None,
-            _main_mod._build_photo_date_badge(photo, selected_photo)
+            _main_mod._build_photo_date_badge(photo, selected_photo, resolved=(stored_date, stored_label))
             if has_date
             else P("Not enough data to estimate the year for this photo.", cls="text-slate-400 text-center"),
             P(
@@ -263,19 +315,20 @@ def get(photo: str = "", sess=None, request=None):
             )
             if not has_date
             else None,
-            A(
+            actions
+            if has_date
+            else A(
                 "Try another photo",
-                href="/tools/estimate",
+                href=tool_url,
                 cls="text-indigo-400 hover:text-indigo-300 text-sm text-center block mt-4",
             ),
             cls="bg-slate-800/30 rounded-xl p-6 border border-slate-700/30 mt-8 text-center",
         )
 
-    # Tab links: Compare Faces | Estimate Year
     og = _main_mod.og_tags(
-        title="When Was This Photo Taken? — Date Estimator",
-        description="Our AI estimates the year a photo was taken using facial age analysis and historical clues.",
-        canonical_url=f"{_main_mod.SITE_URL}/tools/estimate",
+        title=share_title,
+        description=share_text,
+        canonical_url=share_url,
         image_url=f"{_main_mod.SITE_URL}/static/crops/landing-hero.jpg",
     )
 
@@ -294,19 +347,11 @@ def get(photo: str = "", sess=None, request=None):
     """)
 
     return (
-        Title("When Was This Photo Taken? — Date Estimator"),
+        Title(f"When Was This Photo Taken? — Date Estimator | {archive_name or 'Rhodesli'}"),
         *og,
         page_style,
+        *_estimate_navigation(user, community_slug, archive_name, nav_prefix),
         Main(
-            Nav(
-                Div(
-                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href="/"),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
-            _tools_nav_bar(active_tool="estimate"),
             Section(
                 Div(
                     H1(
@@ -314,9 +359,14 @@ def get(photo: str = "", sess=None, request=None):
                         cls="text-2xl sm:text-3xl font-serif font-bold text-white text-center mb-2",
                     ),
                     P(
-                        "Upload a photo or select one from the archive. Our AI estimates the year using facial age analysis and historical clues.",
+                        f"This date was {stored_date.source}."
+                        if documented
+                        else "Upload a photo or select one from the archive. "
+                        "We use facial age analysis and historical clues to estimate dates.",
                         cls="text-slate-400 text-sm text-center mb-8 max-w-lg mx-auto",
-                    ),
+                    )
+                    if documented or not photo
+                    else None,
                     # Upload zone
                     Div(
                         Form(
@@ -335,16 +385,19 @@ def get(photo: str = "", sess=None, request=None):
                                         id="estimate-upload-text",
                                         cls="text-slate-400 text-sm mb-1",
                                     ),
-                                    P("JPG, PNG up to 10 MB", cls="text-slate-600 text-xs"),
+                                    P("JPG, PNG up to 10 MB", id="estimate-upload-formats", cls="text-slate-400 text-xs"),
                                     Input(
                                         type="file",
                                         name="photo",
+                                        aria_labelledby="estimate-upload-text",
+                                        aria_describedby="estimate-upload-formats",
                                         accept="image/jpeg,image/png",
                                         cls="absolute inset-0 w-full h-full opacity-0 cursor-pointer",
                                         onchange="var f=this.files[0];if(!f)return;var err=document.getElementById('estimate-upload-error');if(err)err.remove();if(!['image/jpeg','image/png'].includes(f.type)){var e=document.createElement('p');e.id='estimate-upload-error';e.className='text-red-400 text-sm text-center mt-2';e.textContent='Please select a JPG or PNG image.';this.closest('form').parentNode.insertBefore(e,this.closest('form').nextSibling);this.value='';return}if(f.size>10*1024*1024){var e=document.createElement('p');e.id='estimate-upload-error';e.className='text-red-400 text-sm text-center mt-2';e.textContent='File is too large (max 10 MB).';this.closest('form').parentNode.insertBefore(e,this.closest('form').nextSibling);this.value='';return}var preview=document.getElementById('estimate-preview');var icon=document.getElementById('estimate-upload-icon');var txt=document.getElementById('estimate-upload-text');if(preview){var r=new FileReader();r.onload=function(e){preview.src=e.target.result;preview.classList.remove('hidden');if(icon)icon.classList.add('hidden');if(txt)txt.textContent='Photo selected - analyzing...'};r.readAsDataURL(f)}this.closest('form').requestSubmit()",
                                         data_testid="estimate-upload-input",
                                     ),
-                                    cls="relative border-2 border-dashed border-slate-600 hover:border-indigo-500 rounded-xl p-6 transition-colors cursor-pointer",
+                                    cls="relative border-2 border-dashed border-slate-600 hover:border-indigo-500 "
+                                    "focus-within:ring-2 focus-within:ring-indigo-400 rounded-xl p-6 transition-colors cursor-pointer",
                                 ),
                                 cls="mb-3",
                             ),
@@ -352,10 +405,12 @@ def get(photo: str = "", sess=None, request=None):
                             Div(
                                 Label(
                                     "What do you know about this photo? (optional)",
+                                    fr="estimate-text-hints",
                                     cls="text-sm text-slate-400 mb-1 block",
                                 ),
                                 Textarea(
-                                    placeholder="e.g., This is my grandmother in the 1940s, taken in Rhodes before the war",
+                                    id="estimate-text-hints",
+                                    placeholder="For example, the back of the print says “Summer 1948.”",
                                     name="text_hints",
                                     cls="w-full bg-slate-800 border border-slate-600 rounded-lg p-3 text-slate-200 placeholder-slate-500 text-sm resize-y",
                                     rows="3",
@@ -372,10 +427,12 @@ def get(photo: str = "", sess=None, request=None):
                                 Div(
                                     Label(
                                         "Paste GEDCOM text or family-tree notes",
+                                        fr="estimate-gedcom-text",
                                         cls="text-xs text-slate-500 mb-1 block",
                                     ),
                                     Textarea(
                                         placeholder="Paste GEDCOM text (0 @I1@ INDI / 1 NAME …) — names with birth/death years and places help anchor the estimate",
+                                        id="estimate-gedcom-text",
                                         name="gedcom_text",
                                         cls="w-full bg-slate-800 border border-slate-600 rounded-lg p-3 text-slate-200 placeholder-slate-500 text-xs font-mono resize-y",
                                         rows="4",
@@ -390,10 +447,10 @@ def get(photo: str = "", sess=None, request=None):
                                 ),
                                 cls="mt-3 border-t border-slate-700/50 pt-3",
                             ),
-                            action="/api/estimate/upload",
+                            action=upload_url,
                             method="post",
                             enctype="multipart/form-data",
-                            hx_post="/api/estimate/upload",
+                            hx_post=upload_url,
                             hx_target="#estimate-upload-result",
                             hx_swap="innerHTML show:#estimate-upload-result:top",
                             hx_indicator="#estimate-upload-spinner",
@@ -445,20 +502,6 @@ def get(photo: str = "", sess=None, request=None):
                             cls="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-2",
                             id="estimate-photo-grid",
                         ),
-                        Div(
-                            Button(
-                                "Load More Photos",
-                                hx_get="/api/estimate/photos?page=1",
-                                hx_target="#estimate-photo-grid",
-                                hx_swap="beforeend",
-                                hx_swap_oob="true",
-                                cls="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 text-sm font-medium rounded-lg transition-colors",
-                                id="load-more-estimate",
-                            ),
-                            cls="flex justify-center mt-4",
-                        )
-                        if has_more
-                        else None,
                         cls="mt-8",
                     )
                     if photo_grid_items
@@ -466,7 +509,9 @@ def get(photo: str = "", sess=None, request=None):
                     P(
                         "The more people you identify, the better the estimate.",
                         cls="text-xs text-slate-500 text-center mt-6",
-                    ),
+                    )
+                    if not documented
+                    else None,
                     cls="max-w-4xl mx-auto pt-8 pb-16 px-6",
                 ),
             ),
@@ -483,59 +528,7 @@ def get(page: int = 0, sess=None, request=None):
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     _main_mod._build_caches()
-    page_size = 24
-    all_photo_ids = list(_main_mod._photo_cache.keys()) if _main_mod._photo_cache else []
-    start = page * page_size
-    end = start + page_size
-    visible_photos = all_photo_ids[start:end]
-    has_more = end < len(all_photo_ids)
-
-    items = []
-    for pid in visible_photos:
-        pm = _main_mod._photo_cache.get(pid, {})
-        if not pm:
-            continue
-        photo_path = pm.get("path") or pm.get("filename", "")
-        if not photo_path:
-            continue
-        purl = storage.get_photo_url(photo_path)
-        face_count = len(pm.get("faces", []))
-        items.append(
-            A(
-                Img(
-                    src=purl,
-                    alt="Archive photo",
-                    cls="w-full h-20 object-cover rounded-lg hover:ring-2 hover:ring-indigo-400 transition-all",
-                ),
-                Span(
-                    f"{face_count} face{'s' if face_count != 1 else ''}",
-                    cls="text-[10px] text-slate-500 block text-center mt-0.5",
-                ),
-                href=f"{nav_prefix}/estimate?photo={pid}",
-                cls="block",
-            )
-        )
-
-    # Replace the Load More button with an updated one (or remove if no more)
-    if has_more:
-        items.append(
-            Div(
-                Button(
-                    "Load More Photos",
-                    hx_get=f"/api/estimate/photos?page={page + 1}",
-                    hx_target="#estimate-photo-grid",
-                    hx_swap="beforeend",
-                    hx_swap_oob="true",
-                    cls="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 text-sm font-medium rounded-lg transition-colors",
-                    id="load-more-estimate",
-                ),
-                cls="flex justify-center mt-4",
-                id="load-more-container",
-                hx_swap_oob="true",
-            )
-        )
-
-    return tuple(items)
+    return tuple(_estimate_picker_items(nav_prefix, page=page))
 
 
 # =============================================================================
@@ -804,13 +797,16 @@ def _geography_retry_context(location: str) -> str:
     )
 
 
-def _build_geography_retry_form(upload_id: str, suffix: str, orig_year: str = "", orig_location: str = ""):
+def _build_geography_retry_form(
+    upload_id: str, suffix: str, orig_year: str = "", orig_location: str = "", *, nav_prefix: str = ""
+):
     """Render the 'Try different location' control shown under an estimate result.
 
     Carries the upload_id + suffix + the original estimate so the retry endpoint
     can re-run the same image with a user-supplied location and show the two
     estimates side by side (PRD-055 Flow 3). No image re-upload required.
     """
+    retry_url = f"{nav_prefix}/api/estimate/retry"
     return Div(
         Details(
             Summary(
@@ -827,8 +823,9 @@ def _build_geography_retry_form(upload_id: str, suffix: str, orig_year: str = ""
                     Input(
                         type="text",
                         name="location",
-                        placeholder="e.g., Rhodes, Greece",
-                        cls="flex-1 bg-slate-800 border border-slate-600 rounded-lg p-2 text-slate-200 placeholder-slate-500 text-sm",
+                        placeholder="City or region",
+                        aria_label="Location to try",
+                        cls="min-w-0 flex-1 bg-slate-800 border border-slate-600 rounded-lg p-2 text-slate-200 placeholder-slate-500 text-sm",
                         data_testid="estimate-retry-location",
                         required=True,
                     ),
@@ -839,7 +836,9 @@ def _build_geography_retry_form(upload_id: str, suffix: str, orig_year: str = ""
                     ),
                     cls="flex items-center gap-2 mt-2",
                 ),
-                hx_post="/api/estimate/retry",
+                action=retry_url,
+                method="post",
+                hx_post=retry_url,
                 hx_target="#estimate-retry-result",
                 hx_swap="innerHTML",
             ),
@@ -1131,6 +1130,8 @@ async def post(
 
     # UX-053: Build photo preview URL for results display
     photo_preview_url = get_upload_url(image_key)
+    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    nav_prefix = _main_mod.community_url_prefix(community_slug)
 
     # Check for existing date labels matching the filename
     labels = _main_mod._load_date_labels()
@@ -1179,7 +1180,7 @@ async def post(
                 ),
                 A(
                     "Browse the Archive",
-                    href="/photos",
+                    href=f"{nav_prefix}/photos",
                     cls="px-4 py-2 text-sm border border-slate-600 text-slate-400 rounded-lg hover:bg-slate-700/50 transition-colors",
                 ),
                 cls="flex flex-wrap justify-center gap-3 mt-6 pt-4 border-t border-slate-700/50",
@@ -1457,14 +1458,19 @@ async def post(
             data_testid="estimate-try-another",
         ),
         Button(
-            "Share Estimate",
-            onclick="if(navigator.share){navigator.share({title:'Photo Date Estimate',text:'Check out this AI-powered date estimate!',url:window.location.href}).catch(()=>{})}else{navigator.clipboard.writeText(window.location.href).then(()=>{this.textContent='Link copied!';setTimeout(()=>{this.textContent='Share Estimate'},2000)})}",
+            # Uploads have no public result URL. Share only the estimator.
+            "Share Estimate Tool",
+            type="button",
+            data_action="share-photo",
+            data_share_url=f"{_main_mod.SITE_URL.rstrip('/')}{_estimate_url(nav_prefix)}",
+            data_share_title="Photo Date Estimator",
+            data_share_text="Try estimating the date of a photo.",
             cls="px-4 py-2 text-sm border border-indigo-500/50 text-indigo-400 rounded-lg hover:bg-indigo-500/10 transition-colors cursor-pointer",
             data_testid="estimate-share",
         ),
         A(
             "Browse the Archive",
-            href="/photos",
+            href=f"{nav_prefix}/photos",
             cls="px-4 py-2 text-sm border border-slate-600 text-slate-400 rounded-lg hover:bg-slate-700/50 transition-colors",
         ),
         cls="flex flex-wrap justify-center gap-3 mt-6 pt-4 border-t border-slate-700/50",
@@ -1490,7 +1496,9 @@ async def post(
             (_loc.get("place") or _loc.get("primary_location") or "") if isinstance(_loc, dict) else ""
         )
         _orig_year = gemini_result.get("best_year_estimate") or gemini_result.get("estimated_decade") or ""
-        retry_section = _build_geography_retry_form(upload_id, suffix, str(_orig_year), _orig_loc)
+        retry_section = _build_geography_retry_form(
+            upload_id, suffix, str(_orig_year), _orig_loc, nav_prefix=nav_prefix
+        )
 
     return Div(
         photo_preview,

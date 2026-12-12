@@ -1,5 +1,5 @@
 """
-Tools routes — standalone, community-agnostic tool pages.
+Tools routes — standalone tools with archive-aware navigation.
 
 Provides:
 - /tools — landing page with tool cards
@@ -7,6 +7,8 @@ Provides:
 - /compare redirect → /tools/compare
 - tools_nav_bar() — shared navigation bar for tool pages
 """
+
+from urllib.parse import urlencode
 
 from fasthtml.common import *
 from starlette.responses import RedirectResponse
@@ -17,11 +19,12 @@ from app.main import rt
 import app.main as _main_mod
 
 
-def tools_nav_bar(active_tool=None):
+def tools_nav_bar(active_tool=None, nav_prefix=""):
     """Render a navigation bar for tool pages.
 
     Args:
-        active_tool: One of "hub", "estimate", "compare", or None.
+        active_tool: One of "hub", "estimate", "compare", "search", or None.
+        nav_prefix: Archive path from community_url_prefix, empty for standalone tools.
     """
     tools = [
         ("Tools", "/tools", "hub"),
@@ -35,7 +38,7 @@ def tools_nav_bar(active_tool=None):
     links = []
     for label, href, key in tools:
         cls = _active_cls if key == active_tool else _inactive_cls
-        links.append(A(label, href=href, cls=f"text-sm py-3 {cls}"))
+        links.append(A(label, href=f"{nav_prefix}{href}", cls=f"text-sm py-3 {cls}"))
 
     return Div(
         *links,
@@ -43,11 +46,27 @@ def tools_nav_bar(active_tool=None):
     )
 
 
-@rt("/tools")
-def get(sess=None):
-    """Tools Hub — landing page for standalone ML tools."""
+def _tools_header(request, sess):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    nav_links = _main_mod._public_nav_links(active="tools", user=user)
+    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    archive_name = _archive_name(request, community_slug)
+    nav_prefix = _main_mod.community_url_prefix(community_slug)
+    nav_links = _main_mod._public_nav_links(active="tools", user=user, community_slug=community_slug)
+    header = Nav(
+        Div(
+            A(_archive_brand(archive_name, "text-lg font-serif font-bold text-white"), href=f"{nav_prefix}/"),
+            Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
+            cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
+        ),
+        cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
+    )
+    return header, archive_name, nav_prefix
+
+
+@rt("/tools")
+def get(sess=None, request=None):
+    """Tools Hub — landing page for standalone ML tools."""
+    header, _, nav_prefix = _tools_header(request, sess)
 
     page_style = Style("""
         html, body { margin: 0; }
@@ -87,7 +106,7 @@ def get(sess=None):
                 ),
                 cls="p-6",
             ),
-            href="/tools/estimate",
+            href=f"{nav_prefix}/tools/estimate",
             cls="block bg-slate-800/50 rounded-xl border border-slate-700/30 hover:border-amber-500/50 hover:bg-slate-800/70 transition-all duration-200",
             data_testid="tool-card-estimate",
         ),
@@ -125,7 +144,7 @@ def get(sess=None):
                 ),
                 cls="p-6",
             ),
-            href="/tools/compare",
+            href=f"{nav_prefix}/tools/compare",
             cls="block bg-slate-800/50 rounded-xl border border-slate-700/30 hover:border-indigo-500/50 hover:bg-slate-800/70 transition-all duration-200",
             data_testid="tool-card-compare",
         ),
@@ -158,7 +177,7 @@ def get(sess=None):
                 ),
                 cls="p-6",
             ),
-            href="/tools/search",
+            href=f"{nav_prefix}/tools/search",
             cls="block bg-slate-800/50 rounded-xl border border-slate-700/30 hover:border-emerald-500/50 hover:bg-slate-800/70 transition-all duration-200",
             data_testid="tool-card-search",
         ),
@@ -168,17 +187,10 @@ def get(sess=None):
     return (
         Title("ML Tools"),
         page_style,
-        Main(
-            Nav(
-                Div(
-                    A(Span("Rhodesli", cls="text-lg font-serif font-bold text-white"), href="/"),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
-            tools_nav_bar(active_tool="hub"),
-            Section(
+        Div(
+            header,
+            tools_nav_bar(active_tool="hub", nav_prefix=nav_prefix),
+            Main(
                 Div(
                     H1(
                         "ML Tools",
@@ -191,6 +203,9 @@ def get(sess=None):
                     tool_cards,
                     cls="max-w-5xl mx-auto px-6 py-12",
                 ),
+                id="main-content",
+                tabindex="-1",
+                cls="scroll-mt-16",
             ),
             cls="min-h-screen bg-slate-900",
         ),
@@ -201,11 +216,12 @@ def get(sess=None):
 
 
 @rt("/estimate")
-def get_estimate_redirect(photo: str = "", sess=None):
+def get_estimate_redirect(photo: str = "", sess=None, request=None):
     """Redirect /estimate → /tools/estimate for backward compatibility."""
-    target = "/tools/estimate"
+    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    target = f"{_main_mod.community_url_prefix(community_slug)}/tools/estimate"
     if photo:
-        target += f"?photo={photo}"
+        target += "?" + urlencode({"photo": photo})
     return RedirectResponse(target, status_code=302)
 
 
@@ -215,11 +231,7 @@ def get_estimate_redirect(photo: str = "", sess=None):
 @rt("/tools/search")
 def get(sess=None, request=None):
     """Archive Search — natural language query tool."""
-    user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
-    archive_name = _archive_name(request, community_slug)
-    nav_prefix = _main_mod.community_url_prefix(community_slug)
-    nav_links = _main_mod._public_nav_links(active="tools", user=user, community_slug=community_slug)
+    header, archive_name, nav_prefix = _tools_header(request, sess)
 
     page_style = Style("""
         html, body { margin: 0; }
@@ -253,7 +265,7 @@ def get(sess=None, request=None):
         ),
         hx_post=f"{nav_prefix}/tools/search",
         hx_target="#search-results",
-        hx_swap="innerHTML",
+        hx_swap="outerHTML",
         hx_indicator="#search-loading",
         cls="mb-8",
     )
@@ -302,17 +314,10 @@ def get(sess=None, request=None):
     return (
         Title(f"Archive Search | {archive_name or 'Rhodesli'}"),
         page_style,
-        Main(
-            Nav(
-                Div(
-                    A(_archive_brand(archive_name, "text-lg font-serif font-bold text-white"), href=f"{nav_prefix}/"),
-                    Div(*nav_links, cls="hidden sm:flex items-center gap-6"),
-                    cls="max-w-5xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
-            tools_nav_bar(active_tool="search"),
-            Section(
+        Div(
+            header,
+            tools_nav_bar(active_tool="search", nav_prefix=nav_prefix),
+            Main(
                 Div(
                     H1(
                         "Archive Search",
@@ -332,6 +337,9 @@ def get(sess=None, request=None):
                     ),
                     cls="max-w-5xl mx-auto px-6 py-12",
                 ),
+                id="main-content",
+                tabindex="-1",
+                cls="scroll-mt-16",
             ),
             cls="min-h-screen bg-slate-900",
         ),
@@ -378,10 +386,11 @@ def post(q: str = "", sess=None, request=None):
     sb = get_supabase_client()
     result = execute_query(intent_result, supabase_client=sb)
 
-    return _render_search_results(result, q)
+    community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
+    return _render_search_results(result, q, nav_prefix=_main_mod.community_url_prefix(community_slug))
 
 
-def _render_search_results(result: dict, query: str):
+def _render_search_results(result: dict, query: str, nav_prefix: str = ""):
     """Render search results as FastHTML elements."""
     result_type = result.get("result_type", "message")
     items = result.get("items", [])
@@ -421,7 +430,7 @@ def _render_search_results(result: dict, query: str):
                         ),
                         cls="p-4",
                     ),
-                    href=f"/person/{item['identity_id']}",
+                    href=f"{nav_prefix}/person/{item['identity_id']}",
                     cls="block bg-slate-800/50 rounded-lg border border-slate-700/30 "
                     "hover:border-indigo-500/50 hover:bg-slate-800/70 transition-all",
                 )
@@ -466,7 +475,7 @@ def _render_search_results(result: dict, query: str):
                         ),
                         cls="flex items-center gap-4 p-3",
                     ),
-                    href=f"/photo/{item['photo_id']}",
+                    href=f"{nav_prefix}/photo/{item['photo_id']}",
                     cls="block bg-slate-800/50 rounded-lg border border-slate-700/30 "
                     "hover:border-indigo-500/50 hover:bg-slate-800/70 transition-all",
                 )

@@ -59,20 +59,18 @@ def _apply_photo_dates(photos, decade, docs=None):
     Count only those results, once per photo. Literal ranges sort and group by
     the resolver's representative year. Unplaced prints remain under All.
     """
-    from app.components.photo_analysis import _date_caption
+    from app.components.photo_analysis import _date_caption, _photo_date_documents
 
     if not photos:
         return photos, {}
     if docs is None:
         docs = _main_mod._load_search_index()
     labels = _main_mod._load_date_labels()
-    indexed = {doc.get("cache_photo_id", doc.get("photo_id")): doc for doc in docs}
+    indexed = _photo_date_documents(docs, (card["photo_id"] for card in photos))
     counts, filtered = {}, []
     for card in photos:
         pid = card["photo_id"]
-        date, label = _indexed_photo_date(
-            indexed.get(pid, {"photo_id": pid}), (_main_mod._photo_cache or {}).get(pid, {}), labels
-        )
+        date, label = _indexed_photo_date(indexed[pid], (_main_mod._photo_cache or {}).get(pid, {}), labels)
         card["capture_date"] = date
         card["date_caption"] = _date_caption(date, label)
         card["date_confidence"] = label.get("confidence") if date.is_estimate else None

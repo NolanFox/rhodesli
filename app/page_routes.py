@@ -25,7 +25,7 @@ from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
 
 from app.components.nav import _archive_brand, _archive_name
-from app.components.photo_analysis import _get_date_badge, _indexed_photo_date
+from app.components.photo_analysis import _get_date_badge, _indexed_photo_date, _photo_date_documents, _print_date
 from app.main import rt
 from app.utils import photo_url, _section_for_state
 from app.rate_limit import check_rate_limit
@@ -79,29 +79,12 @@ def _ping_supabase() -> str:
 
 
 def _timeline_photo_documents(search_docs, photo_ids, community_scope, cache_rows):
-    """Join each displayed print to at most one index row before filtering dates.
-
-    Use the last local row for a cache key, as the photo grid does. A print
-    without a search row can still have a capture date or a date label.
-    """
-    indexed = {
-        doc.get("cache_photo_id", doc.get("photo_id")): doc
-        for doc in search_docs
-        if community_scope is None or doc.get("photo_id") in community_scope
-    }
-    documents = []
-    for pid in photo_ids:
-        doc = indexed.get(pid)
-        if doc is None:
-            # Apply the grid's visibility check before adding a cache-only print.
-            if community_scope is not None and not _main_mod._cache_photo_in_scope(pid, community_scope, cache_rows):
-                continue
-            # Alias-only prints need a registry key as well as their display key.
-            rows = (cache_rows or {}).get(pid)
-            registry_id = min(rows) if rows and pid not in rows else pid
-            doc = {"photo_id": registry_id, "cache_photo_id": pid}
-        documents.append(doc)
-    return documents
+    """Check the whole registration before selecting a date for either timeline."""
+    if community_scope is None:
+        return list(_photo_date_documents(search_docs, photo_ids).values())
+    visible = (pid for pid in photo_ids if _main_mod._cache_photo_in_scope(pid, community_scope, cache_rows))
+    local = (doc for doc in search_docs if doc.get("photo_id") in community_scope)
+    return list(_photo_date_documents(local, visible, cache_rows).values())
 
 
 def _timeline_date_fields(date, label, photo):
@@ -829,13 +812,13 @@ def _community_landing_page(community: dict, slug: str):
                 Div(
                     A(
                         "Date & Location Estimator",
-                        href="/tools/estimate",
+                        href=f"{nav_prefix}/tools/estimate",
                         cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
                         "rounded-lg text-sm transition-colors",
                     ),
                     A(
                         "Face Compare",
-                        href="/tools/compare",
+                        href=f"{nav_prefix}/tools/compare",
                         cls="inline-block px-4 py-2 bg-slate-700 hover:bg-slate-600 text-amber-200 "
                         "rounded-lg text-sm transition-colors",
                     ),
@@ -907,7 +890,7 @@ def _community_landing_page(community: dict, slug: str):
             image_url=og_image_url,
             canonical_url=f"/c/{slug}/",
         ),
-        Div(
+        Main(
             # Hero section
             Div(
                 H1(title, cls="text-4xl md:text-5xl font-serif font-bold text-amber-100 mb-4"),
@@ -922,9 +905,20 @@ def _community_landing_page(community: dict, slug: str):
                 cls="text-center py-16 px-6",
             ),
             cls="min-h-screen bg-gradient-to-b from-slate-900 via-slate-800 to-slate-900",
+            id="main-content",
+            tabindex="-1",
             data_testid="community-landing",
             data_community=slug,
         ),
+    )
+
+
+def _page_with_navigation(navigation, *content, cls):
+    """Keep the skip target below navigation without changing the outer page layout."""
+    return Div(
+        navigation,
+        Main(*content, id="main-content", tabindex="-1", cls="scroll-mt-20"),
+        cls=cls,
     )
 
 
@@ -1087,8 +1081,8 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
             @media (max-width: 640px) { .platform-mosaic { grid-template-columns: repeat(1, minmax(0, 1fr)); } }
             """
         ),
-        Main(
-            Div(
+        _page_with_navigation(
+            Nav(
                 Div(
                     A("Rhodesli", href="/", cls="text-xl font-bold text-white tracking-tight"),
                     Div(*nav_items, cls="flex items-center gap-6 text-sm"),
@@ -1723,7 +1717,7 @@ def landing_page(stats, featured_photos, nav_prefix: str = ""):
         Meta(name="description", content=_og_desc),
         landing_style,
         landing_script,
-        Div(
+        _page_with_navigation(
             # Navigation
             Nav(
                 Div(
@@ -3158,7 +3152,7 @@ def get(
             # Side-by-side comparison modal for merge evaluation
             _main_mod.compare_modal(),
             # Login modal (shown when unauthenticated user triggers protected action)
-            _main_mod.login_modal(),
+            _main_mod.login_modal(nav_prefix=_nav_prefix) if _nav_prefix else _main_mod.login_modal(),
             # Guest-or-login modal container (swapped in by annotation submit)
             Div(id="guest-or-login-modal"),
             # Styled confirmation modal (replaces native browser confirm())
@@ -4701,7 +4695,7 @@ def photo_view_content(
             # Stored photo metadata (BE-012)
             _main_mod._photo_metadata_display(photo),
             # Photo annotations display + form (AN-002–AN-006)
-            _main_mod._photo_annotations_section(photo_id, is_admin),
+            _main_mod._photo_annotations_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # AI Analysis metadata panel (date estimate, scene, tags, evidence)
             _main_mod._build_ai_analysis_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # Face alignment descriptions (PRD-015 coordinate bridging)
@@ -9255,7 +9249,7 @@ def get(
         Meta(name="description", content=f"Timeline of {archive_name or 'the Jewish community of Rhodes'}. {story_subtitle}"),
         page_style,
         share_js,
-        Main(
+        _page_with_navigation(
             Nav(
                 Div(
                     A(_archive_brand(archive_name), href=f"{nav_prefix}/", cls="hover:opacity-90"),
@@ -12308,7 +12302,8 @@ def public_photo_page(
 
     # Build compact metadata overlay for the photo hero (UX-103)
     # Shows date estimate, face count, and collection on the photo itself
-    date_text_overlay, _, _ = _get_date_badge(photo_id, photo)
+    resolved_date = _print_date(canonical_pid, photo, date_labels)
+    date_text_overlay, _, _ = _get_date_badge(photo_id, photo, resolved=resolved_date)
     overlay_meta_parts = []
     if date_text_overlay:
         overlay_meta_parts.append(
@@ -13140,7 +13135,7 @@ def public_photo_page(
                 cls="px-4 sm:px-6 pt-8 pb-6",
             ),
             # Date evidence remains adjacent to the print even when many person cards follow.
-            _main_mod._build_photo_date_badge(photo_id, photo),
+            _main_mod._build_photo_date_badge(photo_id, photo, resolved=resolved_date),
             # People in this photo
             Section(
                 Div(
@@ -13158,7 +13153,7 @@ def public_photo_page(
                         else None,
                         A(
                             "Compare faces",
-                            href=f"{nav_prefix}/compare?photo_id={photo_id}",
+                            href=f"{nav_prefix}/tools/compare?photo_id={photo_id}",
                             cls="text-sm sm:text-xs text-indigo-400 hover:text-indigo-300 transition-colors",
                             data_testid="compare-photo-link",
                         ),
@@ -13225,7 +13220,7 @@ def public_photo_page(
                         ),
                         A(
                             "Compare Faces",
-                            href=f"{nav_prefix}/compare?photo_id={photo_id}",
+                            href=f"{nav_prefix}/tools/compare?photo_id={photo_id}",
                             cls="inline-block px-6 py-3 border border-indigo-600 text-indigo-300 font-medium rounded-lg hover:border-indigo-400 hover:text-white transition-colors",
                             data_testid="compare-photo-link",
                         ),

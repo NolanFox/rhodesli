@@ -161,7 +161,7 @@ def _life_events_section(person_id: str, nav_prefix: str = ""):
     return person_events_section(person_id, nav_prefix=nav_prefix)
 
 
-def _person_comments_section(person_id: str, is_admin: bool = False):
+def _person_comments_section(person_id: str, is_admin: bool = False, nav_prefix: str = ""):
     """Build the comments section for person pages."""
     comments_data = _main_mod._load_person_comments()
     person_comments = comments_data.get("comments", {}).get(person_id, [])
@@ -178,7 +178,7 @@ def _person_comments_section(person_id: str, is_admin: bool = False):
         if is_admin:
             hide_btn = Button(
                 "Hide",
-                hx_post=f"/api/person/{person_id}/comment/{c.get('id', '')}/hide",
+                hx_post=f"{nav_prefix}/api/person/{person_id}/comment/{c.get('id', '')}/hide",
                 hx_target=f"#comment-{c.get('id', '')}",
                 hx_swap="outerHTML",
                 cls="text-sm sm:text-xs text-rose-400 hover:text-rose-300 ml-2",
@@ -224,7 +224,7 @@ def _person_comments_section(person_id: str, is_admin: bool = False):
             type="submit",
             cls="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded-lg transition-colors",
         ),
-        hx_post=f"/api/person/{person_id}/comment",
+        hx_post=f"{nav_prefix}/api/person/{person_id}/comment",
         hx_target="#person-comments-list",
         hx_swap="innerHTML",
     )
@@ -1743,7 +1743,7 @@ def public_person_page(
                         ),
                         A(
                             "Compare with a photo",
-                            href=f"{nav_prefix}/compare?person_id={person_id}",
+                            href=f"{nav_prefix}/tools/compare?person_id={person_id}",
                             cls="px-3 py-2 min-h-[44px] inline-flex items-center text-sm rounded-full bg-amber-500/10 text-amber-300 hover:text-white border border-amber-500/30 hover:border-amber-500/50 transition-colors",
                             data_testid="compare-cta",
                         ),
@@ -1801,7 +1801,7 @@ def public_person_page(
                     # Life events (PRD-011)
                     _life_events_section(person_id, nav_prefix=nav_prefix),
                     # Comments section
-                    _person_comments_section(person_id, is_admin),
+                    _person_comments_section(person_id, is_admin, nav_prefix=nav_prefix),
                     cls="max-w-5xl mx-auto px-6 py-10",
                 ),
             ),
@@ -1865,26 +1865,9 @@ def public_person_page(
             ),
             # Share JS (standalone page uses reusable _share_script)
             _main_mod._share_script(),
-            Script("""
-                document.addEventListener('click', function(e) {
-                    var toggleBtn = e.target.closest('[data-action="toggle-date-correction"]');
-                    if (toggleBtn) {
-                        var photoId = toggleBtn.getAttribute('data-photo-id') || toggleBtn.closest('[data-photo-id]')?.getAttribute('data-photo-id');
-                        if (!photoId) {
-                            var form = document.querySelector('[id^="date-correction-form-"]');
-                            if (form) form.classList.toggle('hidden');
-                            return;
-                        }
-                        var formId = 'date-correction-form-' + photoId.substring(0, 8);
-                        var form = document.getElementById(formId);
-                        if (form) form.classList.toggle('hidden');
-                        return;
-                    }
-                });
-            """),
             _main_mod.compare_modal(),
             _main_mod.confirm_modal(),
-            _main_mod.login_modal(),
+            _main_mod.login_modal(nav_prefix=nav_prefix) if nav_prefix else _main_mod.login_modal(),
             _main_mod.toast_container(),
             cls="min-h-screen bg-slate-900",
         ),

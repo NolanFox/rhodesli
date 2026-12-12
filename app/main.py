@@ -4783,19 +4783,19 @@ def sidebar(
                 ),
             ]
         )
-    # Global tools (always shown, no community prefix)
+    # Tools are available in every archive. About is site-wide.
     browse_items.extend(
         [
             A(
                 Span("🔍", cls="text-base leading-none flex-shrink-0 w-5 text-center"),
                 Span("Compare", cls="sidebar-label ml-2"),
-                href="/tools/compare",
+                href=f"{prefix}/tools/compare",
                 cls="flex items-center px-5 py-4 sm:px-3 sm:py-1.5 text-sm text-slate-300 hover:bg-slate-700/50 rounded-lg transition-colors",
             ),
             A(
                 Span("📅", cls="text-base leading-none flex-shrink-0 w-5 text-center"),
                 Span("Estimate", cls="sidebar-label ml-2"),
-                href="/tools/estimate",
+                href=f"{prefix}/tools/estimate",
                 cls="flex items-center px-5 py-4 sm:px-3 sm:py-1.5 text-sm text-slate-300 hover:bg-slate-700/50 rounded-lg transition-colors",
             ),
             A(
@@ -5008,7 +5008,7 @@ def sidebar(
             else Div(
                 A(
                     "Sign in",
-                    href="/login",
+                    href=f"{prefix}/login?next={prefix}/" if prefix else "/login",
                     cls="sidebar-label text-sm sm:text-xs text-slate-400 hover:text-slate-300 underline",
                 ),
                 cls="mb-1",

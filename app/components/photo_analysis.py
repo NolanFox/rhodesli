@@ -7,6 +7,7 @@ _build_ai_sections_list, _build_face_alignment_section, _render_date_badge_overl
 Uses lazy imports for app.main dependencies to avoid circular imports.
 """
 
+from dataclasses import replace
 from functools import partial
 from urllib.parse import quote
 
@@ -53,29 +54,91 @@ def _date_fields(raw) -> dict:
     return {**nested, **raw} if isinstance(nested, dict) else dict(raw)
 
 
-def _indexed_photo_date(doc, photo, labels):
-    """Resolve one print identically for the photo grid and both timeline views.
+def _select_date_document(docs):
+    """Prefer a year to a decade to an undated row. Last usable row wins ties."""
+    if len(docs) == 1:
+        return docs[0]
 
-    Prefer the current date label to the indexed estimate. A documented capture
-    date takes precedence over both. A sorting midpoint never becomes a caption.
+    # Rank whole estimates. Never attach another row's bounds, review status
+    # or confidence to the selected year, and keep disagreements for review.
+    ranked = []
+    for position, doc in enumerate(docs):
+        fields = _date_fields(doc)
+        estimate = resolve_photo_date(None, fields)
+        year = resolve_photo_date(None, {"best_year_estimate": fields.get("best_year_estimate")})
+        ranked.append((year.is_estimate, estimate.is_estimate, position, estimate))
+    has_year, _, index, chosen = max(ranked)
+    alternatives = tuple(
+        dict.fromkeys(
+            other.label
+            for precise, _, _, other in ranked
+            if precise == has_year and other.is_estimate and other.year != chosen.year
+        )
+    )
+    return {**docs[index], "_index_conflicts": alternatives}
+
+
+def _photo_date_documents(search_docs, photo_ids, cache_rows=None):
+    """Join already-visible cache keys to their registry rows once per results page.
+
+    A search document's cache key alone cannot establish an alias. Use the
+    registry mapping vetted by the caller, or exact IDs if it is unavailable.
+    Keep a placeholder for a visible print with no search document.
     """
-    pid = doc.get("cache_photo_id", doc.get("photo_id", ""))
-    label = _date_fields(labels.get(pid) or labels.get(doc.get("photo_id")))
-    if not (label.get("best_year_estimate") or label.get("estimated_decade")):
-        label = {**doc, **label}
-    return resolve_photo_date(photo, label), label
-
-
-def _print_date(photo_id, photo, labels):
-    """Use a stored index estimate only when the current date label has no date."""
     from app import main
 
-    label = _date_fields(labels.get(photo_id))
-    if photo is not None and not (label.get("best_year_estimate") or label.get("estimated_decade")):
-        doc = next((d for d in main._load_search_index() if d.get("photo_id") == photo_id), None)
-        if doc:
-            return _indexed_photo_date(doc, photo, {photo_id: label})
-    return resolve_photo_date(photo, label), label
+    if cache_rows is None and main._photo_id_aliases:
+        cache_rows = main._cache_registry_rows()
+
+    by_registry_id, groups = {}, {}
+    for pid in photo_ids:
+        groups[pid] = []
+        for registry_id in (cache_rows or {}).get(pid) or {pid}:
+            by_registry_id[registry_id] = pid
+
+    for doc in search_docs:
+        registry_id = doc.get("photo_id")
+        pid = by_registry_id.get(registry_id)
+        if pid is None or doc.get("cache_photo_id") not in (None, registry_id, pid):
+            continue
+        groups[pid].append(doc)
+
+    documents = {}
+    for pid, group in groups.items():
+        rows = (cache_rows or {}).get(pid) or {pid}
+        selected = _select_date_document(group) if group else {"photo_id": pid if pid in rows else min(rows)}
+        documents[pid] = {**selected, "cache_photo_id": pid, "_date_registry_ids": tuple(sorted(rows))}
+    return documents
+
+
+def _indexed_photo_date(doc, photo, labels):
+    """Prefer documented capture, then the current label, then the selected index estimate."""
+    pid = doc.get("cache_photo_id", doc.get("photo_id", ""))
+    rows = doc.get("_date_registry_ids", (doc.get("photo_id", pid),))
+    for key in dict.fromkeys((pid, *rows)):
+        label = _date_fields(labels.get(key))
+        if label.get("photo_id") and label["photo_id"] not in rows:
+            continue
+        if label and resolve_photo_date(None, label).is_estimate:
+            return resolve_photo_date(photo, label), label
+
+    label = _date_fields(doc)
+    date = resolve_photo_date(photo, label)
+    if date.is_estimate and doc.get("_index_conflicts"):
+        date = replace(date, conflicts=date.conflicts + doc["_index_conflicts"])
+    return date, label
+
+
+def _print_date(photo_id, photo, labels, *, allow_aliases=True):
+    """Use the same registry join as the grid and timeline for an individual print."""
+    from app import main
+
+    if photo is None:
+        label = _date_fields(labels.get(photo_id))
+        return resolve_photo_date(photo, label), label
+    pid = main.canonical_photo_id(photo_id) if allow_aliases and main._photo_id_aliases else photo_id
+    doc = _photo_date_documents(main._load_search_index(), [pid], None if allow_aliases else {})[pid]
+    return _indexed_photo_date(doc, photo, labels)
 
 
 def _date_caption(date, label):
@@ -91,23 +154,22 @@ def _date_caption(date, label):
     return text
 
 
-def _get_date_badge(photo_id: str, photo: dict | None = None) -> tuple:
+def _get_date_badge(photo_id: str, photo: dict | None = None, *, resolved=None) -> tuple:
     """Get date badge text, confidence, and tooltip for a photo.
 
     Returns (badge_text, confidence, tooltip) or (None, None, None) if no label.
     """
     import app.main as _main_mod
 
-    labels = _main_mod._load_date_labels()
     if photo is not None:
-        date, label = _print_date(photo_id, photo, labels)
+        date, label = resolved or _print_date(photo_id, photo, _main_mod._load_date_labels())
         if date.kind == DOCUMENTED:
             return date.label, None, "Archive date"
         if date.is_estimate:
             return _date_caption(date, label), label.get("confidence"), date.label
         return None, None, None
 
-    label = _date_fields(labels.get(photo_id))
+    label = _date_fields(_main_mod._load_date_labels().get(photo_id))
     decade = label.get("estimated_decade")
     if not decade:
         return None, None, None
@@ -122,11 +184,11 @@ def _get_date_badge(photo_id: str, photo: dict | None = None) -> tuple:
     return badge_text, confidence, tooltip
 
 
-def _build_photo_date_badge(photo_id: str, photo: dict | None = None):
+def _build_photo_date_badge(photo_id: str, photo: dict | None = None, *, resolved=None):
     """Show capture evidence first, retaining literal ranges and separate file timestamps."""
     import app.main as _main_mod
 
-    date, label = _print_date(photo_id, photo, _main_mod._load_date_labels())
+    date, label = resolved or _print_date(photo_id, photo, _main_mod._load_date_labels())
     if photo is None and not label:
         return None
 
@@ -335,10 +397,14 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_pre
             "low": "bg-red-500/20 text-red-400",
         }.get(confidence, "bg-slate-500/20 text-slate-400")
         # Correction pencil button (visible to all, triggers form or login prompt)
+        editor_id = f"date-correction-form-{photo_id}"
+        year_id = f"correction-year-input-{photo_id}"
         pencil_btn = Button(
             "\u270f\ufe0f",
             cls="min-w-11 min-h-11 text-sm text-slate-300 hover:text-white transition-colors ml-2",
             aria_label="Correct this date",
+            aria_controls=editor_id,
+            aria_expanded="false",
             data_testid="correct-date",
             data_action="toggle-date-correction",
             data_photo_id=photo_id,
@@ -349,20 +415,20 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_pre
         correction_form = Div(
             Form(
                 Div(
-                    Label("Actual year:", fr="correction-year-input", cls="text-[11px] text-slate-400 mr-2"),
+                    Label("Actual year:", fr=year_id, cls="text-[11px] text-slate-400 mr-2 justify-self-end"),
                     Input(
                         type="number",
                         name="correction_year",
-                        id="correction-year-input",
+                        id=year_id,
                         min="1850",
                         max="2030",
                         placeholder=str(best_year or decade),
-                        cls="w-20 bg-slate-800 border border-slate-600 rounded px-4 py-3 sm:px-2 sm:py-1 text-sm text-white",
+                        cls="w-24 max-w-full sm:w-20 bg-slate-800 border border-slate-600 rounded px-4 py-3 sm:px-2 sm:py-1 text-sm text-white",
                         data_testid="correction-year",
                     ),
                     Button(
                         "Submit",
-                        cls="ml-2 px-3 py-1 text-sm sm:text-xs bg-emerald-600 hover:bg-emerald-500 text-white rounded transition-colors",
+                        cls="min-h-11 sm:min-h-0 sm:ml-2 px-3 py-1 text-sm sm:text-xs bg-emerald-600 hover:bg-emerald-500 text-white rounded transition-colors",
                         data_testid="correction-submit",
                         type="submit",
                     ),
@@ -372,7 +438,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_pre
                         type="button",
                         data_action="toggle-date-correction",
                     ),
-                    cls="flex items-center mt-2",
+                    cls="grid grid-cols-2 sm:flex items-center gap-y-2 mt-2",
                 ),
                 method="post",
                 action=correction_url,
@@ -380,7 +446,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_pre
                 hx_target=f"#date-section-{photo_id[:8]}",
                 hx_swap="outerHTML",
             ),
-            id=f"date-correction-form-{photo_id[:8]}",
+            id=editor_id,
             cls="hidden",
         )
         # Decade probability distribution bars (from Gemini decade_probabilities)
@@ -437,6 +503,16 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_pre
             ),
             prob_bars_el,
             correction_form,
+            # Native button clicks also cover Enter and Space. Keep this with the
+            # field so standalone prints and swapped photo modals share one handler.
+            onclick="""
+                if (!event.target.closest('button[data-action="toggle-date-correction"]')) return;
+                const opener = this.querySelector('button[aria-controls]');
+                const editor = document.getElementById(opener.getAttribute('aria-controls'));
+                const expanded = !editor.classList.toggle('hidden');
+                opener.setAttribute('aria-expanded', String(expanded));
+                (expanded ? editor.querySelector('input[name="correction_year"]') : opener).focus();
+            """,
             id=f"date-section-{photo_id[:8]}",
             data_testid="ai-date-field",
         )

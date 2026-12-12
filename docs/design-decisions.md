@@ -274,3 +274,22 @@ The synthetic journey passed 34 steps at each of two viewport widths. An
 additional Chromium check in `tests/acceptance/navigation_focus.py` exercises
 keyboard behavior with cached assets at 390 and 1440 pixels. The combined
 archive and date-adapter paths require their own review.
+
+### Visitor follow-up on date consistency and navigation
+
+An empty search document cannot erase a more precise date. Print, Estimate,
+gallery and timeline share the same registry lookup. Keep conflicting estimates
+together with their own ranges. When equally precise estimates disagree, the
+last usable index entry is the display choice and the disagreement is retained.
+This tie break is a presentation rule. It does not establish the capture year.
+
+Date search includes label records with a nested estimate and no scalar year.
+Display the source and precision of the selected date in the result and when
+sharing it. Keep navigation and sign-in links in the current archive. Put the
+main landmark after navigation and move focus to the year when the visitor
+opens the correction form.
+
+The second independent suite found 20 failures in 87 checks before this change.
+All 87 passed locally after the corrections. Keyboard checks covered the narrow
+320-pixel view and desktop. Each 34-step journey also passed at 390 and 1440
+pixels using synthetic records and cached assets. No live accounts were used.
