@@ -14,6 +14,7 @@ Usage:
 """
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -22,10 +23,13 @@ import re
 import secrets
 import stat
 import sys
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -63,6 +67,39 @@ MANIFEST_KEY = "volume-manifest-v1"
 
 # Number of days of backups to keep
 RETENTION_DAYS = 7
+
+
+# An uploader's UTC clock can disagree with another's by more than retention.
+# Register before the first PUT. Never hold this lock across storage I/O.
+_writes_lock = Lock()
+_local_writes = {}
+
+
+@contextmanager
+def _writing(bucket, generation):
+    token = object()  # A colliding upload must not release another writer's protection.
+    with _writes_lock:
+        _local_writes[token] = (bucket, generation, float("inf"))
+    try:
+        yield
+    finally:
+        with _writes_lock:
+            _local_writes[token] = (bucket, generation, monotonic())
+
+
+def _protected_generations(bucket, retention_days):
+    """Cover active writes and ones that finished while a listing was in flight."""
+    window = timedelta(days=retention_days).total_seconds()
+    lifetime = max(window, timedelta(days=RETENTION_DAYS).total_seconds())
+    with _writes_lock:
+        now = monotonic()
+        protected = set()
+        for token, (owner, generation, finished) in list(_local_writes.items()):
+            if owner == bucket and now - finished <= window:
+                protected.add(generation)
+            if now - finished > lifetime:
+                del _local_writes[token]
+        return protected
 
 
 def file_integrity(data: bytes) -> dict:
@@ -167,10 +204,12 @@ def _pages(client, bucket: str, prefix: str, **options):
         options["ContinuationToken"] = token
 
 
-def _backup_dates(client, bucket: str) -> list[str]:
+def _backup_dates(client, bucket: str, times=None) -> list[str]:
     dates = set()
     for root in (BACKUP_PREFIX, VOLUME_BACKUP_PREFIX):
         for page in _pages(client, bucket, f"{root}/", Delimiter="/"):
+            if times is not None and "ResponseMetadata" in page:
+                times.required = True
             for item in page.get("CommonPrefixes", []):
                 prefix = item["Prefix"]
                 date_str = prefix.removeprefix(f"{root}/").removesuffix("/")
@@ -188,23 +227,50 @@ def list_backup_dates(client, bucket: str) -> list[str]:
         return []
 
 
-def _listed_keys(client, bucket: str, date_str: str) -> dict:
+class _StorageTimes:
+    """Use only storage timestamps from the requests already needed for verification and pruning."""
+
+    def __init__(self):
+        self.required = False
+        self.modified = {}
+
+    def observe(self, key, item):
+        if "LastModified" in item:
+            self.required = True
+            self.modified.setdefault(key, []).append(item["LastModified"])
+
+    def bounds(self, keys):
+        stamps = []
+        for key in keys:
+            if key not in self.modified:
+                return None
+            for stamp in self.modified[key]:
+                if not isinstance(stamp, dt.datetime) or stamp.utcoffset() is None:
+                    return None
+                stamps.append(stamp.astimezone(timezone.utc))
+        return min(stamps), max(stamps)
+
+
+def _listed_keys(client, bucket: str, date_str: str, times=None) -> dict:
     prefix = get_backup_key(date_str, "")
     allowed = {get_backup_key(date_str, name) for name in BACKUP_FILES}
     keys = {}
     for page in _pages(client, bucket, prefix):
+        if times is not None and "ResponseMetadata" in page:
+            times.required = True
         for obj in page.get("Contents", []):
             key = obj["Key"]
             if key not in allowed or key in keys:
                 raise ValueError(f"Unexpected or duplicate key for {date_str}")
             keys[key] = obj.get("Size")
+            if times is not None:
+                times.observe(key, obj)
     return keys
 
 
 def _delete_keys(client, bucket: str, keys: dict, dry_run: bool) -> int:
     if dry_run:
-        for key in keys:
-            print(f"  [dry-run] Would delete: {key}")
+        print(f"  [dry-run] Would delete {len(keys)} object(s)")
     elif keys:
         response = client.delete_objects(
             Bucket=bucket,
@@ -235,20 +301,30 @@ def prune_old_backups(
     *,
     generation: str | None = None,
     entries: dict | None = None,
+    on_verified: Callable[[], None] | None = None,
 ) -> int:
     """Require a full read-back against the local hashes before any live retention work."""
     if retention_days < 0:
         raise ValueError("Negative backup retention")
+    times = _StorageTimes()
     if not dry_run:
         if not generation or not valid_generation(generation) or "T" not in generation or not entries:
             raise ValueError("Refusing to prune without a new generation and its local hashes")
-        _verify_generation(client, bucket, generation, entries)
-    dates = _backup_dates(client, bucket)
+        _verify_generation(client, bucket, generation, entries, times)
+        if on_verified is not None:
+            on_verified()
+    dates = _backup_dates(client, bucket, times)
     if not dry_run and generation not in dates:
         raise ValueError("Verified generation absent from the backup listing")
 
     # Anchor the cutoff to the snapshot, even if the clock jumps during upload.
     now = _generation_time(generation) if generation else datetime.now(timezone.utc)
+    replacement = None
+    if not dry_run:
+        replacement = times.bounds(get_backup_key(generation, name) for name in BACKUP_FILES)
+        if replacement is not None:
+            # A fast writer cannot move the cutoff past the first stored member.
+            now = min(now, replacement[0])
     cutoff = now - timedelta(days=retention_days)
     plan = {}
     for date_str in dates:
@@ -257,10 +333,28 @@ def prune_old_backups(
         expired = stamp < cutoff if "T" in date_str else stamp.date() < cutoff.date()
         if not expired:
             continue
-        keys = _listed_keys(client, bucket, date_str)
+        keys = _listed_keys(client, bucket, date_str, times)
         if not keys:
             raise ValueError(f"Empty backup listing for {date_str}")
         plan[date_str] = keys
+
+    # Bare key/size listings retain calendar semantics. Once storage exposes
+    # timing or service metadata, a missing or ambiguous age cannot authorize
+    # live expiry. Evaluate after ALL pages so a later page cannot change policy.
+    protected = _protected_generations(bucket, retention_days)
+    if not dry_run and times.required and replacement is None:
+        logger.warning("Skipping retention without a reliable replacement timestamp")
+        return 0
+    if times.required:
+        for date_str, keys in plan.items():
+            bounds = times.bounds(keys)
+            if bounds is None or bounds[1] >= cutoff:
+                protected.add(date_str)
+    elif not dry_run and protected.intersection(plan):
+        # Even the calendar is unsafe if it would expire a known recent write.
+        logger.warning("Skipping retention due to conflicting writer clocks")
+        return 0
+    plan = {date: keys for date, keys in plan.items() if date not in protected}
 
     for completed, (date_str, keys) in enumerate(plan.items()):
         try:
@@ -289,19 +383,23 @@ def _read_input(directory: int, name: str) -> bytes:
     return data
 
 
-def _verify_generation(client, bucket: str, generation: str, entries: dict) -> None:
+def _verify_generation(client, bucket: str, generation: str, entries: dict, times: _StorageTimes) -> None:
     """Require all configured keys, lengths, canonical metadata and actual bytes."""
     if set(entries) != set(BACKUP_FILES) or any(item["size"] <= 0 for item in entries.values()):
         raise ValueError("Incomplete local snapshot")
     manifest = volume_manifest(generation, entries)
     expected = {get_backup_key(generation, name): item["size"] for name, item in entries.items()}
-    if _listed_keys(client, bucket, generation) != expected:
+    if _listed_keys(client, bucket, generation, times) != expected:
         raise ValueError("Remote generation membership or size mismatch")
 
     for name in BACKUP_FILES:
-        response = client.get_object(Bucket=bucket, Key=get_backup_key(generation, name))
+        key = get_backup_key(generation, name)
+        response = client.get_object(Bucket=bucket, Key=key)
         with closing(response["Body"]) as body, BytesIO() as payload:
             _check_response(response)
+            if "ResponseMetadata" in response:
+                times.required = True
+            times.observe(key, response)
             if response.get("MissingMeta", 0) or response.get("Metadata") != {MANIFEST_KEY: manifest}:
                 raise ValueError(f"Remote manifest mismatch: {name}")
             if response.get("ContentLength") != entries[name]["size"]:
@@ -349,10 +447,16 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
         result["errors"].append(f"Cannot prepare snapshot: {exc}")
         return result
 
+    with nullcontext() if dry_run else _writing(R2_BUCKET_NAME, generation):
+        return _upload_snapshot(client, contents, entries, manifest, result, dry_run)
+
+
+def _upload_snapshot(client, contents, entries, manifest, result, dry_run):
+    generation = result["generation"]
     for name, data in contents.items():
         key = get_backup_key(generation, name)
         if dry_run:
-            print(f"  [dry-run] Would upload: {key} ({len(data)} bytes)")
+            print(f"  [dry-run] Would upload: {name} ({len(data)} bytes)")
         else:
             try:
                 response = client.put_object(
@@ -364,7 +468,7 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
                     IfNoneMatch="*",
                 )
                 _check_response(response)
-                print(f"  Uploaded: {key} ({len(data)} bytes)")
+                print(f"  Uploaded: {name} ({len(data)} bytes)")
             except Exception as exc:
                 result["errors"].append(f"Upload failed: {name}: {exc}")
                 continue
@@ -372,6 +476,10 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
 
     if result["errors"] or result["uploaded"] != len(BACKUP_FILES):
         return result
+
+    def record_digest():
+        result["manifest_sha256"] = hashlib.sha256(manifest.encode()).hexdigest()
+
     try:
         result["pruned"] = prune_old_backups(
             client,
@@ -380,15 +488,20 @@ def run_backup(dry_run: bool = True, data_dir: Path | None = None) -> dict:
             dry_run=dry_run,
             generation=generation,
             entries=entries,
+            on_verified=record_digest,
         )
-        if not dry_run:
-            result["manifest_sha256"] = hashlib.sha256(manifest.encode()).hexdigest()
     except _PruneFailure as exc:
         result["pruned"] = exc.count
         result["errors"].append(str(exc))
     except Exception as exc:
         result["errors"].append(f"Verification or retention failed: {exc}")
     return result
+
+
+def print_verified_receipt(result):
+    """Emit just the restore pin for capture outside object storage."""
+    if "manifest_sha256" in result:
+        print(json.dumps({k: result[k] for k in ("generation", "manifest_sha256")}), flush=True)
 
 
 def main():
@@ -398,12 +511,12 @@ def main():
 
     logging.basicConfig(level=logging.INFO)
     result = run_backup(dry_run=not args.execute)
-    for error in result["errors"]:
-        logger.error("%s", error)
+    if args.execute:
+        print_verified_receipt(result)
     if result["errors"]:
+        phase = "retention" if "manifest_sha256" in result else "upload or verification"
+        logger.error("Backup reported %d error(s) during %s", len(result["errors"]), phase)
         sys.exit(1)
-    if args.execute and "manifest_sha256" in result:
-        print(json.dumps({k: result[k] for k in ("generation", "manifest_sha256")}))
 
 
 if __name__ == "__main__":

@@ -1003,7 +1003,7 @@ _MAX_DATE_PAGES = 10_000  # Fail explicitly if even a changing server never sign
 _PHOTO_DATE_FIELDS = ("date_taken", "date_taken_source", "exif_datetime", "exif_datetime_tag", "date_estimate")
 
 
-def _date_documents(client, photo_ids=None, *, versioned=False):
+def _date_document_pages(client, photo_ids=None, *, versioned=False):
     """Advance by unique key. A deletion cannot shift the next page out of view."""
     after = None
     seen = set()
@@ -1019,6 +1019,7 @@ def _date_documents(client, photo_ids=None, *, versioned=False):
             raise ConnectionError("Missing date label query result")
         if not rows:
             return
+        page = []
         for row in rows:
             if not isinstance(row, dict) or "data" not in row or (versioned and "updated_at" not in row):
                 raise ValueError("Incomplete date label projection")
@@ -1034,8 +1035,41 @@ def _date_documents(client, photo_ids=None, *, versioned=False):
                 if photo_ids is not None:
                     raise ValueError("Cannot merge non-object date label data")
                 continue
-            yield pid, (data, row["updated_at"]) if versioned else data
+            page.append((pid, (data, row["updated_at"]) if versioned else data))
+        yield page
     raise ConnectionError("Date label page limit exceeded without a terminal read")
+
+
+
+def _date_documents(client, photo_ids=None, *, versioned=False):
+    """Refuse a changing multi-page projection after one bounded retry.
+
+    Filtered writes compare each stored version at publication. Unfiltered
+    readers have no shared transaction, so compare complete traversals before
+    allowing a result into either registry or label caches.
+    """
+    from hashlib import sha256
+
+    previous = None
+    for _ in range(3):
+        records = []
+        pages = 0
+        for page in _date_document_pages(client, photo_ids, versioned=versioned):
+            records.extend(page)
+            pages += 1
+        if photo_ids is not None or (previous is None and pages <= 1):
+            yield from records
+            return
+        digest = sha256()
+        for record in records:
+            digest.update(json.dumps(record, sort_keys=True, allow_nan=False, separators=(",", ":")).encode())
+            digest.update(b"\n")
+        current = digest.digest()
+        if previous == current:
+            yield from records
+            return
+        previous = current
+    raise ConnectionError("Date label projection changed during consecutive reads")
 
 
 def _photo_date_fields(photo):
@@ -1083,7 +1117,7 @@ def _date_versions(client, ids):
     return versions
 
 
-def _guarded_merge(client, pid, snapshot, merge):
+def _guarded_merge(client, pid, snapshot, merge, *, return_row=False):
     """Optimistic update. Only cooperating writers advance the version column."""
     from datetime import datetime, timedelta, timezone
 
@@ -1105,8 +1139,13 @@ def _guarded_merge(client, pid, snapshot, merge):
             query = table.update(row).eq("photo_id", pid)
             query = query.is_("updated_at", "null") if version is None else query.eq("updated_at", version)
         result = query.execute().data
-        if isinstance(result, list) and len(result) == 1 and result[0].get("photo_id") == pid:
-            return True
+        if (
+            isinstance(result, list)
+            and len(result) == 1
+            and isinstance(result[0], dict)
+            and result[0].get("photo_id") == pid
+        ):
+            return result[0] if return_row else True
         if result != []:
             raise ConnectionError("Unconfirmed date document write")
         snapshot = _date_versions(client, [pid]).get(pid)
@@ -1143,21 +1182,72 @@ def _write_photo_dates(client, photos):
     _commit_photo_dates(client, _prepare_photo_dates(client, photos).values())
 
 
-def _merge_labels(client, rows, *, estimates_only=False, on_confirmed=None):
+# A review applies to the estimate and its supporting evidence as a unit.
+_DATE_PROPOSAL_FIELDS = {
+    "source", "best_year_estimate", "estimated_decade", "probable_range", "confidence",
+    "decade_probabilities", "date_estimation", "evidence", "reasoning_summary", "model",
+    "prompt_version", "reanalyzed_at", "reanalyzed_with_gedcom", "source_method", "analysis_provenance",
+}
+_ENRICHMENT_FIELDS = {
+    "anchor_comparisons", "event_context", "event_context_source", "event_context_created_at",
+    "relationship_inference", "relationship_inference_source",
+}
+
+
+def _human_label(value):
+    return isinstance(value, dict) and str(value.get("source", "")).lower() == "human"
+
+
+def _estimate_fields(stored, incoming, *, estimates_only):
+    """Filter a fresh copy against the current document on every guarded attempt."""
+    protected = {"human_date_correction", "human_location_correction", "date_refinement_history"}
+    if not estimates_only:
+        # Imports can supply original review metadata, but cannot replay it over a newer edit.
+        protected.intersection_update(stored)
+    protected.add(_PHOTO_DATE_KEY)
+    # A full label may carry stale copies of fields maintained by other writers.
+    protected.update(_ENRICHMENT_FIELDS.intersection(stored))
+    protected.update(k for k, v in stored.items() if _human_label(v))
+    fields = {k: v for k, v in incoming.items() if k not in protected}
+    if _human_label(stored) or _human_label(stored.get("date_estimation")):
+        if estimates_only:
+            raise ValueError("Refusing to replace a human date")
+        # Reanalysis can include a copy of the old label, including its human source.
+        # A fresh proposal must never inherit that review.
+        proposal = {k: fields.pop(k) for k in _DATE_PROPOSAL_FIELDS if k in fields}
+        if _human_label(proposal):
+            proposal.pop("source")
+        if any(k not in stored or stored[k] != v for k, v in proposal.items()):
+            fields["model_date_proposal"] = proposal
+    return fields
+
+
+def _label_columns(fields):
+    """Only project accepted changes. Omitted columns retain their stored values."""
+    columns = {
+        key: fields[key]
+        for key in (
+            "estimated_decade", "best_year_estimate", "confidence", "scene_description",
+            "model", "prompt_version", "reanalyzed_at", "gemini_raw_location",
+        )
+        if key in fields
+    }
+    if "probable_range" in fields:
+        bounds = fields["probable_range"] or []
+        columns["year_range_start"] = bounds[0] if len(bounds) >= 2 else None
+        columns["year_range_end"] = bounds[1] if len(bounds) >= 2 else None
+    if "location_estimate" in fields:
+        columns["location_evidence"] = fields["location_estimate"]
+    return columns
+
+
+def _merge_labels(client, rows, *, on_confirmed=None):
     """Report each confirmed merge immediately, even if a later row fails."""
     existing = _date_versions(client, {row["photo_id"] for row in rows})
     for row in rows:
         def merge(stored):
-            fields = dict(row["data"])
-            fields.pop(_PHOTO_DATE_KEY, None)
-            if estimates_only:
-                if stored.get("source") == "human":
-                    raise ValueError("Refusing to replace a human date")
-                protected = {"human_date_correction", "human_location_correction", "date_refinement_history"}
-                protected.update(k for k, v in stored.items() if isinstance(v, dict) and v.get("source") == "human")
-                for key in protected:
-                    fields.pop(key, None)
-            return {**row, "data": {**stored, **fields}}
+            fields = _estimate_fields(stored, row["data"], estimates_only=False)
+            return {**_label_columns(fields), "data": {**stored, **fields}}
 
         pid = row["photo_id"]
         _guarded_merge(client, pid, existing.get(pid), merge)
@@ -1166,9 +1256,14 @@ def _merge_labels(client, rows, *, estimates_only=False, on_confirmed=None):
 
 
 def merge_date_estimate(client, photo_id, fields):
-    """Batch enrichment cannot replace a capture or a human correction."""
-    _merge_labels(client, [{"photo_id": photo_id, "data": fields}], estimates_only=True)
-    return True
+    """Return the confirmed row from the winning estimate write, including concurrent changes."""
+    snapshot = _date_versions(client, [photo_id]).get(photo_id)
+
+    def merge(stored):
+        accepted = _estimate_fields(stored, fields, estimates_only=True)
+        return {"data": {**stored, **accepted}}
+
+    return _guarded_merge(client, photo_id, snapshot, merge, return_row=True)
 
 
 def sync_date_label(photo_id: str, label_data: dict) -> None:
@@ -1183,23 +1278,7 @@ def sync_date_label(photo_id: str, label_data: dict) -> None:
         client = get_supabase_client()
         if not client:
             return
-        prob_range = label_data.get("probable_range") or []
-        row = {
-            "photo_id": photo_id,
-            "data": label_data,
-            "estimated_decade": label_data.get("estimated_decade"),
-            "best_year_estimate": label_data.get("best_year_estimate"),
-            "confidence": label_data.get("confidence"),
-            "year_range_start": prob_range[0] if len(prob_range) >= 2 else None,
-            "year_range_end": prob_range[1] if len(prob_range) >= 2 else None,
-            "scene_description": label_data.get("scene_description"),
-            "model": label_data.get("model"),
-            "prompt_version": label_data.get("prompt_version"),
-            "reanalyzed_at": label_data.get("reanalyzed_at"),
-            "location_evidence": label_data.get("location_estimate"),
-            "gemini_raw_location": label_data.get("gemini_raw_location"),
-        }
-        _merge_labels(client, [row])
+        _merge_labels(client, [{"photo_id": photo_id, "data": label_data}])
         logger.debug(f"Synced date label for {photo_id}")
     except (*_SUPABASE_ERRORS, ValueError) as e:
         logger.warning(f"Supabase date label sync failed for {photo_id}: {e}")
@@ -1225,24 +1304,7 @@ def sync_date_labels_batch(labels_list: list) -> int:
             photo_id = label.get("photo_id")
             if not photo_id:
                 continue
-            prob_range = label.get("probable_range") or []
-            rows.append(
-                {
-                    "photo_id": photo_id,
-                    "data": label,
-                    "estimated_decade": label.get("estimated_decade"),
-                    "best_year_estimate": label.get("best_year_estimate"),
-                    "confidence": label.get("confidence"),
-                    "year_range_start": prob_range[0] if len(prob_range) >= 2 else None,
-                    "year_range_end": prob_range[1] if len(prob_range) >= 2 else None,
-                    "scene_description": label.get("scene_description"),
-                    "model": label.get("model"),
-                    "prompt_version": label.get("prompt_version"),
-                    "reanalyzed_at": label.get("reanalyzed_at"),
-                    "location_evidence": label.get("location_estimate"),
-                    "gemini_raw_location": label.get("gemini_raw_location"),
-                }
-            )
+            rows.append({"photo_id": photo_id, "data": label})
         try:
             _merge_labels(client, rows, on_confirmed=count_confirmed)
         except (*_SUPABASE_ERRORS, ValueError) as e:

@@ -30,8 +30,85 @@ def _unique_keys(pairs):
     return mapping
 
 
+def _text(value):
+    return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
+
+
 def _records(value):
-    return isinstance(value, dict) and all(key.strip() and isinstance(row, dict) for key, row in value.items())
+    return isinstance(value, dict) and all(_text(key) and isinstance(row, dict) for key, row in value.items())
+
+
+def _versioned_registry(root):
+    # Only unversioned wrappers may omit fields required by v1. An invalid
+    # version must never select that compatibility path (True also equals 1).
+    if "schema_version" not in root:
+        return False
+    version = root["schema_version"]
+    _require(type(version) is int and version == 1)
+    return True
+
+
+def _validate_photo_index(root):
+    versioned = _versioned_registry(root)
+    photos = root.get("photos")
+    _require(_records(photos))
+    links = root.get("face_to_photo")
+    if versioned or "face_to_photo" in root:
+        _require(isinstance(links, dict))
+        _require(all(_text(face) and _text(pid) and pid in photos for face, pid in links.items()))
+
+    for pid, photo in photos.items():
+        # PhotoRegistry.load indexes path and face_ids directly. Unversioned
+        # rows can be path-only. Collection and source have reader defaults.
+        _require(_text(photo.get("path")))
+        # The reader hashes UTF-8 filenames. JSON escapes can hide a lone surrogate.
+        photo["path"].encode("utf-8")
+        for field in ("source", "collection", "source_url"):
+            _require(photo.get(field) is None or isinstance(photo[field], str))
+        if versioned or "face_ids" in photo:
+            faces = photo.get("face_ids")
+            _require(isinstance(faces, list) and all(_text(face) for face in faces))
+            if links is not None:
+                # Some indexes have sparse reverse maps. Reject contradictions.
+                _require(all(links[face] == pid for face in faces if face in links))
+
+
+def _validate_face_entries(entries):
+    # IdentityRegistry accepts both bare references and structured entries.
+    _require(isinstance(entries, list))
+    for entry in entries:
+        _require(_text(entry.get("face_id") if isinstance(entry, dict) else entry))
+
+
+def _validate_identities(root):
+    versioned = _versioned_registry(root)
+    identities = root.get("identities")
+    _require(_records(identities))
+    for key, row in identities.items():
+        _require(row.get("identity_id", key) == key)
+        _require("state" not in row or _text(row["state"]))
+        _require(row.get("name") is None or isinstance(row["name"], str))
+        _require(row.get("merged_into") is None or _text(row["merged_into"]))
+        for field in ("anchor_ids", "candidate_ids"):
+            if field in row:
+                _validate_face_entries(row[field])
+        if "negative_ids" in row:
+            negatives = row["negative_ids"]
+            _require(isinstance(negatives, list) and all(_text(ref) for ref in negatives))
+
+    if not versioned and "history" not in root:
+        return
+    history = root.get("history")
+    _require(isinstance(history, list))
+    for event in history:
+        _require(isinstance(event, dict))
+        # get_history and undo index these event fields after loading.
+        if versioned:
+            _require(all(_text(event.get(field)) for field in ("identity_id", "event_id", "action")))
+        if "face_ids" in event:
+            _validate_face_entries(event["face_ids"])
+        if "metadata" in event:
+            _require(isinstance(event["metadata"], dict))
 
 
 def _validate_json(name, data):
@@ -40,16 +117,9 @@ def _validate_json(name, data):
     )
     _require(isinstance(root, dict) and root)
     if name == "identities.json":
-        _require(_records(root.get("identities")))
-        _require(isinstance(root.get("history", []), list))
+        _validate_identities(root)
     elif name == "photo_index.json":
-        _require(_records(root.get("photos")))
-        links = root.get("face_to_photo", {})
-        _require(isinstance(links, dict) and all(isinstance(v, str) for v in links.values()))
-        for photo in root["photos"].values():
-            faces = photo.get("face_ids", [])
-            _require(isinstance(faces, list) and all(isinstance(face, str) for face in faces))
-            _require("path" not in photo or isinstance(photo["path"], str))
+        _validate_photo_index(root)
     elif name == "date_labels.json" and "labels" in root:
         labels = root["labels"]
         _require(isinstance(labels, list) and all(isinstance(row, dict) for row in labels))

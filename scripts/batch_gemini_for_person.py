@@ -228,19 +228,21 @@ def load_existing_estimates(*, without_gedcom: bool = False, local_inventory: bo
 
 def _save_date_estimate(client, photo_id: str, label_entry: dict) -> dict:
     """Send only estimate changes to the guarded writer, then return the cache entry."""
-    from app.supabase_data import _date_documents, merge_date_estimate
+    from app.supabase_data import _date_documents, _estimate_fields, merge_date_estimate
 
     # Omit protected keys instead of replaying their potentially stale values.
     stored = dict(_date_documents(client, [photo_id])).get(photo_id, {})
-    protected = {"date_refinement_history", "human_date_correction", "human_location_correction"}
-    protected.update(k for k, v in stored.items() if isinstance(v, dict) and v.get("source") == "human")
-    fields = {k: v for k, v in label_entry.items() if k != "_photo_date" and k not in protected}
-    if merge_date_estimate(client, photo_id, fields) is not True:
+    fields = _estimate_fields(stored, label_entry, estimates_only=True)
+    committed = merge_date_estimate(client, photo_id, fields)
+    if (
+        not isinstance(committed, dict)
+        or committed.get("photo_id") != photo_id
+        or not isinstance(committed.get("data"), dict)
+    ):
         raise RuntimeError("Date estimate merge was not confirmed")
 
-    # Mirror the estimate without exporting registry data into the label cache.
-    cached = {k: v for k, v in stored.items() if k != "_photo_date"}
-    return {**cached, **fields}
+    # The acknowledged row includes edits committed between retries. Keep captures out of the label cache.
+    return {k: v for k, v in committed["data"].items() if k != "_photo_date"}
 
 
 def resolve_photo_path(photo_entry: dict) -> Path | None:

@@ -385,7 +385,10 @@ def test_keyset_deletion_and_new_earlier_row(client, monkeypatch):
         return go()
     intercept(client, monkeypatch, change)
     labels = db.load_date_labels_from_supabase()
-    assert list(labels) == ["a", "b", "c", "d"] and calls == [(0, 999)] * 3
+    # r4 (coordinator): no loss and no hybrid. The result is exactly the pre-state or exactly the post-state;
+    # drift detection may re-traverse, bounded at three traversals of the same paging.
+    assert sorted(labels) in (["a", "b", "c", "d"], ["aa", "b", "c", "d"]), list(labels)
+    assert set(calls) == {(0, 999)} and 3 <= len(calls) <= 9, calls
     assert sorted(db.load_date_labels_from_supabase()) == ["aa", "b", "c", "d"]
 
 
@@ -402,7 +405,9 @@ def test_not_a_transaction_snapshot(client, monkeypatch):
         return go()
     intercept(client, monkeypatch, change)
     values = [v["rev"] for v in db.load_date_labels_from_supabase().values()]
-    assert values == [1, 1, 2, 2]
+    # r4 (coordinator): a silent mixed-revision result ([1, 1, 2, 2], the old documented behavior) is no longer
+    # accepted. It is not transaction isolation, but one load must not mix revisions.
+    assert values in ([1, 1, 1, 1], [2, 2, 2, 2]), values
 
 
 DAY, GEN = "2026-12-10", "2026-12-10T181500000001Z-123456789abc"
