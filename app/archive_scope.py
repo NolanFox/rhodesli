@@ -10,8 +10,16 @@ from contextlib import contextmanager
 
 
 _active = ContextVar("archive_scope", default=None)
+refreshing_owners = ContextVar("refreshing_archive_owners", default=False)
 publication_lock = RLock()
 _generation = 0
+_DATABASE_HINTS = (
+    "DATABASE_URL",
+    "RHODESLI_FIXTURE_DIR",
+    "SUPABASE_URL",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+)
 
 
 def invalidate():
@@ -21,30 +29,119 @@ def invalidate():
 
 
 def database_required() -> bool:
-    """Only an explicitly local runtime without any conflicting database hint may be unscoped."""
-    from app import main
+    """Allow unscoped reads only for an unambiguous local JSON runtime."""
+    from app import auth, main, supabase_data
 
-    # main defaults to postgres even when DATA_SOURCE is absent. A runtime
-    # override can choose local JSON, but disagreement always requires scope.
-    return (
+    # An empty setting still indicates partial configuration. Auth also
+    # retains its import-time settings after an environment change.
+    if (
         main.DATA_SOURCE != "json"
         or os.environ.get("DATA_SOURCE", main.DATA_SOURCE) != "json"
-        or any(os.getenv(key) for key in ("SUPABASE_URL", "RHODESLI_FIXTURE_DIR", "DATABASE_URL"))
-    )
+        or any(key in os.environ for key in _DATABASE_HINTS)
+        or any(key.startswith("RAILWAY_") for key in os.environ)
+        or auth.SUPABASE_URL != ""
+        or auth.SUPABASE_ANON_KEY != ""
+    ):
+        return True
+    try:
+        return supabase_data.get_supabase_client() is not None
+    except Exception:
+        # A failed client lookup cannot establish that the archive is local.
+        return True
 
 
 def current_scope():
     return _active.get()
 
 
-@contextmanager
-def write_access(*photo_ids):
-    """Recheck the request snapshot while excluding local invalidation through publication."""
+def _visibility_key(community):
+    return tuple((community or {}).get(k) for k in ("id", "slug", "privacy", "owner_id"))
+
+
+_visibility = {}
+
+
+def observe_visibility(slug, community):
+    """Retire earlier grants even if the original visibility is restored later."""
+    if not slug:
+        return
     with publication_lock:
-        scope = current_scope()
-        yield scope is None or (
-            scope.generation == _generation and all(scope.photo(pid) for pid in photo_ids)
+        if community is None:
+            if _visibility.pop(slug, None) is not None:
+                invalidate()
+            return
+        key = _visibility_key(community)
+        if slug in _visibility and _visibility[slug] != key:
+            invalidate()
+        _visibility[slug] = key
+
+
+def still_authorized(scope, path=""):
+    """Compare request facts with fresh durable owners and visibility at publication."""
+    from app import main, supabase_data
+    from app.archive_visibility import visible
+
+    if scope.mode != "scoped" or scope.generation != _generation:
+        return False
+    token = refreshing_owners.set(True)
+    try:
+        community = supabase_data.get_community_by_slug(scope.community["slug"])
+        observe_visibility(scope.community["slug"], community)
+        if not community or _visibility_key(community) != scope.visibility_key:
+            return False
+        if not visible(community, getattr(scope, "viewer", None), path):
+            return False
+        ids = main._get_community_registry_photo_ids(community)
+        return ids is not None and frozenset(ids) == scope.ids and scope.generation == _generation
+    except Exception:
+        return False
+    finally:
+        refreshing_owners.reset(token)
+
+
+@contextmanager
+def mutation_scope(request=None, *, target_scope=None, photos=(), identities=(), event_id=None):
+    """Serialize the final ownership check and synchronous publication in this process.
+
+    Never hold this lock across an await. A fresh link map is decisive for event
+    writes because another request can change those links without rebuilding
+    the photo registry. Cross-process isolation still requires a store transaction.
+    """
+    scope = target_scope or current_scope()
+    if scope is None and request is not None:
+        scope = scope_for(request)
+    if scope is None or scope.mode == "open":
+        yield True  # Unscoped local JSON or a non-request caller.
+        return
+    with publication_lock:
+        allowed = still_authorized(scope)
+        if allowed and event_id is not None:
+            scope.__dict__.pop("links", None)
+            from app.event_routes import get_event
+
+            event = get_event(event_id)
+            allowed = bool(
+                event and event.get("id") == event_id and scope.event(event_id, admin=True, row=event)
+            )
+        yield (
+            allowed
+            and all(scope.photo(pid) for pid in photos)
+            and all(scope.identity(iid) for iid in identities)
+            and scope.generation == _generation
         )
+
+
+def retire_membership(scope):
+    """A failed durable recheck also invalidates the previously cached read."""
+    from app import main
+
+    with publication_lock:
+        main._community_membership_times.pop(scope.community["id"], None)
+        invalidate()
+
+
+def write_access(*photo_ids):
+    return mutation_scope(photos=photo_ids)
 
 
 def _published():
@@ -66,6 +163,7 @@ class ArchiveScope:
         from app import main
 
         self.community = community
+        self.visibility_key = _visibility_key(community)
         self.event_setup = False
         self.generation = _generation
         self.mode = "deny" if failed else "open" if ids is None else "scoped"
@@ -206,6 +304,33 @@ class ArchiveScope:
             return True
         if self.mode == "deny" or not isinstance(eid, str) or not eid:
             return False
+        # The gate starts with an ID. Lists, detail and the final write check
+        # already have the stored row. Links alone cannot establish provenance.
+        if row is None:
+            from app.event_routes import get_event
+
+            row = get_event(eid)
+        if not isinstance(row, dict) or row.get("id") != eid:
+            return False
+
+        creator = row.get("created_by")
+        if creator is not None and not isinstance(creator, str):
+            return False
+        actor = None
+        if creator and creator.lstrip().casefold().startswith("archive:"):
+            parts = creator.split(":", 3)
+            if len(parts) != 4 or parts[:2] != ["archive", "v1"]:
+                return False
+            owner, actor = parts[2:]
+            if not owner.strip() or not actor.strip():
+                return False
+            if owner != (self.community or {}).get("id"):
+                # A participant can belong to many archives. Only independent
+                # evidence of a photo transfer can justify admin access here.
+                from app.event_routes import _event_photos_transferred
+
+                return admin and self.can_setup_events() and _event_photos_transferred(self, eid, owner)
+
         people, photos = self.links
         if people is not None and people.get(eid, set()) & self._identities:
             return True
@@ -216,25 +341,8 @@ class ArchiveScope:
         if people is None or photos is None or people.get(eid) or photos.get(eid):
             return False
 
-        # Empty link maps alone also match nonexistent events. The gate only
-        # has an ID, while lists and handlers already have the full row.
-        if row is None:
-            from app.event_routes import get_event
-
-            row = get_event(eid)
-        if not isinstance(row, dict) or row.get("id") != eid:
-            return False
-        creator = row.get("created_by")
-        # Preserve admin setup for legacy orphans with a plain creator or none.
-        # Unknown or malformed versions of a qualified creator fail closed.
-        if creator is None:
-            return True
-        if not isinstance(creator, str):
-            return False
-        if not creator.startswith("archive:"):
-            return True
-        parts = creator.split(":", 3)
-        return len(parts) == 4 and creator == self.event_creator(parts[3])
+        # Verified orphans still require authenticated setup for qualified drafts.
+        return actor is None or creator == self.event_creator(actor)
 
     def filter_events(self, events, admin=False):
         return [e for e in events if self.event(e.get("id"), admin, row=e)]

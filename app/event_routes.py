@@ -741,6 +741,30 @@ def _event_ownership_maps(require_count: bool = False):
     return participants, photos
 
 
+def _event_photos_transferred(scope, event_id, owner_id):
+    """Keep admin access after a public event's photos move to another archive."""
+    from app import supabase_data
+    from app.archive_visibility import listed
+
+    if getattr(getattr(scope, "viewer", None), "is_admin", False) is not True:
+        return False
+    _, photos = scope.links
+    linked = photos.get(event_id) if photos is not None else None
+    if not linked or not all(scope.photo(pid) for pid in linked):
+        return False
+
+    # A co-owned photo is not evidence of a transfer. Check both durable
+    # IDs and their display aliases against the originating archive.
+    origins = [c for c in supabase_data.load_communities() or () if c.get("id") == owner_id]
+    if len(origins) != 1 or not listed(origins[0]):
+        return False
+    prior = supabase_data.load_photos_for_community(owner_id)
+    if prior is None:
+        return False
+    keys = {scope.aliases.get(pid, pid) for pid in linked}
+    return keys.isdisjoint(scope.aliases.get(pid, pid) for pid in prior)
+
+
 def filter_events_for_request(events, request, include_unassigned: bool = False):
     """The list and both timeline routes use the same ownership snapshot as detail."""
     return archive_scope.scope_for(request).filter_events(events, admin=include_unassigned)
@@ -1028,7 +1052,12 @@ def post(
         return Response(status_code=404)
     data["created_by"] = creator
 
-    event = create_event(data)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope() as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        event = create_event(data)
     if event and event.get("id") and event.get("created_by") == creator:
         return Div(
             P(
@@ -1058,7 +1087,12 @@ def post(event_id: str, photo_id: str, sess=None):
     if not photo_id:
         return P("Photo ID is required.", cls="text-rose-400 text-sm")
 
-    success = link_photo_to_event(event_id, photo_id)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(event_id=event_id, photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        success = link_photo_to_event(event_id, photo_id)
     if success:
         return P("Photo linked to event.", cls="text-emerald-400 text-sm")
     else:
@@ -1075,7 +1109,12 @@ def post(event_id: str, identity_id: str, role: str = "attendee", sess=None):
     if not identity_id:
         return P("Identity ID is required.", cls="text-rose-400 text-sm")
 
-    success = link_participant_to_event(event_id, identity_id, role=role)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(event_id=event_id, identities=(identity_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        success = link_participant_to_event(event_id, identity_id, role=role)
     if success:
         return P("Participant added to event.", cls="text-emerald-400 text-sm")
     else:
@@ -1089,7 +1128,12 @@ def delete(event_id: str, photo_id: str, sess=None):
     if admin_check:
         return admin_check
 
-    success = unlink_photo_from_event(event_id, photo_id)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(event_id=event_id, photos=(photo_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        success = unlink_photo_from_event(event_id, photo_id)
     if success:
         return P("Photo unlinked.", cls="text-emerald-400 text-sm")
     else:
@@ -1103,7 +1147,12 @@ def delete(event_id: str, identity_id: str, sess=None):
     if admin_check:
         return admin_check
 
-    success = unlink_participant_from_event(event_id, identity_id)
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(event_id=event_id, identities=(identity_id,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        success = unlink_participant_from_event(event_id, identity_id)
     if success:
         return P("Participant removed.", cls="text-emerald-400 text-sm")
     else:

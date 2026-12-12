@@ -38,7 +38,7 @@ def get_client():
 
 
 def get_rhodes_community_id(client):
-    result = client.table("communities").select("id").eq("slug", "rhodes").execute()
+    result = client.table("communities").select("id,privacy").eq("slug", "rhodes").execute()
     if not result.data:
         logger.error("Rhodes community not found in communities table")
         sys.exit(1)

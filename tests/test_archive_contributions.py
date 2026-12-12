@@ -2,14 +2,39 @@
 
 import pytest
 
-from tests.test_archive_contract_people import ARCHIVES, _EmptyDB, synthetic_archive
+from tests.test_archive_contract_people import A, ARCHIVES, B, SCOPES, synthetic_archive
 
 
 @pytest.fixture
 def visitor(monkeypatch, tmp_path):
     from app import main, supabase_data
 
-    client = synthetic_archive(monkeypatch, tmp_path, _EmptyDB())
+    monkeypatch.setattr("app.person_routes._comment_rate_limit", {})
+    from app.fixture_supabase import FixtureClient, FixtureQuery
+
+    db = FixtureClient(tmp_path)
+    client = synthetic_archive(monkeypatch, tmp_path, db)
+    # The synthetic registries deliberately model an alias collision. Seed
+    # both source records, exactly as held by the two raw membership maps.
+    db.store.rows("photos").extend(
+        {"photo_id": pid, "path": f"fixture-{pid}.jpg"} for ids in SCOPES.values() for pid in ids
+    )
+    communities = {row["slug"]: dict(row, privacy="public") for row in (A, B)}
+    monkeypatch.setattr(supabase_data, "get_community_by_slug", communities.get)
+    monkeypatch.setattr(main, "DATA_SOURCE", "json")
+    execute = FixtureQuery.execute
+
+    def record(q):
+        result = execute(q)
+        if q._table == "annotations" and q._op != "select":
+            assert q._op == "insert" and q._membership_guard
+            for row in result.data:
+                archive = row["data"]["community_id"]
+                assert q._membership_guard == (archive, sorted(SCOPES[archive]))
+                synced.append({row["annotation_id"]: row["data"]})
+        return result
+
+    monkeypatch.setattr(FixtureQuery, "execute", record)
     data = {"annotations": {}}
     synced = []
 
@@ -20,7 +45,11 @@ def visitor(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "get_user_from_token", login)
     monkeypatch.setattr(main, "get_oauth_url", lambda provider: "/fixture")
     monkeypatch.setattr(main, "_load_annotations", lambda: data)
-    monkeypatch.setattr(supabase_data, "sync_annotations", synced.append)
+    def record_other(delta):
+        assert all(item["type"] != "story" for item in delta.values())
+        synced.append(delta)
+
+    monkeypatch.setattr(supabase_data, "sync_annotations", record_other)
     monkeypatch.setattr("app.engagement_routes._annotations_cache", None)
     return client, data["annotations"], synced
 
@@ -87,13 +116,18 @@ def test_oauth_callback_rechecks_membership(visitor, monkeypatch):
     from app import main
 
     client, rows, synced = visitor
+    lookup = main._get_community_registry_photo_ids
     for allowed in (True, False):
         assert client.post("/c/fox-family/api/annotations/stash-and-login", data=story("b_only")).status_code == 200
         if not allowed:
             monkeypatch.setattr(main, "_get_community_registry_photo_ids", lambda *args: set())
-        assert client.post("/auth/session", data={"access_token": "fixture"}).status_code == 303
+        result = client.post("/auth/session", data={"access_token": "fixture"})
+        assert result.status_code == (303 if allowed else 404)
         assert len(rows) == 1 and len(synced) == 1
         assert next(iter(rows.values()))["community_id"] == "b-id"
+    monkeypatch.setattr(main, "_get_community_registry_photo_ids", lookup)
+    assert client.post("/auth/session", data={"access_token": "fixture"}).status_code == 303
+    assert len(rows) == len(synced) == 2
 
 
 @pytest.mark.parametrize("prefix,own,foreign", ARCHIVES)
@@ -128,3 +162,22 @@ def test_activity_scopes_before_limit_and_renders_only_approved(visitor, prefix,
     assert result.status_code == 200 and "Public caption" in result.text
     assert all(token not in result.text for token in ("Private story", "Other archive", "Under review"))
     assert 'href="/c/fox-family/"' in result.text if own == "b" else 'href="/"' in result.text
+
+
+def test_disconnected_story_fails_without_shadow_or_cache_write(monkeypatch, tmp_path):
+    from app import main, supabase_data
+    from tests.test_archive_contract_people import _EmptyDB
+
+    client = synthetic_archive(monkeypatch, tmp_path, _EmptyDB())
+    monkeypatch.setattr(main, "DATA_SOURCE", "json")
+    monkeypatch.setattr("app.person_routes._comment_rate_limit", {})
+    backing = {"annotations": {}}
+    monkeypatch.setattr(main, "_load_annotations", lambda: backing)
+    monkeypatch.setattr(supabase_data, "sync_annotations", lambda *_: pytest.fail("unguarded story sync"))
+    for target, kind in (("b_only", "photo"), ("ident-joint", "identity")):
+        response = client.post(
+            "/c/fox-family/api/annotations/submit", data=dict(story(target), target_type=kind)
+        )
+        assert response.status_code == 503 and "temporarily unavailable" in response.text
+        assert not backing["annotations"] and not (tmp_path / "annotations.json").exists()
+    client.close()

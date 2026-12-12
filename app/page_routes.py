@@ -1014,10 +1014,12 @@ def _platform_root_page(auth_enabled: bool = False, sess=None):
     scope = current_scope()
     directory_only = scope is not None and scope.mode == "scoped"
     communities = load_communities() or []
-    by_slug = {c.get("slug"): c for c in communities if c.get("slug")}
+    from app.archive_visibility import listed
+
+    by_slug = {c["slug"]: c for c in communities if listed(c) and c.get("slug")}
     if "rhodes" not in by_slug:
         rhodes = get_community_by_slug("rhodes")
-        if rhodes:
+        if listed(rhodes):
             by_slug["rhodes"] = rhodes
 
     ordered = sorted(
@@ -3704,10 +3706,15 @@ def post(photo_id: str, sess, collection: str = ""):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     previous_collection = (_main_mod.get_photo_metadata(photo_id) or {}).get("collection", "")
     updated_collection = collection.strip()
-    photo_reg.set_collection(registry_photo_id, updated_collection)
-    _main_mod.save_photo_registry(photo_reg)
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id, registry_photo_id)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_reg.set_collection(registry_photo_id, updated_collection)
+        _main_mod.save_photo_registry(photo_reg, changed_ids={registry_photo_id})
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
     _main_mod.log_user_action(
         "UPDATE_PHOTO_COLLECTION",
         photo_id=photo_id,
@@ -3739,10 +3746,15 @@ def post(photo_id: str, sess, source: str = ""):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     previous_source = (_main_mod.get_photo_metadata(photo_id) or {}).get("source", "")
     updated_source = source.strip()
-    photo_reg.set_source(registry_photo_id, updated_source)
-    _main_mod.save_photo_registry(photo_reg)
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id, registry_photo_id)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_reg.set_source(registry_photo_id, updated_source)
+        _main_mod.save_photo_registry(photo_reg, changed_ids={registry_photo_id})
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
     _main_mod.log_user_action(
         "UPDATE_PHOTO_SOURCE",
         photo_id=photo_id,
@@ -3774,10 +3786,15 @@ def post(photo_id: str, sess, source_url: str = ""):
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
     previous_source_url = (_main_mod.get_photo_metadata(photo_id) or {}).get("source_url", "")
     updated_source_url = source_url.strip()
-    photo_reg.set_source_url(registry_photo_id, updated_source_url)
-    _main_mod.save_photo_registry(photo_reg)
-    _main_mod._photo_cache = None
-    _main_mod._photo_id_aliases = None
+    from app.archive_scope import mutation_scope
+
+    with mutation_scope(photos=(photo_id, registry_photo_id)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        photo_reg.set_source_url(registry_photo_id, updated_source_url)
+        _main_mod.save_photo_registry(photo_reg, changed_ids={registry_photo_id})
+        _main_mod._photo_cache = None
+        _main_mod._photo_id_aliases = None
     _main_mod.log_user_action(
         "UPDATE_PHOTO_SOURCE_URL",
         photo_id=photo_id,
@@ -5220,8 +5237,10 @@ def get(person_id: str, submitted: str = "", name: str = "", sess=None, request=
             from app.supabase_data import get_community_by_slug, load_communities
 
             all_communities = load_communities() or []
+            from app.archive_visibility import listed
+
             for c in all_communities:
-                if c.get("slug") == community_slug:
+                if not listed(c) or c.get("slug") == community_slug:
                     continue
                 other_ids = _main_mod._get_community_identity_ids(c)
                 if other_ids and person_id in other_ids:
@@ -13283,6 +13302,12 @@ def public_photo_page(
             )
             if face_info_list
             else None,
+            Section(
+                _main_mod._photo_annotations_section(photo_id, is_admin, expanded=True),
+                cls="max-w-[900px] mx-auto px-4 sm:px-6 py-6 border-t border-slate-800",
+            )
+            if (annotation_scope := current_scope()) and annotation_scope.mode == "scoped" and annotation_scope.photo(photo_id)
+            else None,
             # AI Analysis panel (from date labels + search index)
             _main_mod._build_ai_analysis_section(photo_id, is_admin),
             # Face alignment descriptions (PRD-015 coordinate bridging)
@@ -13558,8 +13583,7 @@ def get(photo_id: str, request=None):
     )
 
 
-@rt("/api/onboarding/discover")
-def get(surnames: str = "", request=None):
+def _local_onboarding(surnames, request):
     """Return HTML fragment showing confirmed identities matching selected surnames.
 
     Public endpoint — no auth required. Used by the onboarding modal.
@@ -13667,3 +13691,67 @@ def get(surnames: str = "", request=None):
             cls="px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-500 w-full",
         ),
     )
+
+
+@rt("/api/onboarding/discover")
+def get(surnames: str = "", request=None):
+    """Offer archive browsing without reading the old modal's surname selections."""
+    from app.archive_gate import denied
+
+    # Only the gate's active snapshot has generation checks on both sides of rendering.
+    # Preserve the existing offline-only flow on the synthetic default corpus.
+    # A known community with missing membership cannot opt into it.
+    from app.supabase_data import _default_rhodes_community
+
+    snapshot = getattr(request.state, "archive_scope", None)
+    if snapshot and snapshot.mode == "open" and snapshot.community == _default_rhodes_community():
+        return _local_onboarding(surnames, request)
+    scope = current_scope()
+    if scope is None or scope.mode != "scoped":
+        return denied()
+    community = scope.community or {}
+    slug = request.state.community_slug
+    if not community.get("id") or community.get("slug") != slug or community.get("privacy") != "public":
+        return denied()
+
+    # Require a durable member with a unique registration behind its displayed photo.
+    owned = {
+        pid
+        for pid in scope.ids
+        if scope.photo(pid) and scope.rows.get(scope.aliases.get(pid, pid)) == {pid}
+    }
+    if not owned:
+        return HTMLResponse(to_xml(P("No photos are available to browse yet.")))
+
+    # Use the timeline's own document filter and year precedence. A date label
+    # alone does not guarantee that a filtered timeline will contain a photo.
+    try:
+        documents = _timeline_documents(scope)
+    except (AttributeError, TypeError):
+        return denied()  # Both destinations use the same search index.
+    decades = set()
+    for doc in documents:
+        year = doc.get("best_year_estimate") or doc.get("estimated_decade")
+        if year and type(year) is not int:
+            # The timeline compares every scoped year with the numeric bounds.
+            decades.clear()
+            break
+        if doc["photo_id"] in owned and year and 1600 <= year < 2100:
+            decades.add(year // 10 * 10)
+
+    prefix = _main_mod.community_url_prefix(slug)
+    link_style = "inline-block rounded-lg bg-slate-800 px-4 py-3 text-amber-200 hover:bg-slate-700 focus-visible:ring-2"
+    links = []
+    for decade in sorted(decades):
+        query = urlencode({"start": decade, "end": decade + 9, "context": "off"})
+        links.append(A(f"{decade}s", href=f"{prefix}/timeline?{query}", cls=link_style, rel="noreferrer"))
+    links.append(A("Browse all photos", href=f"{prefix}/photos", cls=link_style, rel="noreferrer"))
+    fragment = Nav(
+        H3("Explore this archive", cls="mb-2 text-lg font-semibold"),
+        P("Choose a decade to open the timeline. Some dates are approximate.", cls="mb-3 text-sm") if decades else None,
+        Div(*links, cls="flex flex-wrap gap-2"),
+        aria_label="Explore this archive",
+    )
+    # Keep ordinary fetch and HTMX responses identical. The page shell would
+    # reproduce legacy query parameters in metadata.
+    return HTMLResponse(to_xml(fragment))

@@ -26,6 +26,18 @@ logger = logging.getLogger(__name__)
 # width/height are strongly recommended but not required (set during face detection).
 REQUIRED_PHOTO_FIELDS = ["path", "collection"]
 
+# Text fields accepted by the scoped metadata form, including date provenance.
+PHOTO_TEXT_FIELDS = (
+    "caption",
+    "back_transcription",
+    "date_taken",
+    "date_taken_source",
+    "location",
+    "occasion",
+    "donor",
+    "notes",
+)
+
 
 def validate_photo_entry(photo_id: str, entry: dict) -> None:
     """Raise ValueError if a photo entry is missing required fields.
@@ -52,6 +64,38 @@ class PhotoRegistry:
         self._face_to_photo: dict[str, str] = {}
         self._filename_to_photo_id: dict[str, str] = {}  # basename -> photo_id
         self._sha256_to_photo_id: dict[str, str] = {}  # SHA256(basename)[:16] -> photo_id
+
+        # Keep edit bookkeeping out of the serialized rows. A second snapshot
+        # can legitimately contain older values for every field except its edit.
+        self._stored_photo_ids: set[str] = set()
+        self._metadata_before: dict[str, dict[str, tuple]] = {}
+
+    def _edit_field(self, photo_id: str, key: str, value) -> None:
+        row = self._photos[photo_id]
+        before = self._metadata_before.setdefault(photo_id, {})
+        before.setdefault(key, (key in row, row.get(key)))
+        row[key] = value
+
+    def metadata_patch(self, photo_id: str) -> dict:
+        """Only explicit edits, plus the required path on a first registration."""
+        row = self._photos[photo_id]
+        fields = {key: row[key] for key in self._metadata_before.get(photo_id, ())}
+        if photo_id not in self._stored_photo_ids:
+            fields["path"] = row["path"]
+        return fields
+
+    def finish_metadata_edits(self, photo_ids, *, committed: bool) -> None:
+        """Consume only the selection. Restore failed edits before another save can replay them."""
+        for pid in photo_ids:
+            before = self._metadata_before.pop(pid, {})
+            if committed:
+                self._stored_photo_ids.add(pid)
+                continue
+            for key, (present, old) in before.items():
+                if present:
+                    self._photos[pid][key] = old
+                else:
+                    self._photos[pid].pop(key, None)
 
     def register_photo(self, photo_id: str, path: str, source: str = "", collection: str = "") -> None:
         """Register a photo without any faces (e.g., documents, buildings, far-away groups)."""
@@ -96,7 +140,7 @@ class PhotoRegistry:
             source: Provenance/origin label
         """
         if photo_id in self._photos:
-            self._photos[photo_id]["source"] = source
+            self._edit_field(photo_id, "source", source)
 
     def get_source(self, photo_id: str) -> str:
         """
@@ -124,7 +168,7 @@ class PhotoRegistry:
             collection: Classification label
         """
         if photo_id in self._photos:
-            self._photos[photo_id]["collection"] = collection
+            self._edit_field(photo_id, "collection", collection)
 
     def get_collection(self, photo_id: str) -> str:
         """
@@ -149,7 +193,7 @@ class PhotoRegistry:
             source_url: URL where the photo was found
         """
         if photo_id in self._photos:
-            self._photos[photo_id]["source_url"] = source_url
+            self._edit_field(photo_id, "source_url", source_url)
 
     def get_source_url(self, photo_id: str) -> str:
         """
@@ -278,20 +322,13 @@ class PhotoRegistry:
             return False
 
         valid_keys = {
-            "date_taken",
-            "date_taken_source",
+            *PHOTO_TEXT_FIELDS,
+            "back_image",
             "exif_datetime",
             "exif_datetime_tag",
             "date_estimate",
-            "location",
-            "caption",
-            "occasion",
             "photographer",
-            "donor",
-            "notes",
             "camera",
-            "back_image",
-            "back_transcription",
             "transform",
             "back_transform",
             "uploaded_by",
@@ -306,7 +343,7 @@ class PhotoRegistry:
         }
         for key, value in metadata.items():
             if key in valid_keys:
-                self._photos[photo_id][key] = value
+                self._edit_field(photo_id, key, value)
         return True
 
     def get_metadata(self, photo_id: str) -> dict:
@@ -377,6 +414,7 @@ class PhotoRegistry:
 
         with open(path, "w") as f:
             json.dump(data, f, indent=2)
+        self.finish_metadata_edits(self._photos, committed=True)
 
         logger.info(f"PhotoRegistry saved to {path} ({len(self._photos)} photos, {len(self._face_to_photo)} faces)")
 
@@ -406,15 +444,10 @@ class PhotoRegistry:
             page_size = 1000
             offset = 0
             while True:
-                result = (
-                    client.table("photos")
-                    .select(
-                        "photo_id, path, source, collection, source_url, "
-                        "width, height, upload_date, uploaded_by, job_id, created_at, updated_at"
-                    )
-                    .range(offset, offset + page_size - 1)
-                    .execute()
-                )
+                # Older schemas may lack optional text columns. Read the row
+                # as deployed, then project only known fields below. A write
+                # naming a missing column must still fail at the database.
+                result = client.table("photos").select("*").range(offset, offset + page_size - 1).execute()
                 if not result.data:
                     break
                 all_photos.extend(result.data)
@@ -458,6 +491,9 @@ class PhotoRegistry:
                     "collection": row.get("collection", ""),
                     "source_url": row.get("source_url", ""),
                 }
+                for key in (*PHOTO_TEXT_FIELDS, "back_image"):
+                    if row.get(key) is not None:
+                        entry[key] = row[key]
                 # Preserve dimension and metadata fields
                 if row.get("width") is not None:
                     entry["width"] = row["width"]
@@ -475,6 +511,7 @@ class PhotoRegistry:
                     entry["updated_at"] = row["updated_at"]
                 registry._photos[photo_id] = entry
 
+            registry._stored_photo_ids.update(registry._photos)
             registry._face_to_photo = face_to_photo
 
             # Pre-build filename index for cross-ID resolution (inbox vs SHA256)
@@ -535,6 +572,7 @@ class PhotoRegistry:
                 registry._photos[photo_id] = entry
 
             # Restore face_to_photo mapping
+            registry._stored_photo_ids.update(registry._photos)
             registry._face_to_photo = data["face_to_photo"]
         except KeyError as e:
             logger.error(f"PhotoRegistry: missing required key {e} in {path}")

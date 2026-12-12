@@ -41,7 +41,7 @@ def get_client():
 
 def get_rhodes_community_id(sb):
     """Get the Rhodes community ID from Supabase."""
-    resp = sb.table("communities").select("id").eq("slug", "rhodes").execute()
+    resp = sb.table("communities").select("id,privacy").eq("slug", "rhodes").execute()
     if resp.data:
         return resp.data[0]["id"]
     print("ERROR: Rhodes community not found in Supabase")
@@ -125,7 +125,7 @@ def main():
     sb = get_client()
 
     # Get both community IDs
-    resp = sb.table("communities").select("id,slug").execute()
+    resp = sb.table("communities").select("id,slug,privacy").execute()
     community_map = {row["slug"]: row["id"] for row in resp.data}
     rhodes_id = community_map.get("rhodes")
     fox_id = community_map.get("fox-family")

@@ -140,40 +140,131 @@ def sync_identity_overrides(identities_dict):
 # =========================================================================
 
 
+def _annotation_row(ann_id, ann):
+    return {
+        "annotation_id": ann_id,
+        "identity_id": ann.get("target_id") if ann.get("target_type") == "identity" else None,
+        "photo_id": ann.get("target_id") if ann.get("target_type") == "photo" else None,
+        "type": ann.get("type"),
+        "status": ann.get("status", "pending"),
+        "data": ann,
+        "updated_at": ann.get("reviewed_at") or ann.get("submitted_at"),
+    }
+
+
+def _annotation_data(row):
+    """Reject conflicting columns before the JSON reaches any annotation reader."""
+    if not isinstance(row, dict) or not isinstance(row.get("data"), dict) or not row["data"]:
+        return None
+    data = row["data"]
+    # Legacy approval updates populated only the status column. A modern
+    # archive-qualified table row requires agreement in both representations.
+    if "status" not in data and "status" in row and not {"community_id", "community_slug"}.intersection(row):
+        data = {**data, "status": row["status"]}
+    key = row.get("annotation_id")
+    if not isinstance(key, str) or not key.strip() or data.get("annotation_id", key) != key:
+        return None
+    for field in ("status", "type", "target_id", "target_type", "community_id", "community_slug"):
+        if field in row:
+            value = row[field]
+            if not isinstance(value, str) or not value.strip() or data.get(field) != value:
+                return None
+    for field in ("community_id", "community_slug"):
+        if field in data and (not isinstance(data[field], str) or not data[field].strip()):
+            return None
+    if "community_slug" in data and "community_id" not in data:
+        return None
+
+    # Old key/JSON projections predate archive slugs. A partial or NULL
+    # table target must never take this compatibility path.
+    if row.keys() <= {"annotation_id", "data", "status"} and not any(
+        field in data for field in ("community_slug", "identity_id", "photo_id")
+    ):
+        return data
+    target = data.get("target_id")
+    if not isinstance(target, str) or not target.strip() or data.get("target_type") not in ("identity", "photo"):
+        return None
+    if "status" not in row or "type" not in row:
+        return None
+    for kind in ("identity", "photo"):
+        field = kind + "_id"
+        expected = target if kind == data["target_type"] else None
+        if row.get(field) != expected or data.get(field, expected) != expected:
+            return None
+    return data
+
+
+def _confirmed_annotation(result, expected):
+    """Check the complete returned proposal, including the unused NULL target."""
+    saved = getattr(result, "data", None)
+    if getattr(result, "error", None) or not isinstance(saved, list) or len(saved) != 1:
+        return False
+    fields = ("annotation_id", "identity_id", "photo_id", "type", "status")
+    return _annotation_data(saved[0]) == expected["data"] and all(
+        k in saved[0] and saved[0][k] == expected[k] for k in fields
+    )
+
+
+def save_pending_annotation(ann, previous=None):
+    """Write one pending row. Confirmations cannot recreate or reopen a reviewed proposal."""
+    from copy import deepcopy
+
+    sb = get_supabase_client()
+    if not sb or ann.get("status") not in ("pending", "pending_unverified"):
+        return False
+    key = ann["annotation_id"]
+    row = _annotation_row(key, ann)
+    if not ann.get("community_id") or not ann.get("community_slug") or _annotation_data(row) is None:
+        return False
+    if previous is None:
+        result = (
+            sb.table("annotations")
+            .upsert([deepcopy(row)], on_conflict="annotation_id", ignore_duplicates=True)
+            .execute()
+        )
+    else:
+        current = sb.table("annotations").select("*").eq("annotation_id", key).execute()
+        if not _confirmed_annotation(current, _annotation_row(key, previous)):
+            return False
+        if previous == ann:
+            return True
+        confirmations = ann.get("confirmations")
+        if not confirmations or confirmations[:-1] != previous.get("confirmations", []):
+            return False
+        if {**previous, "confirmations": confirmations} != ann:
+            return False
+        # Pin the observed version and both target columns. Never send the
+        # contributor's text or email as a PostgREST URL filter.
+        stored = current.data[0]
+        change = {"data": deepcopy(ann), "updated_at": confirmations[-1]["timestamp"]}
+        query = sb.table("annotations").update(change)
+        fields = ("annotation_id", "status", "type", "identity_id", "photo_id", "updated_at")
+        for field in (*fields, "community_id", "community_slug"):
+            if field in stored:
+                value = stored[field]
+                query = query.is_(field, "null") if value is None else query.eq(field, value)
+        result = query.execute()
+    return _confirmed_annotation(result, row)
+
+
 def sync_annotations(annotations_dict):
-    """Upsert all annotations to Supabase.
-
-    Called after every _save_annotations(). Syncs the full annotations dict.
-
-    Args:
-        annotations_dict: dict of {annotation_id: annotation_data}
-    """
+    """Best-effort sync for the existing snapshot and local JSON callers."""
     sb = get_supabase_client()
     if not sb:
         return
 
-    rows = []
-    for ann_id, ann in annotations_dict.items():
-        rows.append(
-            {
-                "annotation_id": ann_id,
-                "identity_id": ann.get("target_id") if ann.get("target_type") == "identity" else None,
-                "photo_id": ann.get("target_id") if ann.get("target_type") == "photo" else None,
-                "type": ann.get("type"),
-                "status": ann.get("status", "pending"),
-                "data": ann,
-                "updated_at": ann.get("reviewed_at") or ann.get("submitted_at"),
-            }
-        )
-
+    rows = [_annotation_row(key, ann) for key, ann in annotations_dict.items()]
     if not rows:
         return
 
     try:
-        sb.table("annotations").upsert(rows).execute()
+        result = sb.table("annotations").upsert(rows).execute()
+        if len(rows) == 1 and "community_id" in rows[0]["data"]:
+            return _confirmed_annotation(result, rows[0])
         logger.debug(f"Synced {len(rows)} annotations to Supabase")
-    except Exception as e:
-        logger.warning(f"Supabase annotation sync failed (degraded mode): {e}")
+    except Exception:
+        logger.warning("Supabase annotation sync failed (degraded mode)")
+        return False
 
 
 # =========================================================================
@@ -297,7 +388,8 @@ def sync_from_supabase_on_startup(data_path):
 
     # --- Sync annotations ---
     try:
-        result = sb.table("annotations").select("annotation_id, data").execute()
+        # Include physical provenance columns if present in this schema.
+        result = sb.table("annotations").select("*").execute()
         if result.data:
             ann_path = data_path / "annotations.json"
             ann_data = {"schema_version": 1, "annotations": {}}
@@ -306,7 +398,9 @@ def sync_from_supabase_on_startup(data_path):
                     ann_data = json.load(f)
 
             for row in result.data:
-                ann_data.setdefault("annotations", {})[row["annotation_id"]] = row["data"]
+                data = _annotation_data(row)
+                if data is not None:
+                    ann_data.setdefault("annotations", {})[row["annotation_id"]] = data
 
             tmp_path = ann_path.with_suffix(".tmp")
             with open(tmp_path, "w") as f:
@@ -743,6 +837,74 @@ def shadow_write_identity(identity_data: dict, strict: bool = False) -> None:
             raise
 
 
+def _confirm_photo_edits(result, expected):
+    """Require the returned rows to acknowledge the requested IDs and values."""
+    rows = result.data
+    if not isinstance(rows, list) or len(rows) != len(expected):
+        raise RuntimeError("Incomplete photo metadata write")
+    actual = {row["photo_id"]: row for row in rows}
+    if actual.keys() != expected.keys() or any(
+        key not in actual[pid] or actual[pid][key] != value
+        for pid, fields in expected.items()
+        for key, value in fields.items()
+    ):
+        raise RuntimeError("Photo metadata write did not match the requested edits")
+
+
+def write_photo_metadata_batch(changes: dict[str, dict]) -> None:
+    """Patch stored rows by key. Only a new registration supplies an insert path."""
+    from core.photo_registry import PHOTO_TEXT_FIELDS
+
+    allowed = {"collection", "source", "source_url", "back_image", *PHOTO_TEXT_FIELDS}
+    updates, registrations = {}, {}
+    for pid, fields in changes.items():
+        if fields.keys() - allowed - {"path"}:
+            raise ValueError("Unsupported photo metadata field")
+        if "path" in fields:
+            if not fields["path"]:
+                raise ValueError("Missing photo path")
+            registrations.setdefault(tuple(sorted(fields)), []).append({"photo_id": pid, **fields})
+        elif fields:
+            # Bulk edits with the same values can share one filtered UPDATE.
+            updates.setdefault(tuple(sorted(fields.items())), []).append(pid)
+
+    client = get_supabase_client()
+    if not client:
+        raise ConnectionError("Supabase client not available for photo metadata write")
+
+    for items, ids in updates.items():
+        patch = dict(items)
+        for start in range(0, len(ids), 100):
+            batch = ids[start : start + 100]
+            columns = ", ".join(["photo_id", "updated_at", *patch])
+            existing = client.table("photos").select(columns).in_("photo_id", batch).execute().data
+            if not isinstance(existing, list) or len(existing) != len(batch) or {
+                row.get("photo_id") for row in existing
+            } != set(batch):
+                raise RuntimeError("Incomplete photo metadata snapshot")
+            for row in existing:
+                pid = row["photo_id"]
+                query = client.table("photos").update(patch).eq("photo_id", pid)
+                # Compare the timestamp plus edited columns in case two writes share a timestamp.
+                for key in ("updated_at", *patch):
+                    if key not in row:
+                        raise RuntimeError("Missing photo metadata comparison field")
+                    query = query.is_(key, "null") if row[key] is None else query.eq(key, row[key])
+                _confirm_photo_edits(query.execute(), {pid: patch})
+
+    if registrations:
+        table = client.table("photos")
+        for rows in registrations.values():
+            for start in range(0, len(rows), 100):
+                batch = rows[start : start + 100]
+                result = table.upsert(batch).execute()
+                if not result.data:
+                    raise RuntimeError("Photo registration was not acknowledged")
+                # Text edits require a full representation even on first registration.
+                if isinstance(result.data, list) or any(key in batch[0] for key in PHOTO_TEXT_FIELDS):
+                    _confirm_photo_edits(result, {row["photo_id"]: row for row in batch})
+
+
 def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> int:
     """Shadow-write a batch of photos to Supabase. Returns count written.
 
@@ -827,6 +989,53 @@ def shadow_write_photo_faces_batch(photos_with_faces: list[dict], strict: bool =
             if strict:
                 raise
     return written
+
+
+def write_scoped_identity(identity_id, edit, *, initial=None):
+    """Commit one archive edit. A lost comparison must never fall through to an upsert."""
+    from core.registry import IDENTITY_METADATA_FIELDS, IDENTITY_ROW_COLUMNS, project_identity_metadata
+
+    client = get_supabase_client()
+    if not client:
+        raise ConnectionError("Identity storage unavailable")
+    rows = (
+        client.table("identities")
+        .select(", ".join(IDENTITY_ROW_COLUMNS))
+        .eq("identity_id", identity_id)
+        .execute()
+        .data
+    )
+    if not isinstance(rows, list) or len(rows) > 1:
+        raise RuntimeError("Invalid identity lookup")
+    if rows:
+        stored = rows[0]
+        if stored.get("identity_id") != identity_id:
+            raise RuntimeError("Unexpected identity result")
+        patch = edit.changes(stored)
+        if patch:
+            query = client.table("identities").update(patch).eq("identity_id", identity_id)
+            # Older writers may change updated_at without incrementing version_id.
+            for key in ("version_id", "updated_at", "merged_into"):
+                value = stored.get(key)
+                query = query.is_(key, "null") if value is None else query.eq(key, value)
+            rows = query.execute().data
+    elif initial is not None:
+        # First persistence of an in-memory identity. A concurrent insert must
+        # fail on the primary key, never replace the newly existing row.
+        seed = {key: initial[key] for key in IDENTITY_ROW_COLUMNS if key in initial}
+        seed["identity_id"] = identity_id
+        metadata = dict(initial.get("metadata") or {})
+        for key in IDENTITY_METADATA_FIELDS.union({"notes"}).intersection(initial):
+            metadata[key] = initial[key]
+        seed["metadata"] = metadata
+        rows = client.table("identities").insert([{**seed, **edit.changes(seed)}]).execute().data
+    if not rows or len(rows) != 1 or rows[0].get("identity_id") != identity_id:
+        raise RuntimeError("Identity changed during save")
+    row = {key: rows[0][key] for key in IDENTITY_ROW_COLUMNS if key in rows[0]}
+    for key in ("anchor_ids", "candidate_ids", "negative_ids"):
+        row[key] = _ensure_list_for_supabase(row.get(key))
+    project_identity_metadata(row)
+    return row
 
 
 def shadow_write_identities_batch(identities_list: list[dict], strict: bool = False) -> int:
@@ -1497,9 +1706,11 @@ def load_annotations_from_supabase() -> dict | None:
         page_size = 1000
         offset = 0
         while True:
-            result = (
-                sb.table("annotations").select("annotation_id, data").range(offset, offset + page_size - 1).execute()
-            )
+            # Community columns are optional in the table, mandatory to
+            # reconcile when present. Only validated data leaves the adapter.
+            result = sb.table("annotations").select("*").range(offset, offset + page_size - 1).execute()
+            if not isinstance(result.data, list):
+                return None
             if not result.data:
                 break
             all_rows.extend(result.data)
@@ -1509,13 +1720,14 @@ def load_annotations_from_supabase() -> dict | None:
 
         annotations = {}
         for row in all_rows:
-            if row.get("data"):
-                annotations[row["annotation_id"]] = row["data"]
+            data = _annotation_data(row)
+            if data is not None:
+                annotations[row["annotation_id"]] = data
 
         logger.info(f"Loaded {len(annotations)} annotations from Supabase")
         return {"schema_version": 1, "annotations": annotations}
-    except _SUPABASE_ERRORS as e:
-        logger.warning(f"Supabase annotations load failed: {e}")
+    except _SUPABASE_ERRORS:
+        logger.warning("Supabase annotations load failed")
         return None
 
 
@@ -1590,6 +1802,24 @@ def _default_rhodes_community() -> dict:
     }
 
 
+def _community_row(client, row: dict) -> dict | None:
+    """Only local fixture rows may inherit the public schema default.
+
+    Normalize the decoded response before any caller can apply a missing-key
+    default. An omitted database column has the same deny-by-default meaning
+    as an explicit NULL. Preserve every explicit value for the access check.
+    """
+    if not isinstance(row, dict):
+        return None
+    if "privacy" not in row:
+        if getattr(client, "is_fixture", False) is True:
+            row["privacy"] = "public"
+        else:
+            logger.warning("Community response omitted privacy")
+            row["privacy"] = None
+    return row
+
+
 def load_communities() -> list | None:
     """Load all communities from Supabase. Returns list of dicts or None."""
     sb = get_supabase_client()
@@ -1598,7 +1828,10 @@ def load_communities() -> list | None:
 
     try:
         result = sb.table("communities").select("*").order("created_at").execute()
-        return result.data or []
+        if not isinstance(result.data, list):
+            return None
+        rows = [_community_row(sb, row) for row in result.data]
+        return rows if all(row is not None for row in rows) else None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase communities load failed: {e}")
         return None
@@ -1610,45 +1843,36 @@ def get_community_by_slug(slug: str) -> dict | None:
 
     global _community_cache, _community_cache_ts
 
-    now = time.time()
-    if now - _community_cache_ts < _COMMUNITY_CACHE_TTL and slug in _community_cache:
-        return _community_cache[slug]
-
     sb = get_supabase_client()
     if not sb:
-        if slug == "rhodes":
-            community = _default_rhodes_community()
-            _community_cache[slug] = community
-            _community_cache_ts = now
-            return community
-        # Only cache a non-rhodes miss when Supabase is genuinely UNCONFIGURED
-        # (local dev). If it is configured but the client is transiently
-        # unavailable (init failure), do NOT cache None — that would take a real
-        # archive offline for the full TTL (Fable fix-audit P2-2, Lesson 151).
-        import os as _os
+        from app.archive_scope import database_required
 
-        if not _os.getenv("SUPABASE_URL"):
-            _community_cache[slug] = None
-            _community_cache_ts = now
-        return None
+        # Never publish the synthetic default into the database lookup cache.
+        return _default_rhodes_community() if slug == "rhodes" and not database_required() else None
 
+    now = time.time()
+    if now - _community_cache_ts < _COMMUNITY_CACHE_TTL and slug in _community_cache:
+        cached = _community_cache[slug]
+        if not isinstance(cached, dict) or "privacy" not in cached:
+            return None
+        # A previously public row is never evidence of present visibility.
+        # Refresh successful lookups, retaining the negative-cache behavior.
+
+    # A later refresh of another slug advances the shared cache timestamp.
+    # It must not revive an expired row after a failed or incomplete read.
+    _community_cache.pop(slug, None)
     try:
         result = sb.table("communities").select("*").eq("slug", slug).limit(1).execute()
-        if result.data:
-            community = result.data[0]
-            _community_cache[slug] = community
-            _community_cache_ts = now
-            return community
-        _community_cache[slug] = None
+        if not isinstance(result.data, list):
+            return None
+        row = _community_row(sb, result.data[0]) if result.data else None
+        if result.data and (row is None or row["privacy"] is None):
+            return row  # Retry unknown privacy on the next lookup.
+        _community_cache[slug] = row
         _community_cache_ts = now
-        return None
+        return row
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase community lookup failed for '{slug}': {e}")
-        if slug == "rhodes":
-            community = _default_rhodes_community()
-            _community_cache[slug] = community
-            _community_cache_ts = now
-            return community
         return None
 
 
@@ -1735,7 +1959,7 @@ def create_community(data: dict) -> dict | None:
         if result.data:
             logger.info(f"Created community: {data.get('slug')}")
             _invalidate_community_cache()
-            return result.data[0]
+            return _community_row(sb, result.data[0])
         return None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase community create failed: {e}")
@@ -1760,7 +1984,7 @@ def create_personal_archive(user_id: str, email: str) -> dict | None:
         # Idempotency check
         existing = sb.table("communities").select("*").eq("owner_id", user_id).eq("is_personal", True).execute()
         if existing.data:
-            return existing.data[0]
+            return _community_row(sb, existing.data[0])
 
         # Create personal archive
         result = (
@@ -1783,7 +2007,7 @@ def create_personal_archive(user_id: str, email: str) -> dict | None:
 
         if result.data:
             _invalidate_community_cache()
-            return result.data[0]
+            return _community_row(sb, result.data[0])
         return None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Failed to create personal archive for {email}: {e}")
@@ -1801,7 +2025,7 @@ def update_community(community_id: str, data: dict) -> dict | None:
         if result.data:
             logger.info(f"Updated community: {community_id}")
             _invalidate_community_cache()
-            return result.data[0]
+            return _community_row(sb, result.data[0])
         return None
     except _SUPABASE_ERRORS as e:
         logger.warning(f"Supabase community update failed: {e}")

@@ -1,6 +1,9 @@
 GET	/activity	SCOPED_LIST	tests/test_archive_contributions.py::test_activity_scopes_before_limit_and_renders_only_approved
 GET	/api/estimate/photos	SCOPED_LIST	tests/test_archive_tools.py::test_estimate_browse_and_detail
+GET	/api/identity/{identity_id}/neighbors/close	GATED	tests/test_archive_dismiss.py::test_owned_panel_can_be_dismissed
+GET	/api/identity/{identity_id}/rejected/close	GATED	tests/test_archive_dismiss.py::test_owned_panel_can_be_dismissed
 GET	/api/notifications/count	SCOPED_LIST	tests/test_archive_account.py::test_only_account_and_archive_notifications_and_badges
+GET	/api/onboarding/discover	SCOPED_LIST	tests/test_archive_discovery.py::test_discovery_links_open_only_local_photos
 GET	/api/tree/data	SCOPED_LIST	tests/test_archive_tree_map.py::test_tree_shell_and_scoped_queries
 GET	/api/tree/expand	SCOPED_LIST	tests/test_archive_tree_map.py::test_tree_shell_and_scoped_queries
 GET	/api/tree/search	SCOPED_LIST	tests/test_archive_tree_map.py::test_tree_shell_and_scoped_queries
@@ -19,3 +22,6 @@ POST	/api/annotations/guest-submit	MUTATION	tests/test_archive_contributions.py:
 POST	/api/annotations/login-and-submit	MUTATION	tests/test_archive_contributions.py::test_pending_rechecks_the_original_archive_on_login
 POST	/api/annotations/stash-and-login	MUTATION	tests/test_archive_contributions.py::test_pending_rechecks_the_original_archive_on_login
 POST	/api/annotations/submit	MUTATION	tests/test_archive_contributions.py::test_pending_only
+POST	/api/notifications/mark-all-read	MUTATION	tests/test_archive_read_receipts.py::test_http_mark_all_filters_before_paging_and_writing
+POST	/api/notifications/{notification_id}/read	MUTATION	tests/test_archive_read_receipts.py::test_http_one_is_idempotent_and_keeps_links_and_badges_local
+POST	/api/person/{person_id}/comment	MUTATION	tests/test_archive_stories.py::test_guest_story_requires_an_owned_public_target

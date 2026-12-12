@@ -12,11 +12,20 @@ from tests.test_archive_contract_events import _EventDB, _Query
 from tests.test_archive_contract_people import ARCHIVES, synthetic_archive
 
 
+class _AccountDB(_EventDB):
+    def table(self, table):
+        query = super().table(table)
+        if table == "annotations":
+            # Model the status column on legacy fixture rows, retaining explicit overrides.
+            query.rows = [dict({"status": row["data"].get("status")}, **row) for row in query.rows]
+        return query
+
+
 @pytest.fixture
 def account(monkeypatch, tmp_path):
     from app import auth, engagement_routes, main, notification_routes
 
-    db = _EventDB()
+    db = _AccountDB()
     db.rows.update(notifications=[], annotations=[])
     client = synthetic_archive(monkeypatch, tmp_path, db)
     user = auth.User(id="viewer", email="viewer@example.test")

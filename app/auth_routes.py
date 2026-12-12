@@ -698,11 +698,21 @@ async def post(access_token: str = "", request=None, sess=None):
     if not access_token:
         return RedirectResponse("/login?error=no_token", status_code=303)
 
+    if "pending_annotation" in sess:
+        # This public callback can also perform an archive write.
+        from app.archive_gate import _same_origin, denied
+
+        if not _same_origin(request):
+            return denied()
+
     user, error = await _main_mod.get_user_from_token(access_token)
-    if user:
-        sess["auth"] = user
-        # Submit any pending annotation stashed before OAuth login
-        _main_mod._submit_pending_annotation(sess, user, request=request)
+    if user and not error:
+        if "pending_annotation" in sess:
+            failure = _main_mod._submit_pending_annotation(sess, user, request=request)
+            if failure is not None:
+                return failure
+        else:
+            sess["auth"] = user
         # Redirect to saved return URL or default community
         return_to = sess.pop("login_return_to", "/c/rhodes/")
         return RedirectResponse(return_to, status_code=303)
