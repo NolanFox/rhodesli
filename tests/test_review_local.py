@@ -557,3 +557,21 @@ def test_face_action_scope_and_history(located):
     assert "History (4)" in first_html and "Revised" in first_html
     assert "History (" not in second_html and second["labels"][0] in second_html
     assert b'class="card"' not in request(s, "/?q=revised", cookie)[1]
+
+
+def test_same_confirmed_person_on_two_faces_is_flagged(album):
+    album[1]["p"]["face_ids"] = ["p1", "p2"]
+    album[2]["id1"]["anchor_ids"] = ["p1", "p2"]
+    _, r = album[0]()
+    assert "repeat" in r["p"]["flags"]
+    assert "repeat" not in r["q"]["flags"] and "repeat" not in r["r"]["flags"]
+
+
+def test_repeat_ignores_candidates_placeholders_and_merged(album):
+    album[1]["q"]["face_ids"] = ["q1", "q2"]
+    album[2]["id2"]["anchor_ids"] = ["q1", "q2"]  # INBOX placeholder: not a human label
+    album[1]["r"]["face_ids"] = ["r1", "r2"]
+    album[2]["id1"]["candidate_ids"] = ["r1", "r2"]  # machine-proposed candidates
+    _, r = album[0]()
+    assert "repeat" not in r["q"]["flags"] and "repeat" not in r["r"]["flags"]
+    assert "repeat" not in r["p"]["flags"]

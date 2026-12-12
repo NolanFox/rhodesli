@@ -27,6 +27,7 @@ FLAGS = {
     "correction": "Prior human action",
     "unknown": "Unlabelled faces or photo",
     "overlap": "Multiple active identity links",
+    "repeat": "Same confirmed person on several faces",
 }
 MIRRORS = (
     "data/photo_index.json",
@@ -221,6 +222,7 @@ def index_evidence(identities, audit, annotations):
 def add_faces(row, photo, links):
     boxes = photo.get("face_boxes", {})
     targets = {row["id"]}
+    confirmed = defaultdict(set)
     for i, fid in enumerate(photo["face_ids"]):
         targets.add(fid)
         box = boxes.get(fid) if isinstance(boxes, dict) else boxes[i] if i < len(boxes) else None
@@ -251,11 +253,17 @@ def add_faces(row, photo, links):
             )
             face["labels"].append(key)
             face["named"] |= not (placeholder or candidate)
+            if state == "CONFIRMED" and not (placeholder or candidate) and not identity.get("merged_into"):
+                confirmed[iid].add(fid)
         row["faces"].append(face)
     if not row["faces"] or any(not f["named"] for f in row["faces"]):
         row["flags"].append("unknown")
     if any(len(f["labels"]) > 1 for f in row["faces"]):
         row["flags"].append("overlap")
+    # One person labelled on two faces of one picture: a mislabel, or a page/collage
+    # holding two pictures. Existing labels only; no face comparison.
+    if any(len(faces) > 1 for faces in confirmed.values()):
+        row["flags"].append("repeat")
     return targets
 
 

@@ -63,7 +63,7 @@ def grid(manifest, rows, events, order, flag, ids, text="", name=""):
 
     flags = {
         "": "All photos",
-        **{k: f"{v} ({manifest['counts']['flags'][k]})" for k, v in FLAGS.items()},
+        **{k: f"{v} ({manifest['counts']['flags'].get(k, 0)})" for k, v in FLAGS.items()},
         "pending": "No active decisions",
         "reviewed": "With decisions",
     }
