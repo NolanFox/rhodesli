@@ -175,3 +175,31 @@ def test_no_class_and_secondary_reader_cannot_change_decision(monkeypatch):
     assert report["primary"]["S"]["capture"]["bootstrap95"] is None
     assert report["sensitivity_only"]["S"]["capture"]["value"] == 0
     assert score.agreement(rows, all_photos, all_photos)["kappa"] is None
+
+
+@pytest.mark.parametrize("high,low,verdict", [
+    (14, 0, "UNDERPOWERED"),
+    (15, 0, "REJECT"),
+    (16, 0, "ADOPT"),
+    (15, 1, "REJECT"),
+])
+def test_perfect_sample_can_fail_support_or_effective_precision_bound(high, low, verdict):
+    """A zero-width bootstrap at 100% cannot replace the weighted Wilson bound."""
+    rows, _ = synthetic()
+    left = {"high": high, "low": low}
+    held = [r for r in rows if r["group"] == "held"]
+    truth = {}
+    for row in held:
+        h = row["stratum"]
+        is_document = left[h] > 0
+        left[h] -= int(is_document)
+        row["S"] = float(is_document)
+        truth[row["id"]] = DOC if is_document else PHOTO
+    report = stats.rates(held, truth, {"T": 41, "S": 40}, bootstrap=True)
+    precision = report["S"]["precision"]
+    assert precision["bootstrap95"] == [1, 1]
+    assert precision["effective_n"] == pytest.approx((high + 3 * low) ** 2 / (high + 9 * low))
+    result = stats.decision(report, True)
+    assert result["verdict"] == verdict
+    if verdict == "REJECT":
+        assert result["gates"] == dict(precision=False, photo_false_diversion=True, capture=True, capture_gain=True)
