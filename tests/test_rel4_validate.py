@@ -93,8 +93,22 @@ def test_explicit_version_cannot_fall_back_to_unversioned(name, make, version):
         (IDENTITIES, {"identities": {}, "history": []}),
     ],
 )
-def test_unversioned_wrappers_still_supported(name, payload):
-    assert validate_member(name, _pack(payload)) is None
+def test_unversioned_wrappers_still_supported_now_rejected(name, payload, tmp_path):
+    from scripts import restore_from_r2 as restore
+    from tests.test_rel3_restore import DAY, Snapshot
+
+    previous = {INDEX: _pack(_index()), IDENTITIES: _pack(_identities())}
+    for filename, data in previous.items():
+        (tmp_path / filename).write_bytes(data)
+    with pytest.raises(ValueError, match="Invalid backup member"):
+        validate_member(name, _pack(payload))
+
+    snapshot = Snapshot(DAY, {name: _pack(payload)})
+    report = restore.RestoreReport(DAY)
+    restore._restore_snapshot(snapshot, "fixture", report, tmp_path, allow_unverified=False)
+    assert report.status == "failed" and report.verification == "none"
+    assert report.restored_verified == report.restored_unverified == 0
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == previous
 
 
 @pytest.mark.parametrize(

@@ -707,11 +707,15 @@ def test_bad_payload_cannot_destroy_history(bucket, tmp_path, name):
     assert (result["pruned"], bucket.files("2000-01-01") == OLD, n, read(dest) == OLD) == (0, True, 0, True)
 
 
-def test_only_historical_empty_map_accepted(bucket, tmp_path):
+def test_only_historical_empty_map_accepted_now_rejected(bucket, tmp_path):
     historical = {INDEX: b"{}"}
     bucket.seed(DAY, historical)
     bucket.seed(GEN, {**NEW, **historical})
-    dest = tmp_path / "dest"
-    assert restore.restore_backup(bucket, "test", DAY, dest) == 1 and read(dest) == historical
-    assert restore.restore_backup(bucket, "test", GEN, dest) == 0 and read(dest) == historical
+    dest = fill(tmp_path / "dest", OLD)
+    for generation in (DAY, GEN):
+        report = restore.RestoreReport(generation)
+        restore._restore_snapshot(bucket, "test", report, dest, allow_unverified=False)
+        assert report.status == "failed" and report.verification == "none"
+        assert report.restored_verified == report.restored_unverified == 0
+        assert read(dest) == OLD
 

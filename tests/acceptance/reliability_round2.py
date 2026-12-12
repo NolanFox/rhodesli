@@ -418,8 +418,10 @@ INDEX, EMB = "photo_index.json", "embeddings.npy"
 def sample(n):
     binary = BytesIO()
     np.save(binary, np.array([[n, 2]], dtype=np.float32), allow_pickle=False)
-    return {"identities.json": json.dumps({"identities": {str(n): {}}}).encode(),
-            INDEX: json.dumps({"photos": {str(n): {"path": "x.jpg"}}}).encode(),
+    identity = {"identity_id": str(n), "anchor_ids": [], "candidate_ids": []}
+    photo = {"path": "x.jpg", "face_ids": []}
+    return {"identities.json": json.dumps({"schema_version": 1, "identities": {str(n): identity}, "history": []}).encode(),
+            INDEX: json.dumps({"schema_version": 1, "photos": {str(n): photo}, "face_to_photo": {}}).encode(),
             EMB: binary.getvalue(), "date_labels.json": json.dumps({"labels": [{"id": n}]}).encode(),
             "photo_locations.json": json.dumps({"locations": {str(n): {}}}).encode()}
 
