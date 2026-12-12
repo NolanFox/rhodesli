@@ -275,7 +275,7 @@ def request(s, path="/", cookie=None, data=None, **headers):
     if cookie:
         headers["Cookie"] = cookie
     if data:
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
     conn.request("POST" if data else "GET", path, urlencode(data) if data else None, headers)
     response = conn.getresponse()
     body = response.read()
@@ -753,3 +753,125 @@ def test_legacy_ledger_reads_and_new_manifest_hash(server, tmp_path):
     assert json.loads(log.export("json")) == [entry, undo]
     old, new = csv.DictReader(io.StringIO(log.export("csv").decode()))
     assert old["manifest_sha256"] == "" and new["manifest_sha256"] == undo["manifest_sha256"]
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("version", True),
+        ("version", 3),
+        ("event_id", "<b>"),
+        ("sha256", "bad"),
+        ("time", 42),
+        ("photo_id", []),
+        ("author", {}),
+        ("reason", None),
+        ("source", 9),
+        ("reverts", 0),
+        ("action", "UNKNOWN"),
+        ("item", False),
+        ("new_value", []),
+        ("manifest_sha256", None),
+    ],
+)
+def test_invalid_event_rejected(ledger, field, bad):
+    log, row = ledger
+    event = log.append(row, form())
+    event[field] = bad
+    with pytest.raises(ValueError, match="Invalid ledger record"):
+        log.read(io.BytesIO((json.dumps(event) + "\n").encode()))
+
+
+@pytest.mark.parametrize("tail", [b"[]\n", b"null\n", b"bad\n", b'{"version":'])
+def test_invalid_ledger_page_blocks_read_export_and_write(server, tail):
+    log = server.ledger
+    cookie = login(server)
+    log.append(server.rows["p"], form())
+    with log.path.open("ab") as stream:
+        stream.write(tail)
+    before = log.path.read_bytes()
+    for path in ("/", "/photo?id=p", "/events.csv", "/events.json", "/decision"):
+        data = form(id="p", item="source", csrf=server.csrf) if path == "/decision" else None
+        res, body = request(server, path, cookie, data)
+        assert res.status == 500 and b"Review paused" in body and b"line 2" in body
+        assert b"back up events.jsonl" in body and b"Revised" not in body
+    assert log.path.read_bytes() == before
+
+
+def test_concurrent_append_and_parent_fsync(ledger, monkeypatch):
+    import os
+    import stat
+    from concurrent.futures import ThreadPoolExecutor
+
+    log, row = ledger
+    calls = []
+    sync = os.fsync
+
+    def record(fd):
+        calls.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", record)
+    barrier = threading.Barrier(2)
+
+    def save(item):
+        barrier.wait(timeout=5)
+        return log.append(row, form(item=item))
+
+    # Main thread plus one worker, both contend on first creation and append.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        left = pool.submit(save, "source")
+        right = save("caption")
+        ids = {left.result()["event_id"], right["event_id"]}
+    assert len(ids) == 2 and {e["event_id"] for e in log.events()} == ids
+    assert calls.count(True) == 1 and calls.count(False) == 2
+
+
+@pytest.mark.parametrize("prefix", ["+", "-", "@", "\t="])
+def test_csv_prefixes_untrusted_fields(ledger, prefix):
+    log, row = ledger
+    payload = prefix + "formula"
+    row["assertions"]["caption"]["value"] = payload
+    event = log.append(row, form(value=payload + "2", author=payload, reason=payload, source=payload))
+    (csv_row,) = csv.DictReader(io.StringIO(log.export("csv").decode()))
+    for key in ("old_value", "original_value", "new_value", "author", "source", "reason"):
+        assert csv_row[key] == "'" + event[key]
+    assert json.loads(log.export("json")) == [event]
+
+
+def test_html_round_trip_escapes_all_human_inputs(server):
+    cookie = login(server)
+    payload = '<script>alert("test")</script>'
+    data = form(id="p", csrf=server.csrf, reason=payload, source=payload, author=payload, value=payload)
+    assert request(server, "/decision", cookie, data)[0].status == 303
+    body = request(server, "/photo?id=p", cookie)[1].decode()
+    assert payload not in body and body.count("&lt;script&gt;") >= 7
+    (event,) = json.loads(request(server, "/events.json", cookie)[1])
+    assert all(event[field] == payload for field in ("source", "author", "reason", "new_value"))
+
+
+def test_local_headers_cookie_and_host(server):
+    cookie = login(server)
+    assert request(server, cookie=cookie, Host=f"localhost:{server.server_port}")[0].status == 403
+    assert request(server, cookie="bad foreign cookie; " + cookie + "; malformed")[0].status == 200
+    assert request(server, cookie=cookie + "; " + cookie)[0].status == 403
+    for path in ("/", "/thumb?id=p", "/image?id=p", "/events.json"):
+        res, _ = request(server, path, cookie)
+        assert res.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+        assert res.headers["X-Content-Type-Options"] == "nosniff"
+        assert "frame-ancestors 'none'" in res.headers["Content-Security-Policy"]
+    assert request(server, "/names?token=" + server.token)[0].status == 403
+    assert request(server, "/?token=" + server.token, cookie, dict(x="a"))[0].status == 403
+
+
+def test_post_limits_fail_closed(server):
+    cookie = login(server)
+    data = form(id="p", csrf=server.csrf)
+    for extra, headers in [
+        ({"value": "x" * 65537}, {}),
+        ({str(i): "x" for i in range(16)}, {}),
+        ({}, {"Content-Type": "application/json"}),
+    ]:
+        res, _ = request(server, "/decision", cookie, {**data, **extra}, **headers)
+        assert res.status == 400
+    assert not server.ledger.path.exists()

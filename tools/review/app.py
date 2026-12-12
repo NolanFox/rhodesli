@@ -6,7 +6,7 @@ import hmac
 import io
 import json
 import secrets
-from http.cookies import SimpleCookie
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from PIL import Image, ImageOps
 
 from .build_bundle import FLAGS
-from .events import Ledger, current_decisions
+from .events import Ledger, LedgerError, current_decisions
 from .pages import detail, grid, names_page
 from .browse import matches_text
 
@@ -56,6 +56,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "private, no-store")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
@@ -70,6 +71,15 @@ class Handler(BaseHTTPRequestHandler):
             self.route()
         except ConnectionError:
             return
+        except LedgerError as exc:
+            self.send(
+                500,
+                f"""<!doctype html><title>Ledger error</title><h1>Review paused</h1>
+            <p>{escape(str(exc))} No partial decisions displayed or saved.</p>
+            <p>Stop the viewer and back up events.jsonl. Follow the ledger recovery instructions
+            in REPORT.md before restarting. No automatic repair was made.</p>""",
+                "text/html",
+            )
         except (ValueError, KeyError, UnicodeError):
             self.send(400, "Invalid request or ledger. Check the fields and reload before retrying.")
         except OSError:
@@ -83,12 +93,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403)
         url = urlsplit(self.path)
         query = dict(parse_qsl(url.query, max_num_fields=8))
-        cookies = SimpleCookie(self.headers.get("Cookie", ""))
+        # Other services on loopback can set unrelated, malformed cookies.
+        own = [
+            value
+            for header in self.headers.get_all("Cookie", [])
+            for token in header.split(";")
+            for key, sep, value in [token.strip().partition("=")]
+            if sep and key == s.cookie
+        ]
         if "token" in query:
             if not matches(query.pop("token"), s.token) or self.command != "GET" or url.path != "/":
                 return self.send(403)
             return self.send(303, Location="/", Set_Cookie=f"{s.cookie}={s.token}; Path=/; HttpOnly; SameSite=Strict")
-        if s.cookie not in cookies or not matches(cookies[s.cookie].value, s.token):
+        if len(own) != 1 or not matches(own[0], s.token):
             return self.send(403, "Open the private link printed at startup.")
         path = url.path
         if self.command == "POST":
@@ -106,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(409, "Original changed. Check the snapshot before saving.")
             try:
                 s.ledger.append(row, data)
+            except LedgerError:
+                raise
             except ValueError as exc:
                 return self.send(400, str(exc) + " Go back and check your entries.")
             dest = {key: data[key] for key in ("id", "order", "flag", "q", "name") if key in data}

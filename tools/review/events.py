@@ -5,6 +5,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -25,6 +26,45 @@ V1_FIELDS = (
     "reverts",
 )
 FIELDS = V1_FIELDS + ("manifest_sha256",)
+
+
+class LedgerError(ValueError):
+    """Do not append or display partial results from a damaged ledger."""
+
+
+def validate_event(event):
+    if not isinstance(event, dict) or type(event.get("version")) is not int or event["version"] not in (1, 2):
+        raise ValueError("Invalid event version")
+    fields = V1_FIELDS if event["version"] == 1 else FIELDS
+    if set(event) != set(fields):
+        raise ValueError("Invalid event fields")
+    for key in ("event_id", "time", "photo_id", "sha256", "item", "action", "author", "reason", "source"):
+        if not isinstance(event[key], str) or (key != "source" and not event[key].strip()):
+            raise ValueError("Invalid text field")
+    for key in ("sha256", "manifest_sha256"):
+        if key in event and (not isinstance(event[key], str) or not re.fullmatch("[0-9a-f]{64}", event[key])):
+            raise ValueError("Invalid digest")
+    if not re.fullmatch("[0-9a-f]{32}", event["event_id"]) or datetime.fromisoformat(event["time"]).tzinfo is None:
+        raise ValueError("Invalid receipt")
+    action = event["action"]
+    if action not in ("ACCEPT", "CORRECT", "UNSURE", "IDENTIFY", "UNDO"):
+        raise ValueError("Invalid decision")
+    if action == "UNDO":
+        if not isinstance(event["reverts"], str) or not re.fullmatch("[0-9a-f]{32}", event["reverts"]):
+            raise ValueError("Invalid reversal")
+    elif event["reverts"] is not None:
+        raise ValueError("Unexpected reversal")
+    if action in ("CORRECT", "IDENTIFY") and (
+        not isinstance(event["new_value"], str) or not event["new_value"].strip()
+    ):
+        raise ValueError("Invalid human value")
+    if action == "UNSURE" and event["new_value"] is not None:
+        raise ValueError("Unexpected value")
+    if action == "ACCEPT" and event["new_value"] != event["original_value"]:
+        raise ValueError("Invalid acceptance")
+    # Source values can be structured date estimates, notes, numbers or null.
+    # Require finite, UTF-8 encodable JSON, including nested values.
+    json.dumps(event, allow_nan=False, ensure_ascii=False).encode()
 
 
 def active(events):
@@ -110,16 +150,18 @@ class Ledger:
     @staticmethod
     def read(stream):
         result = []
-        for line in stream:
+        seen = set()
+        for n, line in enumerate(stream, 1):
             if not line.endswith(b"\n"):
-                raise ValueError("Incomplete ledger")
-            event = json.loads(line)
-            if (
-                not isinstance(event, dict)
-                or event.get("version") not in (1, 2)
-                or set(event) != set(V1_FIELDS if event["version"] == 1 else FIELDS)
-            ):
-                raise ValueError("Unexpected event schema")
+                raise LedgerError(f"Incomplete final ledger line {n}.")
+            try:
+                event = json.loads(line)
+                validate_event(event)
+                if event["event_id"] in seen:
+                    raise ValueError("Duplicate receipt")
+            except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+                raise LedgerError(f"Invalid ledger record at line {n}.") from exc
+            seen.add(event["event_id"])
             result.append(event)
         return result
 
@@ -132,14 +174,27 @@ class Ledger:
 
     def append(self, row, form):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW
+        try:
+            fd = os.open(self.path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+        except FileExistsError:
+            fd = os.open(self.path, flags)
+            created = False
         with os.fdopen(fd, "a+b") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
+            if created:
+                parent = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(parent)
+                finally:
+                    os.close(parent)
             stream.seek(0)
             event = decision(row, form, self.read(stream), self.manifest_sha256)
+            validate_event(event)
             stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
             stream.flush()
-            os.fsync(stream)
+            os.fsync(stream.fileno())
             return event
 
     def export(self, fmt):
