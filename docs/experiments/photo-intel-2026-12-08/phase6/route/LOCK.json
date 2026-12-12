@@ -1,0 +1,136 @@
+{
+  "key_sha256": "3041b640e27bc90fed81243f86ca10a477507b95459fa87516605da69441599d",
+  "development_sha256": "f42831af8b183e040568de4b6ce2c67082e18fcb840b63fef13f37eed19a8c9e",
+  "source_sha256": {
+    "PROTOCOL.md": "4dc909ae8e4a1be6cf0a5c7b99a40f4075fea446c9077599c740c7ca46275bfd",
+    "route_score.py": "2da08694cab75df6632a04c22e5a4a22267b951485f2e6cb383b148cba2ce948",
+    "route_stats.py": "0849c56860ad5d5b28e7921f4a6b8c97fe76f01c9eac69479c93dcc98d71a172",
+    "route_prepare.py": "bfbe3683aeced41c4495e5a7cd47ec45cc5005e5f4e7cef5a80a6e57d81da3cf"
+  },
+  "threshold_numerators": {
+    "T": 29,
+    "S": 33
+  },
+  "denominator": 40,
+  "development_both_classes": true,
+  "agreement": {
+    "labels": [
+      "PHOTO",
+      "DOCUMENT_OR_FORM",
+      "OTHER",
+      "UNSURE"
+    ],
+    "rows_first_columns_second": [
+      [
+        45,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        3,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "matches": 48,
+    "n": 48,
+    "kappa": 1.0
+  },
+  "development": {
+    "consensus": {
+      "DOCUMENT_OR_FORM": 3,
+      "PHOTO": 45
+    },
+    "T": {
+      "diversions": 6,
+      "precision": {
+        "events": 2,
+        "n": 6,
+        "value": 0.3333333333333333,
+        "effective_n": 6.0,
+        "wilson95": [
+          0.09677141021353448,
+          0.7000066870052566
+        ]
+      },
+      "capture": {
+        "events": 2,
+        "n": 3,
+        "value": 0.4,
+        "effective_n": 2.272727272727273,
+        "wilson95": [
+          0.06946348906511077,
+          0.8561937540912242
+        ]
+      },
+      "photo_false_diversion": {
+        "events": 4,
+        "n": 45,
+        "value": 0.04395604395604396,
+        "effective_n": 36.161572052401745,
+        "wilson95": [
+          0.010591325701110071,
+          0.16490783070636403
+        ]
+      }
+    },
+    "S": {
+      "diversions": 3,
+      "precision": {
+        "events": 3,
+        "n": 3,
+        "value": 1.0,
+        "effective_n": 2.272727272727273,
+        "wilson95": [
+          0.37171378421832424,
+          1.0
+        ]
+      },
+      "capture": {
+        "events": 3,
+        "n": 3,
+        "value": 1.0,
+        "effective_n": 2.272727272727273,
+        "wilson95": [
+          0.37171378421832424,
+          1.0
+        ]
+      },
+      "photo_false_diversion": {
+        "events": 0,
+        "n": 45,
+        "value": 0.0,
+        "effective_n": 36.161572052401745,
+        "wilson95": [
+          0.0,
+          0.09602919557927879
+        ]
+      }
+    },
+    "S_minus_T": {
+      "precision": {
+        "value": 0.6666666666666667
+      },
+      "capture": {
+        "value": 0.6
+      },
+      "photo_false_diversion": {
+        "value": -0.04395604395604396
+      }
+    }
+  }
+}
