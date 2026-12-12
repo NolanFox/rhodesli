@@ -1,0 +1,11 @@
+{
+    "common": 2,
+    "edge_blind": 3,
+    "edge_white": 14,
+    "eligible_sha256": "ff5f1b9c32f16a9f8ca3cf2de179e8c6ea8644d15c494422d11dc6a7b48b7aa5",
+    "predictions_sha256": "ae9a63f0ce5812e401836fe6836c3935a4de9a4e944def2c07f2797f49961dd0",
+    "prior_sha256": "e394730922c7726712bbcdbebf3267c4bffa049978cc3ead0e6cc433e554d1af",
+    "union": 75,
+    "verified": 216,
+    "white_blind": 6
+}
