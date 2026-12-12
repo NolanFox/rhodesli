@@ -10,6 +10,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 from fasthtml.common import *
 from starlette.responses import RedirectResponse, Response
@@ -508,25 +509,33 @@ def post(source_id: str, proposal_id: str, sess=None, request=None):
 
 _annotations_cache = None
 _annotations_cache_ts: float = 0.0
-_ANNOTATIONS_CACHE_TTL: float = 600.0  # 10 min — single admin, staleness acceptable (egress reduction)
+_ANNOTATIONS_CACHE_TTL: float = 600.0  # Unscoped callers only
 
 
 def _load_annotations() -> dict:
-    """Load annotations.
-
-    When DATA_SOURCE=postgres (default), reads from Supabase annotations table.
-    When DATA_SOURCE=json (rollback), reads from annotations.json.
-    Uses a 120-second TTL cache (PRD-051 Phase 2, Session 114).
-
-    Returns default empty structure if source is unavailable.
-    """
+    """Read the current review decision for every scoped request."""
     global _annotations_cache, _annotations_cache_ts
     import time as _time
+
+    # A different worker can reject, retarget or remove a proposal without
+    # touching this process. Never borrow or publish a shared snapshot here.
+    scope = archive_scope.current_scope()
+    if scope is not None and scope.mode != "open":
+        return _read_annotations()
 
     now = _time.time()
     if _annotations_cache is not None and (now - _annotations_cache_ts) < _ANNOTATIONS_CACHE_TTL:
         return _annotations_cache
 
+    result = _read_annotations()
+    if isinstance(result, dict) and not result.get("unavailable"):
+        _annotations_cache = result
+        _annotations_cache_ts = now
+    return result
+
+
+def _read_annotations() -> dict:
+    """Load a fresh snapshot from the configured source."""
     default = {"schema_version": 1, "annotations": {}}
 
     if _main_mod.DATA_SOURCE == "postgres":
@@ -536,9 +545,7 @@ def _load_annotations() -> dict:
             result = load_annotations_from_supabase()
             if result is not None:
                 logging.info(f"Loaded {len(result.get('annotations', {}))} annotations from Postgres")
-                _annotations_cache = result
-                _annotations_cache_ts = now
-                return _annotations_cache
+                return result
             logging.warning("Postgres annotations: Supabase returned None, returning empty (no JSON fallback — AD-232)")
         except Exception:
             logging.error("Postgres annotations load failed, returning empty (no JSON fallback — AD-232)")
@@ -552,22 +559,35 @@ def _load_annotations() -> dict:
 
         try:
             with open(ann_path) as f:
-                _annotations_cache = _json.load(f)
+                return _json.load(f)
         except (json.JSONDecodeError, OSError) as e:
             logging.error(f"Failed to load annotations from {ann_path}: {e}")
-            _annotations_cache = default
-    else:
-        _annotations_cache = default
-    _annotations_cache_ts = now
-    return _annotations_cache
+    return default
 
 
-def _write_annotations_json(data):
-    ann_path = _main_mod.data_path / "annotations.json"
+class _PendingBackup(NamedTuple):
+    changed_id: str
+    ann: dict
+    previous: dict | None
+
+
+def _write_annotations_json(data: dict | _PendingBackup):
+    """Serialize both full saves and scoped edits on a stable sibling of the replaced file."""
+    import fcntl
+
+    path = _main_mod.data_path / "annotations.json"
+    with path.with_suffix(".json.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        if isinstance(data, _PendingBackup):
+            return _merge_pending_backup(path, *data)
+        _replace_annotations_json(path, data)
+
+
+def _replace_annotations_json(ann_path, data):
     import json as _json
     import tempfile
 
-    tmp_fd, tmp_path = tempfile.mkstemp(dir=str(_main_mod.data_path), suffix=".json")
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=str(ann_path.parent), suffix=".json")
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
             _json.dump(data, f, indent=2, ensure_ascii=False)
@@ -579,9 +599,12 @@ def _write_annotations_json(data):
 
 
 def _record_pending_backup(changed_id, ann, previous=None):
-    """Apply the verified delta to the current local snapshot, never an earlier read."""
+    return _write_annotations_json(_PendingBackup(changed_id, ann, previous))
+
+
+def _merge_pending_backup(path, changed_id, ann, previous):
+    """Check and apply only the verified row while the backup lock is held."""
     global _annotations_cache
-    path = _main_mod.data_path / "annotations.json"
     try:
         backup = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -600,7 +623,7 @@ def _record_pending_backup(changed_id, ann, previous=None):
         if _main_mod.DATA_SOURCE == "json" and existing != previous:
             return False
     rows[changed_id] = ann
-    _write_annotations_json(backup)
+    _replace_annotations_json(path, backup)
     if _main_mod.DATA_SOURCE == "json":
         _annotations_cache = backup
     return True
@@ -750,11 +773,14 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False, *, expande
     }
     ann_items = []
     for ann in sorted(photo_anns, key=lambda a: str(a.get("submitted_at") or "")):
+        value = _main_mod.storage.project_media_urls(ann["value"])
+        if not value:
+            continue
         label = type_labels[ann["type"]]
         ann_items.append(
             Div(
                 Span(f"{label}: ", cls="text-slate-400 text-xs font-medium"),
-                Span(ann["value"], cls="text-slate-300 text-xs"),
+                Span(value, cls="text-slate-300 text-xs"),
                 cls="py-1",
             )
         )
@@ -1584,7 +1610,12 @@ def get(request=None, sess=None):
     # --- Annotation contributions ---
     annotations = _main_mod._load_annotations()["annotations"].values()
     if scope:
-        my_anns = [a for a in annotations if owns_annotation(scope, user, a)]
+        my_anns = [
+            a for a in annotations
+            if owns_annotation(scope, user, a)
+            and (a.get("target_type") != "photo" or _contributions.belongs(scope, a))
+        ]
+        my_anns = _contributions.filter_photo_origins(scope, my_anns)
     else:
         my_anns = [a for a in annotations if a.get("submitted_by") == user.email]
     my_anns.sort(key=lambda a: a.get("submitted_at", ""), reverse=True)

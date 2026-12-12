@@ -452,7 +452,7 @@ def public_person_page(
     if sort_by not in {"date_asc", "date_desc", "uploaded_desc", "uploaded_asc"}:
         sort_by = "date_asc"
 
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels(scope)
 
     def _is_unresolved_face(face_id: str) -> bool:
         if not scope.face(face_id):
@@ -1047,10 +1047,11 @@ def public_person_page(
         )
 
     # --- Birth year (Gatekeeper: public sees confirmed only, admin sees ML estimates) ---
-    # Public: only confirmed metadata birth years
-    person_birth_year, by_source, by_confidence = _main_mod._get_birth_year(
-        person_id, identity, include_unreviewed=False
-    )
+    # In an archive use only the projected field, never the global JSON fallback.
+    if unscoped:
+        person_birth_year, _, _ = _main_mod._get_birth_year(person_id, identity, include_unreviewed=False)
+    else:
+        person_birth_year = identity.get("birth_year")
     birth_year_line = None
     if person_birth_year:
         birth_year_line = f"Born {person_birth_year}"
@@ -2081,7 +2082,7 @@ def get(person_id: str, view: str = "faces", sort_by: str = "date_asc", sess=Non
             photo_ids.append(pid)
             seen_photos.add(pid)
 
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels(scope)
 
     def _is_unresolved_face(face_id: str) -> bool:
         if not scope.face(face_id):

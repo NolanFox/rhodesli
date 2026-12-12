@@ -387,7 +387,11 @@ def post(q: str = "", sess=None, request=None):
         from app.nl_query_executor import execute_scoped_query
 
         result = execute_scoped_query(
-            intent_result, scope, _main_mod.load_registry(), _main_mod._photo_cache, _main_mod._load_date_labels() or {}
+            intent_result,
+            scope,
+            _main_mod.load_registry(),
+            _main_mod._photo_cache,
+            _main_mod._display_date_labels(scope) or {},
         )
     else:
         result = execute_query(intent_result, supabase_client=get_supabase_client())

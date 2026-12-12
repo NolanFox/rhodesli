@@ -33,6 +33,7 @@ from fasthtml.common import (
 from app.components.badges import _progressive_refinement_badge
 from app.components.layouts import _detective_evidence_section
 from app.components.nav import _nav_slug
+from core.storage import project_media_urls
 from core.ui_safety import ensure_utf8_display
 
 
@@ -52,7 +53,7 @@ def _get_date_badge(photo_id: str) -> tuple:
     """
     import app.main as _main_mod
 
-    labels = _main_mod._load_date_labels()
+    labels = _main_mod._display_date_labels()
     label = labels.get(photo_id)
     if not label:
         return None, None, None
@@ -84,7 +85,7 @@ def _build_photo_date_badge(photo_id: str):
         return None
 
     # Load full label for range info
-    labels = _main_mod._load_date_labels()
+    labels = _main_mod._display_date_labels()
     label = labels.get(photo_id, {})
     prob_range = _valid_range(label.get("probable_range"))
     best_year = label.get("best_year_estimate")
@@ -163,7 +164,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
             cls="flex items-center",
         )
 
-    labels = _main_mod._load_date_labels()
+    labels = _main_mod._display_date_labels()
     label = labels.get(photo_id)
     if not label:
         if is_admin:
@@ -193,8 +194,10 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         return None
 
     # Build search index entry for tags/scene (check both photo_id and cache_photo_id)
-    docs = _main_mod._load_search_index()
+    docs = _main_mod._display_search_index()
     search_doc = next((d for d in docs if d.get("photo_id") == photo_id or d.get("cache_photo_id") == photo_id), None)
+    label = project_media_urls(label)
+    search_doc = project_media_urls(search_doc)
 
     # Track which specific fields have been human-corrected
     _date_is_human = label.get("source") == "human"
@@ -381,8 +384,8 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
     # Enrich location_estimate with evidence from location_evidence if available
     if not location_estimate and isinstance(location_evidence_dict, dict):
         location_estimate = location_evidence_dict.get("visual_evidence", "") or location_evidence_dict.get("place", "")
-    locations = _main_mod._load_photo_locations()
-    location_data = locations.get(photo_id, {})
+    locations = _main_mod._display_photo_locations()
+    location_data = project_media_urls(locations.get(photo_id, {}))
     location_name = location_data.get("location_name", "")
     location_region = location_data.get("region", "")
     location_confidence = location_data.get("confidence", "")
@@ -532,12 +535,13 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         )
 
     # Tags
+    nav_prefix = _main_mod.community_url_prefix(_nav_slug(None))
     tags = label.get("controlled_tags") or (search_doc.get("controlled_tags") if search_doc else None)
     if tags:
         tag_pills = [
             A(
                 t.replace("_", " "),
-                href=f"/photos?tag={quote(t)}",
+                href=f"{nav_prefix}/photos?tag={quote(t)}",
                 cls="px-2 py-0.5 text-[11px] bg-slate-700/60 text-slate-300 rounded-full hover:bg-indigo-600/40 hover:text-white transition-colors",
                 data_testid="ai-tag",
             )
@@ -667,7 +671,6 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False):
         return None
 
     reanalyze_btn = _build_reanalyze_controls(label)
-    nav_prefix = _main_mod.community_url_prefix(_nav_slug(None))
 
     return Section(
         Div(
@@ -736,8 +739,10 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
     """
     import app.main as _main_mod
 
-    docs = _main_mod._load_search_index()
+    docs = _main_mod._display_search_index()
     search_doc = next((d for d in docs if d.get("photo_id") == photo_id or d.get("cache_photo_id") == photo_id), None)
+    label = project_media_urls(label)
+    search_doc = project_media_urls(search_doc)
     _date_is_human = label.get("source") == "human"
 
     def _field(title, content, field_key="ai", expanded=False):
@@ -784,8 +789,8 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
         sections.append(_field("Date Estimate", date_content, field_key="date", expanded=True))
 
     # Location
-    locations = _main_mod._load_photo_locations()
-    location_data = locations.get(photo_id, {})
+    locations = _main_mod._display_photo_locations()
+    location_data = project_media_urls(locations.get(photo_id, {}))
     location_name = location_data.get("location_name", "")
     if location_name:
         location_parts = [P(location_name, cls="text-white font-medium")]
@@ -824,18 +829,14 @@ def _build_face_alignment_section(photo_id: str, is_admin: bool = False):
     import app.main as _main_mod
 
     # Skip if AI Analysis already shows face analysis (avoid duplicate section)
-    labels = _main_mod._load_date_labels()
+    labels = _main_mod._display_date_labels()
     dl = labels.get(photo_id, {})
     if isinstance(dl.get("face_analysis"), list) and dl["face_analysis"]:
         return None
 
-    from app.face_alignment import get_cached_alignment, load_alignments
+    from app.photo_routes import _display_alignment
 
-    # Check for existing alignment data (Supabase-first, AD-152)
-    alignment = get_cached_alignment(photo_id)
-    if alignment is None:
-        alignments = load_alignments(_main_mod.data_path)
-        alignment = alignments.get(photo_id)
+    alignment = _display_alignment(photo_id)
 
     # Admin trigger button if no alignment exists
     if alignment is None:
@@ -905,6 +906,10 @@ def _build_face_alignment_section(photo_id: str, is_admin: bool = False):
         model_used = alignment.model_used
         analyzed_at = getattr(alignment, "analyzed_at", "")
 
+    aligned_faces = project_media_urls(aligned_faces)
+    scene_context = project_media_urls(scene_context)
+    model_used = project_media_urls(model_used)
+
     # Format model + timestamp line
     model_line = f"Gemini coordinate bridging ({model_used})" if model_used else "Gemini coordinate bridging"
     if analyzed_at:
@@ -919,6 +924,7 @@ def _build_face_alignment_section(photo_id: str, is_admin: bool = False):
     # Look up identities for face labels
     registry = _main_mod.load_registry()
 
+    nav_prefix = _main_mod.community_url_prefix(_nav_slug(None))
     face_cards = []
     for i, face in enumerate(aligned_faces):
         is_subject = face.get("is_subject", True)
@@ -950,7 +956,7 @@ def _build_face_alignment_section(photo_id: str, is_admin: bool = False):
             header_el = Div(
                 A(
                     display_name,
-                    href=f"/person/{identity_id}",
+                    href=f"{nav_prefix}/person/{identity_id}",
                     cls="text-emerald-400 hover:text-emerald-300 font-medium text-sm underline transition-colors",
                     data_testid="face-identity-link",
                 ),

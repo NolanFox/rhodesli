@@ -159,12 +159,49 @@ def _same_origin(request):
         return False
 
 
+class ArchivePublication:
+    """Check again at the ASGI send boundary, outside compression and response buffering."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        grant = None
+        withheld = False
+
+        async def publish(message):
+            nonlocal grant, withheld
+            if withheld:
+                return
+            if message["type"] == "http.response.start":
+                grant = scope.get("state", {}).get("archive_publication")
+                if grant and scope["method"] != "HEAD":
+                    # A revocation after response.start can still suppress the body.
+                    message = dict(message, headers=[
+                        h for h in message["headers"] if h[0].lower() != b"content-length"
+                    ])
+            elif grant and (message.get("body") or message["type"] == "http.response.pathsend"):
+                if not archive_scope.still_authorized(*grant):
+                    withheld = True
+                    return await send({"type": "http.response.body", "body": b"", "more_body": False})
+                grant = None
+            await send(message)
+
+        await self.app(scope, receive, publish)
+
+
 class ArchiveGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         from app import main
 
         # Literal list routes take precedence over dynamic paths with an empty tail.
-        if request.scope["path"] in {"/photos/", "/events/"}:
+        if request.scope["path"] in {"/photos/", "/events/"} or (
+            request.method in {"GET", "HEAD"}
+            and request.scope["path"].startswith(("/photos/", "/static/crops/", "/crops/"))
+            and request.scope["path"].endswith("/")
+        ):
             request.scope["path"] = request.scope["path"].rstrip("/")
         category, path, params = _match(request)
         if path is None:
@@ -178,7 +215,7 @@ class ArchiveGate(BaseHTTPMiddleware):
                 # A partial method match can still trigger Starlette's absolute redirect.
                 partial = any(route.matches(request.scope)[0] == Match.PARTIAL for route in request.app.routes)
                 request.scope["path"] = original
-                if partial:
+                if partial or getattr(request.state, "community_prefixed", False):
                     return denied()
                 return await call_next(request)  # Preserve the ordinary unknown-page experience.
             # Preserve the archive and body. The canonical request runs all write checks.
@@ -220,6 +257,13 @@ class ArchiveGate(BaseHTTPMiddleware):
             asset = request.scope["path"].removeprefix("/static/").lstrip("/")
             if asset not in {"style.css", "js/family-chart.js", "js/family-tree.js"}:
                 return denied()
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "multipart/form-data":
+            from email.message import Message
+
+            content_type = Message()
+            content_type["Content-Type"] = request.headers["content-type"]
+            if not content_type.get_boundary():
+                return Response(status_code=400, headers={"Cache-Control": "private, no-store"})
         scope = archive_scope.scope_for(request)
         if scope.community != community:
             return denied()
@@ -230,7 +274,7 @@ class ArchiveGate(BaseHTTPMiddleware):
             return denied()
         if category == "MEDIA":
             if not _media(scope, request, path, params):
-                if scope.generation != archive_scope._generation:
+                if not scope.current():
                     return denied()
                 if path == "/photo/{photo_id}/download":
                     return Response("Photo not found", status_code=404, headers={"Cache-Control": "no-store"})
@@ -346,16 +390,18 @@ class ArchiveGate(BaseHTTPMiddleware):
 
         token = archive_scope._active.set(scope)
         try:
-            if scope.generation != archive_scope._generation:
+            if not scope.current():
                 return Response(status_code=503, headers={"Retry-After": "1"})
             response = await call_next(request)
-            if category != "MUTATION" and scope.generation != archive_scope._generation:
+            if category != "MUTATION" and not scope.current():
                 return Response(status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"})
             if (
                 scope.mode == "scoped" and category != "MUTATION" and response.status_code < 400
                 and not archive_scope.still_authorized(scope, path)
             ):
                 return denied()
+            if scope.mode == "scoped" and category != "MUTATION" and response.status_code < 400:
+                request.state.archive_publication = (scope, path)
             if path == "/events/{event_id}" and response.status_code == 404:
                 return denied()
             response.headers["Cache-Control"] = "private, no-store"

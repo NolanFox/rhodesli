@@ -19,7 +19,7 @@ from pathlib import Path as _Path
 from urllib.parse import quote, urlencode
 
 from fasthtml.common import *
-from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
@@ -92,7 +92,7 @@ def _timeline_documents(scope):
     """
     if scope.mode == "deny":
         return []
-    docs = _main_mod._load_search_index()
+    docs = _main_mod._display_search_index(scope)
     if scope.mode == "open":
         return docs
     return [
@@ -3709,8 +3709,10 @@ def post(photo_id: str, sess, collection: str = ""):
         new_collection=updated_collection or "",
         admin=user.email if user else "admin",
     )
+    display = _main_mod.storage.project_media_urls(updated_collection)
+    message = f"Collection updated to: {display or '(none)'}" if display == updated_collection else "Collection saved"
     return Div(
-        Span(f"Collection updated to: {updated_collection or '(none)'}", cls="text-sm text-emerald-400"),
+        Span(message, cls="text-sm text-emerald-400"),
         id=f"collection-status-{photo_id}",
     )
 
@@ -3749,8 +3751,10 @@ def post(photo_id: str, sess, source: str = ""):
         new_source=updated_source or "",
         admin=user.email if user else "admin",
     )
+    display = _main_mod.storage.project_media_urls(updated_source)
+    message = f"Source updated to: {display or '(none)'}" if display == updated_source else "Source saved"
     return Div(
-        Span(f"Source updated to: {updated_source or '(none)'}", cls="text-sm text-emerald-400"),
+        Span(message, cls="text-sm text-emerald-400"),
         id=f"source-status-{photo_id}",
     )
 
@@ -3789,6 +3793,11 @@ def post(photo_id: str, sess, source_url: str = ""):
         new_source_url=updated_source_url or "",
         admin=user.email if user else "admin",
     )
+    if updated_source_url and _main_mod.storage.project_media_urls(updated_source_url) != updated_source_url:
+        return Div(
+            Span("Source URL saved", cls="text-sm text-emerald-400"),
+            id=f"source-url-status-{photo_id}",
+        )
     if updated_source_url:
         return Div(
             Span("Source URL: ", cls="text-slate-500 text-sm"),
@@ -3820,19 +3829,200 @@ def _load_corrections_log() -> dict:
 
 
 def _save_corrections_log(data: dict):
-    """Save corrections log atomically."""
-    corrections_path = _main_mod.data_path / "corrections_log.json"
+    """Append a single decision, never a caller's stale snapshot of the log."""
+    entry = data["corrections"][-1]
+    postgres = _main_mod.DATA_SOURCE == "postgres"
+    if postgres:
+        from copy import deepcopy
+        from app.supabase_data import get_supabase_client
+
+        # Same JSONB envelope as sync_corrections_log_entry, but require an
+        # exact acknowledgement before updating the backup or returning success.
+        row = {"photo_id": entry["photo_id"], "correction_type": "date", "data": entry}
+        result = get_supabase_client().table("corrections_log").insert(deepcopy(row)).execute().data
+        if not isinstance(result, list) or len(result) != 1 or any(result[0].get(k) != v for k, v in row.items()):
+            raise RuntimeError("Date review was not acknowledged")
+    elif _main_mod.DATA_SOURCE != "json":
+        raise ValueError("Unknown date review store")
+    try:
+        _append_correction_json(entry)
+    except Exception:
+        if not postgres:
+            raise
+        logger.warning("Date review saved, but its local backup could not be updated")
+
+
+def _append_correction_json(entry):
     import tempfile
 
-    tmp_fd, tmp_path = tempfile.mkstemp(dir=str(_main_mod.data_path), suffix=".json")
+    import portalocker
+
+    path = _main_mod.data_path / "corrections_log.json"
+    # The file is replaced atomically, so serialize on a stable sibling.
+    with portalocker.Lock(str(path.with_suffix(".json.lock")), mode="a"):
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            current = {"schema_version": 1, "corrections": []}
+        if not isinstance(current, dict) or current.get("schema_version") != 1 or not isinstance(current.get("corrections"), list):
+            raise ValueError("Invalid corrections log")
+        for row in current["corrections"]:
+            if row.get("id") == entry["id"]:
+                if row != entry:
+                    raise ValueError("Conflicting correction")
+                return
+        current["corrections"].append(entry)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                json.dump(current, out, indent=2)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, path)
+        finally:
+            _Path(tmp).unlink(missing_ok=True)
+
+
+def _date_keys(scope, pid):
+    """One durable photo ID and its display alias. Never guess between registrations."""
+    if scope is None or scope.mode == "open":
+        return (pid,)
+    if not scope.photo(pid):
+        return ()
+    key = scope.aliases.get(pid, pid)
+    rows = scope.rows.get(key) or (key,)
+    if len(rows) != 1:
+        return ()
+    raw = next(iter(rows))
+    return (raw, key) if raw != key else (raw,)
+
+
+def _date_matches(label, keys, origin):
+    return (
+        bool(keys)
+        and isinstance(label, dict)
+        and label.get("photo_id", keys[0]) in keys
+        and label.get("cache_photo_id", keys[-1]) in keys
+        and all(label.get(k, v) == v for k, v in origin.items())
+    )
+
+
+def _reviewed_label(label, entry):
+    """Project date fields only. Contributor details stay in the audit log."""
+    value = entry["new_value"]
+    reviewed = dict(label, best_year_estimate=value["year"], estimated_decade=value["decade"], source="human")
+    for key in ("confidence", "probable_range"):
+        if key in value:
+            reviewed[key] = value[key]
+        else:
+            reviewed.pop(key, None)
+    for key in ("community_id", "community_slug"):
+        if key in entry:
+            reviewed[key] = entry[key]
+    return reviewed
+
+
+def _date_reviews():
+    if _main_mod.DATA_SOURCE == "json":
+        return _load_corrections_log()["corrections"]
+    if _main_mod.DATA_SOURCE != "postgres":
+        raise ValueError("Unknown date review store")
+    from app.supabase_data import get_supabase_client
+
+    db = get_supabase_client()
+    entries = []
+    offset = 0
+    while True:
+        rows = (
+            db.table("corrections_log")
+            .select("photo_id, data")
+            .eq("correction_type", "date")
+            .order("created_at")
+            .order("id")
+            .range(offset, offset + 999)
+            .execute()
+            .data
+        )
+        if not isinstance(rows, list):
+            raise ValueError("Missing date reviews")
+        for row in rows:
+            entry = row.get("data")
+            if isinstance(entry, dict) and row.get("photo_id") == entry.get("photo_id"):
+                entries.append(entry)
+        if len(rows) < 1000:
+            return entries
+        offset += len(rows)
+
+
+def _public_date_origins():
+    """Without a request, only a unique, currently public owner can supply a review."""
+    from app import supabase_data
+    from app.archive_visibility import listed
+
+    origins = {}
+    for community in supabase_data.load_communities():
+        origin = (community["id"], community["slug"]) if listed(community) else None
+        for pid in supabase_data.load_photos_for_community(community["id"]):
+            origins[pid] = origin if pid not in origins else None
+    return origins
+
+
+def _with_date_reviews(labels):
+    """Overlay approved decisions in order without altering shared model labels."""
+    scope = current_scope()
+    if not labels or (scope is not None and scope.mode == "deny"):
+        return labels
+    scoped = scope is not None and scope.mode == "scoped"
+    if scoped and getattr(scope, "_date_reviews", None) is not None:
+        base, view = scope._date_reviews
+        if base is labels:
+            return view
     try:
-        with os.fdopen(tmp_fd, "w") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp_path, str(corrections_path))
+        entries = _date_reviews()
+        if not isinstance(entries, list):
+            raise ValueError("Invalid date reviews")
+        origins = _public_date_origins() if entries and not scoped and _main_mod.DATA_SOURCE == "postgres" else {}
     except Exception:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        raise
+        logger.warning("Date reviews unavailable")
+        if scoped:
+            # A failed history read cannot support confirmation of the base estimate.
+            scope._date_reviews_failed = True
+        return labels
+
+    view = labels
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("field") != "estimated_decade":
+            continue
+        pid, value = entry.get("photo_id"), entry.get("new_value")
+        if (
+            not isinstance(pid, str)
+            or not pid
+            or not isinstance(value, dict)
+            or not {"year", "decade"} <= value.keys()
+            or entry.get("new_source") != "human"
+            or entry.get("status") not in ("confirmed", "applied")
+            or entry.get("contributor_type") != "admin"
+        ):
+            continue
+        cid, slug = entry.get("community_id"), entry.get("community_slug")
+        if scoped or _main_mod.DATA_SOURCE == "postgres":
+            expected = (scope.community["id"], scope.community["slug"]) if scoped else origins.get(pid)
+            if not cid or not slug or (cid, slug) != expected:
+                continue
+        elif "community_id" in entry or "community_slug" in entry:
+            continue
+        origin = {"community_id": cid, "community_slug": slug}
+        keys = _date_keys(scope, pid)
+        if not keys or keys[0] != pid:
+            continue  # A display alias cannot reassign a review to another registry row.
+        for key in keys:
+            if _date_matches(labels.get(key), keys, origin):
+                if view is labels:
+                    view = labels.copy()
+                view[key] = _reviewed_label(labels[key], entry)
+    if scoped:
+        scope._date_reviews = (labels, view)
+    return view
 
 
 def _load_photo_bytes(photo_id: str, filename: str) -> bytes | None:
@@ -3968,7 +4158,7 @@ def _ordered_identity_photo_ids(registry, identity_id: str, sort_by: str = "date
     if not ordered_photo_ids:
         return [], display_name
 
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels()
     normalized_sort = _normalize_gallery_sort(sort_by)
     ordered_photo_ids = sorted(
         ordered_photo_ids,
@@ -3979,6 +4169,16 @@ def _ordered_identity_photo_ids(registry, identity_id: str, sort_by: str = "date
         ),
     )
     return ordered_photo_ids, display_name
+
+
+def _photo_display_metadata(photo):
+    """Keep the original file, attachment and face keys for ownership checks."""
+    fields = (
+        "source_url", "source", "collection", "caption", "location", "occasion",
+        "date_taken", "donor", "camera", "back_transcription",
+    )
+    display = {key: photo[key] for key in fields if key in photo}
+    return {**photo, **_main_mod.storage.project_media_urls(display)}
 
 
 def photo_view_content(
@@ -4017,6 +4217,7 @@ def photo_view_content(
         )
         return (error_content,) if is_partial else (Title("Photo Not Found"), error_content)
 
+    photo = _photo_display_metadata(photo)
     # Get image dimensions for face overlay positioning
     # This handles inbox uploads which are stored outside raw_photos/
     width, height = _main_mod.get_photo_dimensions(photo["filename"])
@@ -4197,7 +4398,7 @@ def photo_view_content(
                 )
                 if birth_year:
                     # Get photo year from date labels or photo metadata
-                    date_labels = _main_mod._load_date_labels()
+                    date_labels = _main_mod._display_date_labels()
                     date_label = date_labels.get(photo_id, {})
                     # documented date or best-year estimate precise enough for an age; never a
                     # scan/EXIF timestamp, a decade-only estimate or an open/wide range
@@ -4710,7 +4911,7 @@ def photo_view_content(
         else None,
         # Photo container with overlays and nav arrows
         Div(
-            Img(src=photo_url(photo["filename"]), alt=photo["filename"], cls="max-w-full h-auto"),
+            Img(src=photo_url(photo["filename"]), alt=_Path(photo["filename"]).name, cls="max-w-full h-auto"),
             *face_overlays,
             # Face overlay legend
             Div(
@@ -4733,7 +4934,7 @@ def photo_view_content(
         # Photo info
         Div(
             Div(
-                P(photo["filename"], cls="text-slate-300 text-sm font-data font-medium"),
+                P(_Path(photo["filename"]).name, cls="text-slate-300 text-sm font-data font-medium"),
                 nav_counter,
                 Span(
                     Button(
@@ -6863,7 +7064,7 @@ def _sort_photos(photos: list, sort_by: str) -> list:
 
         photos.sort(key=_upload_key_newest if newest_first else _upload_key_oldest, reverse=newest_first)
     elif sort_by in ("oldest", "newest"):
-        labels = _main_mod._load_date_labels()
+        labels = _main_mod._display_date_labels()
         NO_DATE = 9999 if sort_by == "oldest" else 0
 
         def _year_key(p):
@@ -8516,10 +8717,10 @@ def get(collection: str = "", person: str = "", people: str = "", decade: str = 
             person = person_ids[0]
 
     _main_mod._build_caches()
-    locations = _main_mod._load_photo_locations()
+    locations = _main_mod._display_photo_locations()
     registry = _main_mod.load_registry()
     photo_reg = _main_mod.load_photo_registry()
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels()
 
     scope = current_scope()
     if scope:
@@ -8912,7 +9113,7 @@ def get(
 
     # Load data sources
     search_docs = _timeline_documents(scope)
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels(scope)
     context_events = _timeline_context(scope, context)
     archive_name = (scope.community or {}).get("name") or community_slug
     rhodes_timeline = scope.mode == "open" or community_slug == "rhodes"
@@ -9550,7 +9751,7 @@ def get(
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
     search_docs = _timeline_documents(scope)
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels(scope)
     context_events = _timeline_context(scope, context)
 
     person_identities, person_photo_ids, photo_person_map = _timeline_people(registry, scope, person, people)
@@ -11837,7 +12038,7 @@ def public_photo_page(
     nav_position = 0
     nav_total = 0
     context_person_name = ""
-    date_labels = _main_mod._load_date_labels()
+    date_labels = _main_mod._display_date_labels()
 
 
     def _parse_uploaded_timestamp(value):
@@ -11927,6 +12128,8 @@ def public_photo_page(
             if idx < len(collection_photos) - 1:
                 next_photo_id = collection_photos[idx + 1]
 
+    photo = _photo_display_metadata(photo)
+    collection_name = photo.get("collection", "")
     # Check for back image (front/back flip feature)
     back_image = photo.get("back_image", "")
     back_transcription = photo.get("back_transcription", "")
@@ -13561,34 +13764,9 @@ def get(
 
 @rt("/photo/{photo_id}/download")
 def get(photo_id: str, request=None):
-    """
-    Download the original full-resolution photo.
+    from app.photo_routes import photo_download_response
 
-    Public endpoint — no auth required.
-    Returns the photo file with Content-Disposition: attachment header.
-    """
-    photo = _main_mod.get_photo_metadata(photo_id)
-    if not photo or not _main_mod.photo_visible_to_request(photo_id, request):
-        return Response("Photo not found", status_code=404)
-
-    filename = photo["filename"]
-    basename = Path(filename).name
-
-    # In R2 mode, redirect to the R2 URL (can't serve local file)
-    if _main_mod.storage.is_r2_mode():
-        download_url = photo_url(filename)
-        return Response(status_code=302, headers={"Location": download_url})
-
-    # Local mode: serve from filesystem
-    photo_path = _main_mod.photos_path / basename
-    if not photo_path.exists():
-        return Response("Photo file not found", status_code=404)
-
-    return FileResponse(
-        str(photo_path),
-        filename=basename,
-        headers={"Content-Disposition": f'attachment; filename="{basename}"'},
-    )
+    return photo_download_response(photo_id, request)
 
 
 def _local_onboarding(surnames, request):

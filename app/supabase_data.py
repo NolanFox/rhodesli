@@ -180,6 +180,9 @@ def _annotation_data(row):
     if row.keys() <= {"annotation_id", "data", "status"} and not any(
         field in data for field in ("community_slug", "identity_id", "photo_id")
     ):
+        # A legacy payload alone cannot establish a public moderation decision.
+        if data.get("status") == "approved" and "status" not in row:
+            return None
         return data
     target = data.get("target_id")
     if not isinstance(target, str) or not target.strip() or data.get("target_type") not in ("identity", "photo"):
@@ -837,72 +840,125 @@ def shadow_write_identity(identity_data: dict, strict: bool = False) -> None:
             raise
 
 
-def _confirm_photo_edits(result, expected):
-    """Require the returned rows to acknowledge the requested IDs and values."""
-    rows = result.data
-    if not isinstance(rows, list) or len(rows) != len(expected):
-        raise RuntimeError("Incomplete photo metadata write")
-    actual = {row["photo_id"]: row for row in rows}
-    if actual.keys() != expected.keys() or any(
-        key not in actual[pid] or actual[pid][key] != value
-        for pid, fields in expected.items()
-        for key, value in fields.items()
+def _same_stored_value(actual, expected):
+    """Require JSON types at every level, including booleans nested in lists."""
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _same_stored_value(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(_same_stored_value(a, b) for a, b in zip(actual, expected))
+    return actual == expected
+
+
+def _require_stored_fields(row, expected):
+    if not isinstance(row, dict) or any(
+        key not in row or not _same_stored_value(row[key], value) for key, value in expected.items()
     ):
-        raise RuntimeError("Photo metadata write did not match the requested edits")
+        raise RuntimeError("Archive row did not match expected values")
+
+
+def _photo_rows(rows, ids):
+    """A missing key may denote a new registration. Duplicates and extra keys never do."""
+    found = {}
+    if not isinstance(rows, list):
+        raise RuntimeError("Invalid photo response")
+    for row in rows:
+        pid = row.get("photo_id") if isinstance(row, dict) else None
+        if not isinstance(pid, str) or pid not in ids or pid in found:
+            raise RuntimeError("Unexpected photo result")
+        found[pid] = row
+    return found
+
+
+def _confirm_photo_edits(result, expected):
+    actual = _photo_rows(result.data, expected)
+    if actual.keys() != expected.keys():
+        raise RuntimeError("Incomplete photo metadata write")
+    for pid, fields in expected.items():
+        _require_stored_fields(actual[pid], fields)
+    return actual
+
+
+def _update_photo(client, pid, patch, snapshot):
+    query = client.table("photos").update(dict(patch)).eq("photo_id", pid)
+    for key, value in snapshot.items():
+        query = query.is_(key, "null") if value is None else query.eq(key, value)
+    expected = dict(patch)
+    if "path" in snapshot:
+        expected["path"] = snapshot["path"]
+    return _confirm_photo_edits(query.execute(), {pid: expected})[pid]
 
 
 def write_photo_metadata_batch(changes: dict[str, dict]) -> None:
-    """Patch stored rows by key. Only a new registration supplies an insert path."""
-    from core.photo_registry import PHOTO_TEXT_FIELDS
+    """Validate the entire selection, then compare again at each write."""
+    from core.photo_registry import PHOTO_METADATA_FIELDS, PhotoMetadataPatch
 
-    allowed = {"collection", "source", "source_url", "back_image", *PHOTO_TEXT_FIELDS}
-    updates, registrations = {}, {}
+    groups = {}
     for pid, fields in changes.items():
-        if fields.keys() - allowed - {"path"}:
-            raise ValueError("Unsupported photo metadata field")
-        if "path" in fields:
-            if not fields["path"]:
-                raise ValueError("Missing photo path")
-            registrations.setdefault(tuple(sorted(fields)), []).append({"photo_id": pid, **fields})
-        elif fields:
-            # Bulk edits with the same values can share one filtered UPDATE.
-            updates.setdefault(tuple(sorted(fields.items())), []).append(pid)
+        if not isinstance(pid, str) or not pid or fields.keys() - PHOTO_METADATA_FIELDS - {"path"}:
+            raise ValueError("Invalid photo metadata edit")
+        if "path" in fields and not fields["path"]:
+            raise ValueError("Missing photo path")
+        if any(value is not None and not isinstance(value, str) for value in fields.values()):
+            raise ValueError("Invalid photo metadata value")
+        if not isinstance(fields, PhotoMetadataPatch) or fields.before.keys() != fields.keys() - {"path"}:
+            raise RuntimeError("Missing photo metadata baseline")
+        if fields:
+            groups.setdefault(tuple(sorted(fields)), []).append(pid)
 
     client = get_supabase_client()
     if not client:
         raise ConnectionError("Supabase client not available for photo metadata write")
 
-    for items, ids in updates.items():
-        patch = dict(items)
+    updates, registrations, receipts = [], [], {}
+    for keys, ids in groups.items():
+        columns = ", ".join(("photo_id", "updated_at", *keys))
         for start in range(0, len(ids), 100):
             batch = ids[start : start + 100]
-            columns = ", ".join(["photo_id", "updated_at", *patch])
-            existing = client.table("photos").select(columns).in_("photo_id", batch).execute().data
-            if not isinstance(existing, list) or len(existing) != len(batch) or {
-                row.get("photo_id") for row in existing
-            } != set(batch):
-                raise RuntimeError("Incomplete photo metadata snapshot")
-            for row in existing:
-                pid = row["photo_id"]
-                query = client.table("photos").update(patch).eq("photo_id", pid)
-                # Compare the timestamp plus edited columns in case two writes share a timestamp.
-                for key in ("updated_at", *patch):
-                    if key not in row:
-                        raise RuntimeError("Missing photo metadata comparison field")
-                    query = query.is_(key, "null") if row[key] is None else query.eq(key, row[key])
-                _confirm_photo_edits(query.execute(), {pid: patch})
+            result = client.table("photos").select(columns).in_("photo_id", batch).execute()
+            existing = _photo_rows(result.data, batch)
+            inserts = []
+            for pid in batch:
+                fields = changes[pid]
+                if pid not in existing:
+                    if "path" not in fields:
+                        raise RuntimeError("Missing stored photo")
+                    inserts.append({"photo_id": pid, **fields})
+                    continue
 
-    if registrations:
-        table = client.table("photos")
-        for rows in registrations.values():
-            for start in range(0, len(rows), 100):
-                batch = rows[start : start + 100]
-                result = table.upsert(batch).execute()
-                if not result.data:
-                    raise RuntimeError("Photo registration was not acknowledged")
-                # Text edits require a full representation even on first registration.
-                if isinstance(result.data, list) or any(key in batch[0] for key in PHOTO_TEXT_FIELDS):
-                    _confirm_photo_edits(result, {row["photo_id"]: row for row in batch})
+                # Two registries can independently register the same file. Only
+                # fill untouched columns on that exact path, never rebind it.
+                row = existing[pid]
+                snapshot = dict(fields.before)
+                if "path" in fields:
+                    snapshot["path"] = fields["path"]
+                _require_stored_fields(row, snapshot)
+                if "updated_at" not in row:
+                    raise RuntimeError("Missing photo revision")
+                snapshot["updated_at"] = row["updated_at"]
+                patch = {key: fields[key] for key in fields.before}
+                if patch:
+                    updates.append((pid, patch, snapshot))
+                else:
+                    receipts[pid] = row
+            if inserts:
+                registrations.append(inserts)
+
+    from app.archive_batch import atomic_group
+
+    with atomic_group(client, "photos", changes):
+        for pid, patch, snapshot in updates:
+            receipts[pid] = _update_photo(client, pid, patch, snapshot)
+        for batch in registrations:
+            expected = {row["photo_id"]: dict(row) for row in batch}
+            result = client.table("photos").insert(batch).execute()
+            receipts.update(_confirm_photo_edits(result, expected))
+
+    for pid, row in receipts.items():
+        changes[pid].receipt = {key: row[key] for key in PHOTO_METADATA_FIELDS.intersection(row)}
 
 
 def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> int:
@@ -991,10 +1047,48 @@ def shadow_write_photo_faces_batch(photos_with_faces: list[dict], strict: bool =
     return written
 
 
+def _check_identity_baseline(identity_id, edit, stored, initial):
+    """A newer disjoint edit can be merged. An append uses the latest notes."""
+    if not edit.fields and not edit.columns and not edit.profile:
+        return
+    before = getattr(edit, "before", initial)
+    if not isinstance(before, dict) or before.get("identity_id") != identity_id:
+        raise RuntimeError("Missing identity edit baseline")
+    metadata = stored.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise RuntimeError("Invalid identity metadata")
+    if edit.profile:
+        # Check the submitted archive fields, including a concurrently edited
+        # legacy value on first placement. A different archive may have written
+        # to its own partition since this form was opened.
+        origin, fields = edit.profile
+        cid = origin["community_id"]
+        prior = before.get("metadata") or {}
+        prior_profile = prior.get("archive_profiles", {}).get(cid, {})
+        current_profile = (metadata or {}).get("archive_profiles", {}).get(cid, {})
+        for key in fields:
+            previous = prior_profile.get("fields", {}).get(key, prior.get(key))
+            current = current_profile.get("fields", {}).get(key, (metadata or {}).get(key))
+            if not _same_stored_value(previous, current):
+                raise RuntimeError("Archive profile changed before save")
+    for keys, current in ((edit.columns, stored), (edit.fields, metadata or {})):
+        for key in keys:
+            if (key in before) != (key in current) or not _same_stored_value(current.get(key), before.get(key)):
+                raise RuntimeError("Identity field changed before save")
+
+
 def write_scoped_identity(identity_id, edit, *, initial=None):
-    """Commit one archive edit. A lost comparison must never fall through to an upsert."""
+    """Commit one archive edit. A lost comparison must never fall through to an insert."""
+    from copy import deepcopy
+
     from core.registry import IDENTITY_METADATA_FIELDS, IDENTITY_ROW_COLUMNS, project_identity_metadata
 
+    if not isinstance(identity_id, str) or not identity_id:
+        raise ValueError("Missing identity key")
+    if not (edit.fields or edit.columns or edit.notes or edit.profile):
+        raise RuntimeError("No identity edit to confirm")
+    if initial is not None:
+        _require_stored_fields(initial, {"identity_id": identity_id})
     client = get_supabase_client()
     if not client:
         raise ConnectionError("Identity storage unavailable")
@@ -1009,16 +1103,25 @@ def write_scoped_identity(identity_id, edit, *, initial=None):
         raise RuntimeError("Invalid identity lookup")
     if rows:
         stored = rows[0]
-        if stored.get("identity_id") != identity_id:
-            raise RuntimeError("Unexpected identity result")
-        patch = edit.changes(stored)
-        if patch:
-            query = client.table("identities").update(patch).eq("identity_id", identity_id)
-            # Older writers may change updated_at without incrementing version_id.
-            for key in ("version_id", "updated_at", "merged_into"):
-                value = stored.get(key)
-                query = query.is_(key, "null") if value is None else query.eq(key, value)
-            rows = query.execute().data
+        _require_stored_fields(stored, {"identity_id": identity_id})
+        if stored.get("version_id") is not None and type(stored["version_id"]) is not int:
+            raise RuntimeError("Invalid identity revision")
+        _check_identity_baseline(identity_id, edit, stored, initial)
+        expected = edit.changes(stored)
+        query = client.table("identities").update(deepcopy(expected)).eq("identity_id", identity_id)
+        # A legacy writer may change a replaced column without touching either revision.
+        compare = ["version_id", "updated_at", "merged_into", *edit.columns]
+        if "metadata" in expected:
+            compare.append("metadata")
+        for key in compare:
+            if key not in stored:
+                raise RuntimeError("Missing identity comparison field")
+            value = stored[key]
+            if key == "metadata" and value is not None and getattr(client, "is_fixture", False) is not True:
+                # PostgREST equality takes a JSON literal. The local adapter compares decoded values.
+                value = json.dumps(value, separators=(",", ":"), allow_nan=False)
+            query = query.is_(key, "null") if value is None else query.eq(key, value)
+        rows = query.execute().data
     elif initial is not None:
         # First persistence of an in-memory identity. A concurrent insert must
         # fail on the primary key, never replace the newly existing row.
@@ -1028,9 +1131,19 @@ def write_scoped_identity(identity_id, edit, *, initial=None):
         for key in IDENTITY_METADATA_FIELDS.union({"notes"}).intersection(initial):
             metadata[key] = initial[key]
         seed["metadata"] = metadata
-        rows = client.table("identities").insert([{**seed, **edit.changes(seed)}]).execute().data
-    if not rows or len(rows) != 1 or rows[0].get("identity_id") != identity_id:
+        expected = {**seed, **edit.changes(seed)}
+        rows = client.table("identities").insert([deepcopy(expected)]).execute().data
+    else:
+        raise RuntimeError("Missing stored identity")
+
+    if not isinstance(rows, list) or len(rows) != 1:
         raise RuntimeError("Identity changed during save")
+    # Database triggers can replace updated_at and normalize timestamp strings.
+    values = {key: value for key, value in expected.items() if key not in ("created_at", "updated_at")}
+    _require_stored_fields(rows[0], {"identity_id": identity_id, **values})
+    for key in ("created_at", "updated_at"):
+        if expected.get(key) is not None and not isinstance(rows[0].get(key), str):
+            raise RuntimeError("Invalid identity timestamp receipt")
     row = {key: rows[0][key] for key in IDENTITY_ROW_COLUMNS if key in rows[0]}
     for key in ("anchor_ids", "candidate_ids", "negative_ids"):
         row[key] = _ensure_list_for_supabase(row.get(key))

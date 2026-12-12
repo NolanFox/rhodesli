@@ -123,11 +123,50 @@ IDENTITY_METADATA_FIELDS = frozenset({
 })
 
 
+# Archive profile edits are distinct from the canonical name and its parsed parts.
+PROFILE_FIELDS = frozenset({
+    "birth_year", "death_year", "birth_place", "death_place", "maiden_name",
+    "generation_qualifier", "relationship_notes", "bio",
+})
+
+
+def _profile_scope():
+    """Only a bound archive request gets a profile projection. Storage snapshots stay raw."""
+    from app.archive_scope import ArchiveScope, current_scope
+
+    scope = current_scope()
+    return scope if isinstance(scope, ArchiveScope) and scope.mode != "open" else None
+
+
+def _merge_profile(metadata, origin, fields):
+    """Copy only the path being changed. Never adopt or overwrite an ambiguous bucket."""
+    if metadata is None:
+        metadata = {}
+    if not origin or not isinstance(metadata, dict) or not fields.keys() <= PROFILE_FIELDS:
+        raise ValueError("Invalid profile metadata")
+    profiles = metadata.get("archive_profiles", {})
+    if not isinstance(profiles, dict):
+        raise ValueError("Invalid archive profiles")
+    cid = origin["community_id"]
+    previous = profiles.get(cid, origin)
+    if not isinstance(previous, dict) or any(previous.get(k) != v for k, v in origin.items()):
+        raise ValueError("Conflicting archive profile origin")
+    values = previous.get("fields", {})
+    if not isinstance(values, dict):
+        raise ValueError("Invalid archive profile fields")
+    profile = {**previous, "fields": {**values, **fields}}
+    return {**metadata, "archive_profiles": {**profiles, cid: profile}}
+
+
 def project_identity_metadata(identity):
     """Expose the registry fields carried in JSONB. Keep legacy JSON top-level values."""
     metadata = identity.get("metadata")
     if isinstance(metadata, dict):
-        for key in IDENTITY_METADATA_FIELDS.intersection(metadata):
+        keys = IDENTITY_METADATA_FIELDS.intersection(metadata)
+        if "community_id" in metadata or "community_slug" in metadata:
+            # Qualified legacy details are resolved only in an archive view.
+            keys = keys - PROFILE_FIELDS
+        for key in keys:
             identity.setdefault(key, metadata[key])
         if isinstance(metadata.get("notes"), list):
             identity.setdefault("notes", metadata["notes"])
@@ -137,10 +176,31 @@ class IdentityMetadataEdit:
     """The editable difference between two request snapshots, independent of storage."""
 
     def __init__(self, before, after):
+        from copy import deepcopy
+
+        self.before = deepcopy(before)
         self.fields = {
             key: after[key] for key in IDENTITY_METADATA_FIELDS.intersection(after)
             if key not in before or before[key] != after[key]
         }
+        if self.fields.keys() & PROFILE_FIELDS and _profile_scope() is not None:
+            raise ValueError("Unpartitioned archive profile edit")
+        self.profile = None
+        old = (before.get("metadata") or {}).get("archive_profiles", {})
+        new = (after.get("metadata") or {}).get("archive_profiles", {})
+        if old != new:
+            from app.profile_evidence import origin
+
+            source = origin(_profile_scope())
+            if not source:
+                raise ValueError("Missing archive profile origin")
+            cid = source["community_id"]
+            previous = old.get(cid, {}).get("fields", {})
+            fields = {k: v for k, v in new[cid]["fields"].items() if k not in previous or previous[k] != v}
+            # One submitted archive only. Do not replay the cached map over a fresh row.
+            if _merge_profile(before.get("metadata"), source, fields)["archive_profiles"] != new:
+                raise ValueError("Unexpected archive profile change")
+            self.profile = (source, fields)
         self.columns = {}
         if after.get("name") != before.get("name"):
             self.columns["name"] = after["name"]
@@ -155,11 +215,13 @@ class IdentityMetadataEdit:
         if stored.get("merged_into"):
             raise ValueError("Identity no longer editable")
         patch = dict(self.columns)
-        if self.fields or self.notes:
+        if self.fields or self.notes or self.profile:
             metadata = stored.get("metadata")
             if metadata is not None and not isinstance(metadata, dict):
                 raise ValueError("Invalid stored identity metadata")
             metadata = {**(metadata or {}), **self.fields}
+            if self.profile:
+                metadata = _merge_profile(metadata, *self.profile)
             if self.notes:
                 existing = stored.get("notes", metadata.get("notes", []))
                 if not isinstance(existing, list):
@@ -279,9 +341,14 @@ class IdentityRegistry:
         return identity_id
 
     def get_identity(self, identity_id: str) -> dict:
-        """Get identity by ID."""
+        """Return a copy with local profile evidence for the active archive request."""
         if identity_id not in self._identities:
             raise KeyError(f"Identity not found: {identity_id}")
+        scope = _profile_scope()
+        if scope is not None:
+            from app.profile_evidence import for_display
+
+            return for_display(self._identities[identity_id], scope)
         return self._identities[identity_id].copy()
 
     def get_anchor_face_ids(self, identity_id: str) -> list[str]:
@@ -1351,6 +1418,7 @@ class IdentityRegistry:
         """
         Set metadata fields on an identity (BE-011).
 
+        Archive requests write profile fields under their verified community only.
         All metadata fields are optional. Only provided keys are updated.
         Valid keys: birth_year, death_year, birth_place, death_place,
                     maiden_name, generation_qualifier, alternate_names,
@@ -1363,9 +1431,15 @@ class IdentityRegistry:
         """
         identity = self._identities[identity_id]
         self._begin_metadata_edit(identity_id)
-        for key, value in metadata.items():
-            if key in IDENTITY_METADATA_FIELDS:
-                identity[key] = value
+        scope = _profile_scope()
+        if scope is not None:
+            from app.profile_evidence import origin
+
+            identity["metadata"] = _merge_profile(identity.get("metadata"), origin(scope), metadata)
+        else:
+            for key, value in metadata.items():
+                if key in IDENTITY_METADATA_FIELDS:
+                    identity[key] = value
 
         identity["version_id"] += 1
         identity["updated_at"] = datetime.now(timezone.utc).isoformat()

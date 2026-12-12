@@ -839,9 +839,10 @@ app.add_middleware(CommunityMiddleware)
 
 # Run after community prefix stripping and session decoding, before any endpoint or mount.
 from starlette.middleware import Middleware
-from app.archive_gate import ArchiveGate
+from app.archive_gate import ArchiveGate, ArchivePublication
 
 app.user_middleware.append(Middleware(ArchiveGate))
+app.add_middleware(ArchivePublication)
 
 
 # --- COMMUNITY DATA SCOPING UTILITIES ---
@@ -964,7 +965,7 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
     # before the membership read whose result must match its generation.
     _build_caches()
     with archive_scope.publication_lock:
-        generation = archive_scope._generation
+        generation = archive_scope.revision(community)
         sequence = _membership_sequence.get(community_id, 0) + 1
         _membership_sequence[community_id] = sequence
     photo_ids = load_photos_for_community(community_id)
@@ -992,11 +993,11 @@ def _get_community_photo_ids(community: dict | None) -> set[str] | None:
         result.update(aliases_to_add)
 
     with archive_scope.publication_lock:
-        if generation != archive_scope._generation or sequence != _membership_sequence[community_id]:
+        if generation != archive_scope.revision(community) or sequence != _membership_sequence.get(community_id):
             return None
         old = _community_registry_ids_cache.get(community_id)
         if old is not None and old != result.owners:
-            archive_scope.invalidate()
+            archive_scope.invalidate(community_id)
         _community_registry_ids_cache[community_id] = result.owners
         _community_photo_ids_cache[community_id] = result
         _community_membership_times[community_id] = now
@@ -1512,6 +1513,8 @@ async def serve_photo(filename: str):
         resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
         return resp
 
+    if storage.private_media_request():
+        return Response("Original photo temporarily unavailable", status_code=503, media_type="text/plain")
     return Response(content=f"Photo not found: {filename}", status_code=404, media_type="text/plain")
 
 
@@ -1734,6 +1737,14 @@ def load_registry():
     PRD-051 Phase 1 (Session 112): Supabase is the single source of truth.
     """
     global _registry_cache, _registry_cache_ts, _registry_cache_key
+    from app.archive_scope import refreshing_owners
+
+    if DATA_SOURCE == "postgres" and refreshing_owners.get():
+        current = IdentityRegistry.load_from_postgres()
+        if current is None:
+            raise RuntimeError("Current ownership unavailable")
+        return current
+
     import time as _time
 
     now = _time.time()
@@ -2471,8 +2482,9 @@ _ml_review_decisions_cache = None
 def _load_date_labels() -> dict:
     """Load date labels from ML pipeline output, keyed by photo_id for O(1) lookup.
 
-    When DATA_SOURCE=postgres, loads from Supabase with JSON fallback.
-    When DATA_SOURCE=json (default), loads from JSON file.
+    Cache the base labels only. Apply human reviews to the requesting archive's view.
+    When DATA_SOURCE=postgres, load from the database with no JSON fallback.
+    When DATA_SOURCE=json, load from the local file.
 
     Labels are indexed by BOTH their original photo_index ID (e.g. inbox_*)
     AND the SHA256 cache ID used by _photo_cache. This dual-keying handles
@@ -2480,7 +2492,7 @@ def _load_date_labels() -> dict:
     """
     global _date_labels_cache
     if _date_labels_cache is not None:
-        return _date_labels_cache
+        return page_routes._with_date_reviews(_date_labels_cache)
 
     if DATA_SOURCE == "postgres":
         try:
@@ -2507,7 +2519,7 @@ def _load_date_labels() -> dict:
                     logging.warning(f"Date labels dual-keying failed (non-fatal): {alias_err}")
                 logging.info(f"Loaded {len(result)} date labels from Postgres")
                 _date_labels_cache = result
-                return _date_labels_cache
+                return page_routes._with_date_reviews(_date_labels_cache)
             logging.warning("Postgres date labels: Supabase returned None, returning empty (no JSON fallback — AD-232)")
         except Exception as e:
             logging.error(f"Postgres date labels load failed, returning empty (no JSON fallback — AD-232): {e}")
@@ -2553,7 +2565,7 @@ def _load_date_labels() -> dict:
     except Exception as e:
         logging.warning(f"Failed to load date labels: {e}")
 
-    return _date_labels_cache
+    return page_routes._with_date_reviews(_date_labels_cache)
 
 
 def _load_search_index() -> list:
@@ -2900,10 +2912,90 @@ def _count_pending_birth_year_reviews() -> int:
     return count
 
 
+def _exclusive_evidence_ids(scope, candidates):
+    """Exclude even private and unlisted co-owners. Never rely on warm display caches."""
+    from app import archive_scope
+
+    if not candidates or not archive_scope.database_required():
+        return candidates
+    other = scope.other_archive_photos
+    return candidates.difference(other) if other is not None else set()
+
+
+def _legacy_evidence_ids(scope, rows=None):
+    """A shared photo needs established registry placement for unqualified evidence."""
+    from app.archive_evidence import origin_matches
+
+    if hasattr(scope, "_legacy_evidence_ids"):
+        return scope._legacy_evidence_ids
+    if rows is not None and not any(
+        isinstance(r, dict) and "community_id" not in r and "community_slug" not in r for r in rows
+    ):
+        return frozenset()
+
+    placed, unknown = set(), set()
+    try:
+        photos = load_photo_registry()._photos
+        for pid, registrations in scope.rows.items():
+            if len(registrations) != 1 or not scope.photo(pid):
+                continue
+            row = photos.get(next(iter(registrations)))
+            if not isinstance(row, dict):
+                continue
+            if "community_id" in row or "community_slug" in row:
+                if origin_matches(scope, row):
+                    placed.add(pid)
+            else:
+                unknown.add(pid)
+        placed.update(_exclusive_evidence_ids(scope, unknown))
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        pass  # Missing ownership facts cannot qualify an unplaced record.
+    scope._legacy_evidence_ids = frozenset(placed)
+    return scope._legacy_evidence_ids
+
+
+def _display_records(name, load, scope=None):
+    """Filter outside shared caches and before any display joins, counts or sorting."""
+    from app.archive_evidence import photo_matches, photo_records
+    from app.archive_scope import current_scope
+
+    scope = scope or current_scope()
+    if scope is None or scope.mode == "open":
+        return load()
+    if scope.mode != "scoped":
+        return [] if name == "documents" else {}
+    cache = scope.__dict__.setdefault("_display_evidence", {})
+    if name not in cache:
+        if name == "documents":
+            docs = load() or []
+            legacy = _legacy_evidence_ids(scope, docs)
+            cache[name] = [
+                doc
+                for doc in docs
+                if isinstance(doc, dict) and photo_matches(scope, doc.get("photo_id"), doc, legacy)
+            ]
+        else:
+            rows = load() or {}
+            cache[name] = photo_records(scope, rows, _legacy_evidence_ids(scope, rows.values()))
+    return cache[name]
+
+
+def _display_date_labels(scope=None):
+    return _display_records("dates", _load_date_labels, scope)
+
+
+def _display_photo_locations():
+    return _display_records("locations", _load_photo_locations)
+
+
+def _display_search_index(scope=None):
+    return _display_records("documents", _load_search_index, scope)
+
+
 def _get_decade_counts() -> dict:
     """Compute photo counts per decade from the search index."""
-    docs = _load_search_index()
-    labels = _load_date_labels()
+    docs = _display_search_index()
+    labels = _display_date_labels()
     counts = {}
     for doc in docs:
         decade = None
@@ -2921,7 +3013,7 @@ def _get_decade_counts() -> dict:
 
 def _get_tag_counts() -> dict:
     """Compute photo counts per controlled tag from the search index."""
-    docs = _load_search_index()
+    docs = _display_search_index()
     counts = {}
     for doc in docs:
         for tag in doc.get("controlled_tags", []):
@@ -3039,8 +3131,8 @@ def _photo_collection_datalist():
 
 def _search_photos(query: str = "", decade: int = None, tag: str = None) -> list:
     """Search photos using in-memory index. Returns matching documents with match reason."""
-    docs = _load_search_index()
-    labels = _load_date_labels()
+    docs = _display_search_index()
+    labels = _display_date_labels()
     results = []
     query_lower = query.lower().strip() if query else ""
 
@@ -3421,6 +3513,16 @@ def load_photo_registry():
     PRD-051 Phase 1 (Session 112): Supabase is the single source of truth.
     """
     global _photo_registry_cache
+    from app.archive_scope import refreshing_owners
+
+    if DATA_SOURCE == "postgres" and refreshing_owners.get():
+        from core.photo_registry import PhotoRegistry
+
+        current = PhotoRegistry.load_from_postgres()
+        if current is None:
+            raise RuntimeError("Current ownership unavailable")
+        return current
+
     if _photo_registry_cache is None:
         from core.photo_registry import PhotoRegistry
 

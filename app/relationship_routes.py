@@ -1450,48 +1450,7 @@ def post(identity_id: str = "", gedcom_id: str = "", sess=None):
 
 @rt("/api/photo/{photo_id}/confirm-date")
 async def post(photo_id: str, sess=None):
-    """Confirm AI date estimate — sets source to 'human' without changing the value."""
-    denied = _main_mod._check_admin(sess)
-    if denied:
-        return denied
+    # Both registrations must publish the same scoped decision.
+    from app.photo_routes import _confirm_date
 
-    labels = _main_mod._load_date_labels()
-    label = labels.get(photo_id)
-    if not label:
-        return Div(Span("Label not found", cls="text-red-400"), id=f"review-{photo_id[:8]}")
-
-    # Log confirmation
-    import uuid
-    from datetime import datetime, timezone
-
-    user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    correction_entry = {
-        "id": f"corr_{uuid.uuid4().hex[:12]}",
-        "photo_id": photo_id,
-        "field": "estimated_decade",
-        "old_value": {"decade": label.get("estimated_decade"), "year": label.get("best_year_estimate")},
-        "new_value": {"decade": label.get("estimated_decade"), "year": label.get("best_year_estimate")},
-        "old_source": label.get("source", "gemini"),
-        "new_source": "human",
-        "contributor_email": user.email if user else "local",
-        "contributor_type": "admin",
-        "status": "confirmed",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    from app.archive_scope import mutation_scope
-
-    with mutation_scope(photos=(photo_id,)) as permitted:
-        if not permitted:
-            return Response(status_code=404)
-        log = _main_mod._load_corrections_log()
-        log["corrections"].append(correction_entry)
-        _main_mod._save_corrections_log(log)
-
-        # Update in-memory label
-        label["source"] = "human"
-
-    return Div(
-        Span("\u2713 Confirmed", cls="text-emerald-400 text-sm"),
-        cls="p-3 bg-emerald-950/30 rounded-lg border border-emerald-700/30 text-center",
-        id=f"review-{photo_id[:8]}",
-    )
+    return _confirm_date(photo_id, sess)

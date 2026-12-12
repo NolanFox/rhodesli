@@ -78,7 +78,7 @@ def pending_allowed(scope, row):
             isinstance(row.get("value"), str) and bool(row["value"].strip()) and len(row["value"]) <= 10000
         ))
         and not row.get("reason", "").strip().startswith("face_tag:")
-        and scope.generation == archive_scope._generation
+        and scope.current()
     )
 
 
@@ -118,16 +118,95 @@ def original_scope(request, pending):
     return scope if pending_allowed(scope, pending) else None
 
 
-def visible_rows(data, *, target_type=None, target_id=None):
+def _legacy_photo_access(scope, keys):
+    """Find exclusive photos and, separately, those held by just one private archive."""
+    from app import supabase_data
+
+    exclusive = keys.copy()
+    private = keys.copy() if scope.community.get("privacy") == "private" else set()
+    try:
+        seen = set()
+        for community in supabase_data.load_communities() or ():
+            cid = community["id"]
+            if not isinstance(cid, str) or not cid.strip() or cid in seen:
+                return set(), set()
+            seen.add(cid)
+            if cid == scope.community["id"]:
+                if community["slug"] != scope.community["slug"]:
+                    return set(), set()
+                if community.get("privacy") != "private":
+                    private.clear()
+                continue
+            # Check other archives even if they are hidden from discovery.
+            # A failed lookup cannot establish exclusive ownership.
+            members = supabase_data.load_photos_for_community(cid)
+            if not isinstance(members, list) or not all(isinstance(pid, str) and pid.strip() for pid in members):
+                return set(), set()
+            shared = keys.intersection(scope.aliases.get(pid, pid) for pid in members)
+            exclusive.difference_update(shared)
+            if community.get("privacy") != "public":
+                private.difference_update(shared)
+        if scope.community["id"] in seen:
+            return exclusive, private
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        pass
+    return set(), set()
+
+
+def filter_photo_origins(scope, rows, *, activity=False):
+    """Apply the legacy photo rule only to reads, after target and account checks."""
+    from app.archive_account import owns_annotation
+
+    if not scope or scope.mode == "open":
+        return rows
+
+    def legacy(row):
+        return row.get("target_type") == "photo" and "community_id" not in row
+
+    def key(row):
+        target = row["target_id"]
+        return scope.aliases.get(target, target)
+
+    keys = {key(row) for row in rows if legacy(row)}
+    if not keys:
+        return rows
+    exclusive, private = _legacy_photo_access(scope, keys)
+    viewer = getattr(scope, "viewer", None)
+
+    def visible(row):
+        if not legacy(row):
+            return True
+        if "community_slug" in row:
+            return False
+        if key(row) in exclusive:
+            return True
+        # Preserve only the submitting admin's own approved activity in a
+        # private archive. This cannot authorize photo or public display.
+        return (
+            activity
+            and key(row) in private
+            and row.get("type") == "story"
+            and approved(row)
+            and getattr(viewer, "is_admin", False) is True
+            and owns_annotation(scope, viewer, row)
+            and row.get("user_id") == viewer.id
+        )
+
+    return [row for row in rows if visible(row)]
+
+
+def visible_rows(data, *, target_type=None, target_id=None, activity=False):
     scope = archive_scope.current_scope()
-    return [
+    rows = [
         row
         for row in data.get("annotations", {}).values()
         if isinstance(row, dict)
+        and (not activity or approved(row))
         and (target_type is None or row.get("target_type") == target_type)
         and (target_id is None or row.get("target_id") == target_id)
         and belongs(scope, row)
     ]
+    return filter_photo_origins(scope, rows, activity=activity)
 
 
 def approved(row):
@@ -146,9 +225,7 @@ def public_activity():
     from app import main
 
     entries = []
-    for row in visible_rows(main._load_annotations()):
-        if not approved(row):
-            continue
+    for row in visible_rows(main._load_annotations(), activity=True):
         timestamp = row.get("reviewed_at") or row.get("submitted_at")
         entries.append(
             {

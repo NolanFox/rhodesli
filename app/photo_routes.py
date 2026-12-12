@@ -65,7 +65,7 @@ def get(photo_id: str, sess=None):
     # We just need to rebuild and return the sections.
     # Simplest: return the full section and let HTMX swap it in.
     # But our target is the inner sections div. Let's rebuild just sections.
-    labels = _main_mod._load_date_labels()
+    labels = _main_mod._display_date_labels()
     label = labels.get(photo_id)
     if not label:
         return Div()
@@ -143,11 +143,48 @@ def get(photo_id: str):
     )
 
 
+def _save_date_review(label, entry):
+    """Publish one date decision under the same ownership check as the photo."""
+    from app.archive_scope import current_scope, mutation_scope
+    from app.page_routes import _date_keys, _date_matches, _reviewed_label
+
+    scope = current_scope()
+    pid = entry["photo_id"]
+    with mutation_scope(photos=(pid,)) as permitted:
+        if not permitted:
+            return Response(status_code=404)
+        if scope is not None and scope.mode == "scoped":
+            viewer = getattr(scope, "viewer", None)
+            if entry["contributor_type"] != "admin" or getattr(viewer, "is_admin", None) is not True:
+                return Response(status_code=403)
+            if getattr(scope, "_date_reviews_failed", False):
+                return Response(status_code=503)
+            keys = _date_keys(scope, pid)
+            origin = {"community_id": scope.community.get("id"), "community_slug": scope.community.get("slug")}
+            if not all(origin.values()) or not _date_matches(label, keys, origin):
+                return Response(status_code=404)
+            entry.update(origin, photo_id=keys[0])
+        elif _main_mod.DATA_SOURCE != "json":
+            return Response(status_code=404)
+
+        try:
+            # Send only the new entry. The writer merges under a file lock.
+            _save_corrections_log({"schema_version": 1, "corrections": [entry]})
+        except Exception:
+            logger.warning("Date review could not be saved")
+            return Response(status_code=503)
+        if scope is None or scope.mode == "open":
+            # Legacy single-archive JSON callers retain their in-memory update.
+            label.update(_reviewed_label(label, entry))
+        else:
+            scope.__dict__.pop("_date_reviews", None)
+
+
 @rt("/api/photo/{photo_id}/correct-date")
 async def post(photo_id: str, correction_year: int = None, sess=None):
     """Submit a date correction for a photo. Updates date labels and logs the correction.
 
-    Auth: any logged-in user can correct (or admin when auth disabled).
+    Scoped archives require an admin. Local JSON retains the legacy login check.
     Returns updated date section HTML via HTMX swap.
     """
     if _main_mod.is_auth_enabled():
@@ -185,7 +222,12 @@ async def post(photo_id: str, correction_year: int = None, sess=None):
         "photo_id": photo_id,
         "field": "estimated_decade",
         "old_value": {"decade": old_decade, "year": old_year},
-        "new_value": {"decade": new_decade, "year": correction_year},
+        "new_value": {
+            "decade": new_decade,
+            "year": correction_year,
+            "confidence": "high",
+            "probable_range": [correction_year - 2, correction_year + 2],
+        },
         "old_source": label.get("source", "gemini"),
         "new_source": "human",
         "contributor_email": contributor_email,
@@ -194,22 +236,9 @@ async def post(photo_id: str, correction_year: int = None, sess=None):
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    # Save correction log
-    from app.archive_scope import mutation_scope
-
-    with mutation_scope(photos=(photo_id,)) as permitted:
-        if not permitted:
-            return Response(status_code=404)
-        log = _load_corrections_log()
-        log["corrections"].append(correction_entry)
-        _save_corrections_log(log)
-
-        # Update the in-memory label cache
-        label["estimated_decade"] = new_decade
-        label["best_year_estimate"] = correction_year
-        label["confidence"] = "high"
-        label["source"] = "human"
-        label["probable_range"] = [correction_year - 2, correction_year + 2]
+    error = _save_date_review(label, correction_entry)
+    if error is not None:
+        return error
 
     # Return updated date section with verified styling
     return Div(
@@ -332,6 +361,53 @@ async def post(photo_id: str, sess=None):
     return _JSONResponse(result.to_dict())
 
 
+def _display_alignment(photo_id):
+    """Use the same evidence and face bindings for the JSON and HTML views."""
+    from app.archive_evidence import photo_matches
+    from app.archive_scope import current_scope
+    from app.face_alignment import get_cached_alignment, load_alignments
+
+    row = get_cached_alignment(photo_id)
+    if row is None:
+        row = load_alignments(_main_mod.data_path).get(photo_id)
+    scope = current_scope()
+    if row is None or scope is None or scope.mode == "open":
+        return row
+    if scope.mode != "scoped":
+        return None
+    if not isinstance(row, dict):
+        serialize = getattr(row, "to_dict", None)
+        payload = serialize() if callable(serialize) else None
+        if not isinstance(payload, dict) or any(
+            getattr(row, key, payload.get(key)) != payload.get(key)
+            for key in ("community_id", "community_slug", "photo_id")
+        ):
+            return None
+        row = payload
+    if not photo_matches(scope, photo_id, row, _main_mod._legacy_evidence_ids(scope, [row])):
+        return None
+
+    pid = scope.aliases.get(photo_id, photo_id)
+
+    def local_face(fid):
+        raw = scope.faces.get(fid) if isinstance(fid, str) else None
+        return raw and scope.aliases.get(raw, raw) == pid
+
+    for key in ("aligned_faces", "gemini_only_faces"):
+        faces = row.get(key, [])
+        if not isinstance(faces, list):
+            return None
+        for face in faces:
+            if not photo_matches(scope, photo_id, face, {pid}):
+                return None
+            if "face_id" in face and not local_face(face["face_id"]):
+                return None
+    unmatched = row.get("unmatched_faces", [])
+    if not isinstance(unmatched, list) or not all(local_face(fid) for fid in unmatched):
+        return None
+    return storage.project_media_urls(row)
+
+
 @rt("/api/face-alignment/{photo_id}")
 def get(photo_id: str):
     """
@@ -340,17 +416,10 @@ def get(photo_id: str):
     Public endpoint (descriptions help with identification).
     """
     from starlette.responses import JSONResponse as _JSONResponse
-    from app.face_alignment import get_cached_alignment, load_alignments
 
-    # Check in-memory cache first
-    cached = get_cached_alignment(photo_id)
-    if cached:
-        return _JSONResponse(cached.to_dict())
-
-    # Check Supabase then JSON fallback
-    alignments = load_alignments(_main_mod.data_path)
-    if photo_id in alignments:
-        return _JSONResponse(alignments[photo_id])
+    alignment = _display_alignment(photo_id)
+    if alignment is not None:
+        return _JSONResponse(alignment if isinstance(alignment, dict) else alignment.to_dict())
 
     return _JSONResponse(
         {"status": "not_aligned", "photo_id": photo_id},
@@ -457,27 +526,28 @@ def get(
 
 @rt("/photo/{photo_id}/download")
 def get(photo_id: str, request=None):
-    """
-    Download the original full-resolution photo.
+    return photo_download_response(photo_id, request)
 
-    Public endpoint — no auth required.
-    Returns the photo file with Content-Disposition: attachment header.
-    """
+
+def photo_download_response(photo_id, request):
+    """Both download registrations use the same gated original and fallback."""
     photo = _main_mod.get_photo_metadata(photo_id)
     if not photo or not _main_mod.photo_visible_to_request(photo_id, request):
         return Response("Photo not found", status_code=404)
 
     filename = photo["filename"]
     basename = Path(filename).name
+    photo_path = _main_mod.photos_path / basename
+    if storage.private_media_request() and not photo_path.is_file():
+        return Response("Original photo temporarily unavailable", status_code=503, media_type="text/plain")
 
-    # In R2 mode, redirect to the R2 URL (can't serve local file)
+    # Restricted links point back to the archive's gated local route.
     if storage.is_r2_mode():
         download_url = photo_url(filename)
         return Response(status_code=302, headers={"Location": download_url})
 
     # Local mode: serve from filesystem
-    photo_path = _main_mod.photos_path / basename
-    if not photo_path.exists():
+    if not photo_path.is_file():
         return Response("Photo file not found", status_code=404)
 
     return FileResponse(
@@ -580,7 +650,7 @@ def get(photo_id: str):
     items = [
         {
             "photo_id": photo_id,
-            "role": photo.get("media_role", "front"),
+            "role": storage.project_media_urls(photo.get("media_role", "front")),
             "url": photo_url(photo.get("filename", "")),
         }
     ]
@@ -762,6 +832,10 @@ def post(photo_id: str, transform: str = "", field: str = "transform", sess=None
 
 @rt("/api/photo/{photo_id}/confirm-date")
 async def post(photo_id: str, sess=None):
+    return _confirm_date(photo_id, sess)
+
+
+def _confirm_date(photo_id, sess):
     """Confirm AI date estimate — sets source to 'human' without changing the value."""
     denied = _main_mod._check_admin(sess)
     if denied:
@@ -787,17 +861,13 @@ async def post(photo_id: str, sess=None):
         "status": "confirmed",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    from app.archive_scope import mutation_scope
-
-    with mutation_scope(photos=(photo_id,)) as permitted:
-        if not permitted:
-            return Response(status_code=404)
-        log = _load_corrections_log()
-        log["corrections"].append(correction_entry)
-        _save_corrections_log(log)
-
-        # Update in-memory label
-        label["source"] = "human"
+    # Preserve the range actually reviewed, even if the model changes later.
+    for key in ("confidence", "probable_range"):
+        if key in label:
+            correction_entry["new_value"][key] = label[key]
+    error = _save_date_review(label, correction_entry)
+    if error is not None:
+        return error
 
     return Div(
         Span("\u2713 Confirmed", cls="text-emerald-400 text-sm"),

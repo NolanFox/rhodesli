@@ -25,7 +25,10 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from threading import RLock
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +127,11 @@ def _photo_story_allowed(store, archive, members, data):
         return False
 
     slug = data["community_slug"]
-    community = get_community_by_slug(slug)
+    if "communities" in store._tables:
+        matching = [row for row in store.rows("communities") if row.get("slug") == slug]
+        community = matching[0] if len(matching) == 1 else None
+    else:
+        community = get_community_by_slug(slug)
     if not isinstance(community, dict) or community.get("id") != archive or community.get("slug") != slug:
         return False
     privacy = community.get("privacy")
@@ -266,13 +273,21 @@ class FixtureQuery:
         return {c: copy.deepcopy(row.get(c)) for c in wanted}
 
     def execute(self):
+        staged = self._store._staged_rows(self._table, self._op)
         # Model the RPC at the storage boundary. Tests can interleave another
         # owner change immediately before this operation, as a DB client could.
         if self._membership_guard is not None:
             from app.supabase_data import load_photos_for_community
 
             archive, expected = self._membership_guard
-            actual = load_photos_for_community(archive)
+            # The fixture transport may hold a file lock around this query.
+            # Check the local relation directly inside the simulated RPC. Only
+            # fixtures with no relation use the separate membership provider.
+            if "photo_communities" in self._store._tables:
+                actual = [row["photo_id"] for row in self._store.rows("photo_communities")
+                          if row.get("community_id") == archive]
+            else:
+                actual = load_photos_for_community(archive)
             if actual is None or sorted(actual) != expected:
                 return FixtureResult([])
             if self._table == "annotations" and self._op == "insert":
@@ -281,7 +296,10 @@ class FixtureQuery:
                 data = self._payload["data"]
                 if data["target_type"] == "photo" and not _photo_story_allowed(self._store, archive, expected, data):
                     return FixtureResult([])
-        rows = self._store.rows(self._table)
+        with self._store._lock:
+            return self._execute(self._store.rows(self._table) if staged is None else staged)
+
+    def _execute(self, rows):
         if self._membership_guard and self._table == "annotations" and self._op == "insert":
             if any(row.get("annotation_id") == self._payload.get("annotation_id") for row in rows):
                 return FixtureResult([])  # ON CONFLICT DO NOTHING
@@ -331,6 +349,21 @@ class FixtureStore:
         # database table. Keep the initial set of fixture inputs fixed.
         self._inputs = frozenset(self.directory.glob("*.json"))
         self._tables: dict[str, list[dict]] = {}
+        self._lock = RLock()
+        self._batch = ContextVar("fixture_batch", default=None)
+
+    def _staged_rows(self, table, op):
+        batch = self._batch.get()
+        if batch is None:
+            return None
+        name, backing, staged = batch
+        if table != name:
+            if op != "select":
+                raise FixtureConfigError("Write outside the fixture transaction table")
+            return None  # Membership and visibility checks still read live tables.
+        if self.rows(table) is not backing:
+            raise FixtureConfigError("Fixture transaction backing table replaced")
+        return staged
 
     def rows(self, table: str) -> list[dict]:
         if table not in self._tables:
@@ -349,6 +382,46 @@ class FixtureClient:
 
     def table(self, name: str) -> FixtureQuery:
         return FixtureQuery(self.store, name)
+
+    @contextmanager
+    def transaction(self, table, row_ids):
+        """Stage updates and registrations for selected keys in this execution context."""
+        store = self.store
+        key = {"notifications": "id", "photos": "photo_id"}.get(table)
+        if key is None or store._batch.get() is not None:
+            raise FixtureConfigError("Unsupported or nested fixture transaction")
+        keys = frozenset(row_ids)
+        if len(keys) != len(row_ids) or any(not isinstance(k, str) or not k.strip() for k in keys):
+            raise FixtureConfigError("Invalid fixture transaction keys")
+
+        def snapshot(rows):
+            # JSON distinguishes an unread flag from a numeric zero.
+            return json.dumps([row for row in rows if row.get(key) in keys], sort_keys=True)
+
+        with store._lock:
+            backing = store.rows(table)
+            before = snapshot(backing)
+        staged = json.loads(before)
+        original = {row[key] for row in staged}
+        if len(original) != len(staged):
+            raise FixtureConfigError("Duplicate fixture transaction key")
+
+        token = store._batch.set((table, backing, staged))
+        try:
+            yield self
+        finally:
+            store._batch.reset(token)
+
+        # Only normal exit reaches publication. Preserve the list object and
+        # merge into its current contents so unrelated changes survive.
+        changes = {row[key]: copy.deepcopy(row) for row in staged}
+        if len(changes) != len(staged) or not original <= changes.keys() <= keys:
+            raise FixtureConfigError("Invalid fixture transaction result")
+        with store._lock:
+            if store.rows(table) is not backing or snapshot(backing) != before:
+                raise FixtureConfigError("Concurrent fixture transaction conflict")
+            merged = [changes.pop(row.get(key), row) for row in backing]
+            backing[:] = merged + list(changes.values())
 
     def rpc(self, name, params=None):
         if name in {"archive_insert_story", "archive_mark_read"}:

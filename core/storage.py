@@ -16,10 +16,11 @@ Environment variables:
 import json
 import logging
 import os
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ def _anonymous_media(community: dict) -> bool:
     """An object link can be reused without the current viewer's session."""
     from app.archive_visibility import visible
 
-    if not community.get("slug"):
+    if not isinstance(community, dict) or not community.get("slug"):
         return False
     if "privacy" not in community:
         # Only the offline JSON archive can rely on the schema default.
@@ -67,14 +68,23 @@ def _anonymous_media(community: dict) -> bool:
     return visible(community, None, "/photos/{filename:path}")
 
 
-def _archive_path(key: str | None, local: str) -> str | None:
-    """Return the gated path unless a direct object link is safe in this request."""
+def _request_media_scope():
     import sys
 
     module = sys.modules.get("app.archive_scope")
     scope = module.current_scope() if module and hasattr(module, "current_scope") else None
-    if scope is None:
-        scope = _media_scope.get()
+    return scope if scope is not None else _media_scope.get()
+
+
+def private_media_request() -> bool:
+    """A gated original must be available locally when the archive is private."""
+    scope = _request_media_scope()
+    return scope is not None and not _anonymous_media(scope.community)
+
+
+def _archive_path(key: str | None, local: str) -> str | None:
+    """Return the gated path unless a direct object link is safe in this request."""
+    scope = _request_media_scope()
     if scope is None:  # Standalone storage callers have no HTTP request.
         return None
     community = scope.community if isinstance(scope.community, dict) else {}
@@ -88,6 +98,41 @@ def _archive_path(key: str | None, local: str) -> str | None:
     if scope.mode == "open" or not slug or slug == "rhodes":
         return local
     return f"/c/{slug}{local}"
+
+
+def project_media_urls(value):
+    """Recheck stored object links at display time without editing cached metadata.
+
+    Only canonical links that the current request can generate again may be
+    replayed. A citation or attachment can refer to a different archive's key.
+    """
+    if not R2_PUBLIC_URL or _request_media_scope() is None:
+        return value
+    host = urlsplit(R2_PUBLIC_URL).hostname
+    if not host:
+        return value
+    object_url = re.compile(
+        rf"""(?:https?:)?//{re.escape(host)}\.?(?::\d+)?(?=[/?#\s]|$)[^\s<>"']*""", re.IGNORECASE
+    )
+
+    def published(match):
+        url = match.group()
+        for folder, build in (("raw_photos", get_photo_url), ("crops", get_crop_url_by_filename)):
+            prefix = f"{R2_PUBLIC_URL}/{folder}/"
+            if url.startswith(prefix) and build(unquote(url[len(prefix):])) == url:
+                return url
+        return ""
+
+    def project(item):
+        if isinstance(item, str):
+            return object_url.sub(published, item) if "//" in item else item
+        if isinstance(item, dict):
+            return {k: project(v) for k, v in item.items() if not isinstance(k, str) or project(k) == k}
+        if isinstance(item, list):
+            return [project(v) for v in item]
+        return item
+
+    return project(value)
 
 
 def get_photo_url(photo_path: str) -> str:

@@ -5,6 +5,7 @@ import re
 
 from starlette.responses import JSONResponse
 
+from app.archive_evidence import origin_matches, photo_matches
 from app.archive_gate import denied
 from app.browse_routes import visible_face_entries, visible_photos_for_faces
 from core.ui_safety import ensure_utf8_display
@@ -79,17 +80,37 @@ def _manual_adjacency(scope, people, show_theory):
     from app import main
     from app.page_routes import _merge_tree_relationships
 
-    community = scope.community or {}
+    def placed(pid):
+        return isinstance(pid, str) and scope.aliases.get(pid, pid) in main._legacy_evidence_ids(scope)
+
+    def local_edge(row):
+        if "photo_id" in row:
+            return photo_matches(scope, row["photo_id"], row, main._legacy_evidence_ids(scope, [row]))
+        if "community_id" in row or "community_slug" in row:
+            return origin_matches(scope, row)
+
+        # Without a cited photo, both endpoints of an existing manual edge
+        # need local placement and one must be exclusive.
+        exclusive = False
+        for key in ("person_a", "person_b"):
+            person = people[row[key]]
+            entries = person.get("anchor_ids", []) + person.get("candidate_ids", [])
+            placements = [
+                placed(scope.faces.get(e if isinstance(e, str) else e.get("face_id"))) for e in entries
+            ]
+            if not any(placements):
+                return False
+            exclusive = exclusive or all(placements)
+        return origin_matches(scope, row, legacy=exclusive)
+
     edges = (
         row
         for row in main._load_relationship_graph().get("relationships", [])
-        if row.get("source") == "manual"
-        and row.get("person_a") in people
-        and row.get("person_b") in people
+        if isinstance(row, dict)
+        and row.get("source") == "manual"
+        and all(isinstance(row.get(k), str) and row[k] in people for k in ("person_a", "person_b"))
         and row.get("type") in ("parent_child", "spouse")
-        and row.get("community_id", community.get("id")) == community.get("id")
-        and row.get("community_slug", community.get("slug")) == community.get("slug")
-        and ("photo_id" not in row or scope.photo(row["photo_id"]))
+        and local_edge(row)
     )
     ptc, ctp, pts = {}, {}, {}
     _merge_tree_relationships(edges, ptc, ctp, pts, lambda pid: pid, show_theory)

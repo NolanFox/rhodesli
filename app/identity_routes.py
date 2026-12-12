@@ -17,6 +17,7 @@ from starlette.responses import Response
 from core.registry import IdentityRegistry
 from core.ui_safety import ensure_utf8_display
 
+from app import profile_evidence
 from app.auth import _check_origin
 from app.main import rt
 from app.utils import photo_url, _section_for_state
@@ -3615,6 +3616,42 @@ def get(identity_id: str, sess=None, request=None):
     )
 
 
+def _profile_display(identity, is_admin, scope):
+    """Scoped panels have no global estimate fallback and keep edits in this archive."""
+    if scope.mode == "open":
+        return _main_mod._identity_metadata_display(identity, is_admin=is_admin)
+
+    iid = identity["identity_id"]
+    born, died = identity.get("birth_year"), identity.get("death_year")
+    summary = []
+    if born and died:
+        summary.append(f"{born}–{died}")
+    elif born or died:
+        summary.append(f"b. {born}" if born else f"d. {died}")
+    places = [identity.get(k) for k in ("birth_place", "death_place") if identity.get(k)]
+    if places:
+        summary.append(" → ".join(places))
+    if identity.get("maiden_name"):
+        summary.append(f"née {identity['maiden_name']}")
+    items = [P(" · ".join(summary), cls="text-xs text-slate-400 italic")] if summary else []
+    for key, label in (("relationship_notes", "Relationships"), ("bio", "Bio")):
+        if identity.get(key):
+            items.append(P(Span(f"{label}: ", cls="text-slate-500"), identity[key], cls="text-xs text-slate-300"))
+    if is_admin:
+        prefix = _main_mod.community_url_prefix(scope.community["slug"])
+        items.append(
+            Button(
+                "Edit" if items else "Edit Details",
+                cls="text-xs text-indigo-400 hover:text-indigo-300 underline",
+                hx_get=f"{prefix}/api/identity/{iid}/metadata-form",
+                hx_target=f"#metadata-{iid}",
+                hx_swap="innerHTML",
+                type="button",
+            )
+        )
+    return Div(*items, id=f"metadata-{iid}", cls="mt-2 space-y-0.5") if items else Span()
+
+
 @rt("/api/identity/{identity_id}/metadata-display")
 def get(identity_id: str, sess=None, request=None):
     """Return the metadata display (non-form) for an identity."""
@@ -3623,8 +3660,9 @@ def get(identity_id: str, sess=None, request=None):
         identity = registry.get_identity(identity_id)
     except KeyError:
         return Span()
-    is_admin = not _main_mod._check_admin(sess)
-    return _main_mod._identity_metadata_display(identity, is_admin=is_admin)
+    from app.archive_scope import scope_for
+
+    return _profile_display(identity, not _main_mod._check_admin(sess), scope_for(request))
 
 
 @rt("/api/identity/{identity_id}/metadata")
@@ -3679,7 +3717,12 @@ def post(
     from contextlib import ExitStack
     from copy import copy
 
-    from app.archive_scope import mutation_scope
+    from app.archive_scope import current_scope, mutation_scope, scope_for
+
+    scope = scope_for(request)
+    origin = profile_evidence.origin(scope)
+    if scope.mode != "open" and (not origin or scope is not current_scope()):
+        return Response(status_code=404)
 
     try:
         # Rename publishes history immediately. Hold both requested permissions
@@ -3691,12 +3734,12 @@ def post(
                 return Response(status_code=404)
 
             registry = _main_mod.load_registry()
-            if renamed and metadata:
-                # The loaded registry is shared. Stage the edited row and history
-                # so a rejected name cannot leave a bio in the live cache.
+            if origin or (renamed and metadata):
+                # Stage a storage row, never a projected display copy. Keep other
+                # archives and unsubmitted fields intact even on a combined edit.
                 registry = copy(registry)
                 registry._identities = registry._identities.copy()
-                registry._identities[identity_id] = registry.get_identity(identity_id)
+                registry._identities[identity_id] = registry._identities[identity_id].copy()
                 registry._history = registry._history.copy()
             if metadata:
                 registry.set_metadata(identity_id, metadata, user_source="admin_web")
@@ -3706,6 +3749,12 @@ def post(
                 except ValueError:
                     return _profile_edit_error("That name is unavailable. Choose a different name.", 400)
             if _main_mod.save_registry(registry, changed_ids={identity_id}) is False:
+                return _profile_edit_error("Could not save the profile. Please try again.", 503)
+            identity = registry.get_identity(identity_id)
+            if origin and (
+                any(identity.get(key) != value for key, value in metadata.items())
+                or (renamed and identity.get("name") != display_name[:100])
+            ):
                 return _profile_edit_error("Could not save the profile. Please try again.", 503)
 
         if renamed:
@@ -3728,8 +3777,7 @@ def post(
             )
 
         # Return updated display with success toast
-        identity = registry.get_identity(identity_id)
-        display = _main_mod._identity_metadata_display(identity, is_admin=True)
+        display = _profile_display(identity, True, scope)
         changes = len(metadata) + (1 if renamed else 0)
         msg = f"Updated ({changes} field{'s' if changes != 1 else ''})."
         if renamed:
@@ -3757,6 +3805,8 @@ def post(
         return tuple(oob_parts)
     except KeyError:
         return _main_mod.toast("Identity not found.", "error")
+    except (ValueError, RuntimeError, OSError):
+        return _profile_edit_error("Could not save the profile. Please try again.", 503)
 
 
 # =============================================================================

@@ -37,6 +37,16 @@ PHOTO_TEXT_FIELDS = (
     "donor",
     "notes",
 )
+PHOTO_METADATA_FIELDS = frozenset((*PHOTO_TEXT_FIELDS, "source", "collection", "source_url", "back_image"))
+
+
+class PhotoMetadataPatch(dict):
+    """Only the delta is serializable. Keep comparisons and the receipt off the wire."""
+
+    def __init__(self, fields, before):
+        super().__init__(fields)
+        self.before = before
+        self.receipt = None
 
 
 def validate_photo_entry(photo_id: str, entry: dict) -> None:
@@ -68,6 +78,7 @@ class PhotoRegistry:
         # Keep edit bookkeeping out of the serialized rows. A second snapshot
         # can legitimately contain older values for every field except its edit.
         self._stored_photo_ids: set[str] = set()
+        self._loaded_metadata: dict[str, dict] = {}
         self._metadata_before: dict[str, dict[str, tuple]] = {}
 
     def _edit_field(self, photo_id: str, key: str, value) -> None:
@@ -76,13 +87,21 @@ class PhotoRegistry:
         before.setdefault(key, (key in row, row.get(key)))
         row[key] = value
 
-    def metadata_patch(self, photo_id: str) -> dict:
-        """Only explicit edits, plus the required path on a first registration."""
+    def metadata_patch(self, photo_id: str) -> PhotoMetadataPatch:
+        """Compare edited fields against their loaded values, including SQL NULLs."""
         row = self._photos[photo_id]
-        fields = {key: row[key] for key in self._metadata_before.get(photo_id, ())}
+        originals = self._metadata_before.get(photo_id, {})
+        fields = {key: row[key] for key in originals}
         if photo_id not in self._stored_photo_ids:
+            # Registration defaults were never read from storage.
+            before = dict.fromkeys(fields)
             fields["path"] = row["path"]
-        return fields
+        elif photo_id in self._loaded_metadata:
+            loaded = self._loaded_metadata[photo_id]
+            before = {key: loaded.get(key) for key in fields}
+        else:
+            before = {key: old for key, (_, old) in originals.items()}
+        return PhotoMetadataPatch(fields, before)
 
     def finish_metadata_edits(self, photo_ids, *, committed: bool) -> None:
         """Consume only the selection. Restore failed edits before another save can replay them."""
@@ -90,6 +109,11 @@ class PhotoRegistry:
             before = self._metadata_before.pop(pid, {})
             if committed:
                 self._stored_photo_ids.add(pid)
+                patch = photo_ids.get(pid) if isinstance(photo_ids, dict) else None
+                if isinstance(patch, PhotoMetadataPatch) and patch.receipt is not None:
+                    # A subsequent edit must start from the acknowledged values.
+                    self._loaded_metadata.setdefault(pid, {}).update(patch.receipt)
+                    self._photos[pid].update(patch.receipt)
                 continue
             for key, (present, old) in before.items():
                 if present:
@@ -510,6 +534,9 @@ class PhotoRegistry:
                 if row.get("updated_at"):
                     entry["updated_at"] = row["updated_at"]
                 registry._photos[photo_id] = entry
+                registry._loaded_metadata[photo_id] = {
+                    key: row[key] for key in PHOTO_METADATA_FIELDS.intersection(row)
+                }
 
             registry._stored_photo_ids.update(registry._photos)
             registry._face_to_photo = face_to_photo

@@ -87,7 +87,7 @@ def estimate(scope, photo="", page=0, partial=False):
     if not scope.photo(photo):
         return Response(status_code=404)
     pid = scope.aliases.get(photo, photo)
-    labels = main._load_date_labels() or {}
+    labels = main._display_date_labels(scope) or {}
     owners = scope.rows.get(pid, ())
     label = labels.get(pid) or (labels.get(next(iter(owners))) if len(owners) == 1 else None)
     date = resolve_photo_date(main._photo_cache[pid], label)

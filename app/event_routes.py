@@ -225,6 +225,20 @@ def create_event(data: dict):
         return None
 
 
+def _link_acknowledged(result, **expected):
+    """Only a single returned row for the requested link confirms the change."""
+    archive_scope.invalidate()
+    rows = getattr(result, "data", None)
+    count = getattr(result, "count", None)
+    return (
+        isinstance(rows, list)
+        and len(rows) == 1
+        and isinstance(rows[0], dict)
+        and (count is None or (type(count) is int and count == 1))
+        and all(key in rows[0] and rows[0][key] == value for key, value in expected.items())
+    )
+
+
 def link_photo_to_event(event_id, photo_id):
     """Link a photo to an event."""
     client = get_supabase_client()
@@ -232,9 +246,9 @@ def link_photo_to_event(event_id, photo_id):
         return False
 
     try:
-        client.table("event_photos").insert({"event_id": event_id, "photo_id": photo_id}).execute()
-        archive_scope.invalidate()
-        return True
+        link = {"event_id": event_id, "photo_id": photo_id}
+        result = client.table("event_photos").insert(link).execute()
+        return _link_acknowledged(result, **link)
     except Exception:
         logger.exception("Failed to link photo %s to event %s", photo_id, event_id)
         return False
@@ -247,9 +261,8 @@ def unlink_photo_from_event(event_id, photo_id):
         return False
 
     try:
-        client.table("event_photos").delete().eq("event_id", event_id).eq("photo_id", photo_id).execute()
-        archive_scope.invalidate()
-        return True
+        result = client.table("event_photos").delete().eq("event_id", event_id).eq("photo_id", photo_id).execute()
+        return _link_acknowledged(result, event_id=event_id, photo_id=photo_id)
     except Exception:
         logger.exception("Failed to unlink photo %s from event %s", photo_id, event_id)
         return False
@@ -262,11 +275,9 @@ def link_participant_to_event(event_id, identity_id, role="attendee"):
         return False
 
     try:
-        client.table("event_participants").insert(
-            {"event_id": event_id, "identity_id": identity_id, "role": role}
-        ).execute()
-        archive_scope.invalidate()
-        return True
+        link = {"event_id": event_id, "identity_id": identity_id, "role": role}
+        result = client.table("event_participants").insert(link).execute()
+        return _link_acknowledged(result, **link)
     except Exception:
         logger.exception("Failed to link participant %s to event %s", identity_id, event_id)
         return False
@@ -279,9 +290,14 @@ def unlink_participant_from_event(event_id, identity_id):
         return False
 
     try:
-        client.table("event_participants").delete().eq("event_id", event_id).eq("identity_id", identity_id).execute()
-        archive_scope.invalidate()
-        return True
+        result = (
+            client.table("event_participants")
+            .delete()
+            .eq("event_id", event_id)
+            .eq("identity_id", identity_id)
+            .execute()
+        )
+        return _link_acknowledged(result, event_id=event_id, identity_id=identity_id)
     except Exception:
         logger.exception("Failed to unlink participant %s from event %s", identity_id, event_id)
         return False
@@ -586,7 +602,6 @@ def get(
         year_to=year_to,
         identity_id=identity_id,
     )
-    events = filter_events_for_request(events, request, include_unassigned=user_is_admin)
 
     # Build filter bar
     type_options = [Option("All Types", value="")]
@@ -639,8 +654,12 @@ def get(
     # Community URL prefix for user-facing links
     nav_prefix = _main_mod.community_url_prefix(community_slug)
 
-    # Event list
-    event_cards = [_event_card(e, nav_prefix=nav_prefix) for e in events]
+    # Keep shared, unattributed records out of the archive total and link choices.
+    event_cards = []
+    for event in events:
+        access = scope.event_access(event.get("id"), admin=user_is_admin, row=event)
+        if access:
+            event_cards.append(_event_card(event, nav_prefix=nav_prefix))
 
     # Create event section (admin only)
     create_section = None
@@ -671,7 +690,7 @@ def get(
                 Div(
                     H1("Life Events", cls="text-2xl font-serif font-bold text-white mb-2"),
                     P(
-                        f"{len(events)} event{'s' if len(events) != 1 else ''} in the archive",
+                        f"{len(event_cards)} event{'s' if len(event_cards) != 1 else ''} in the archive",
                         cls="text-slate-400 text-sm mb-6",
                     ),
                     filter_bar,
@@ -779,8 +798,10 @@ def get(event_id: str, sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
 
     event = get_event(event_id)
-    if not event or event.get("id") != event_id or not scope.event(event_id, admin=user_is_admin, row=event):
+    access = scope.event_access(event_id, admin=user_is_admin, row=event) if event else None
+    if not access or event.get("id") != event_id:
         return Response(status_code=404)
+    can_edit = user_is_admin and access == "allowed"
     participants = [p for p in get_event_participants(event_id) if scope.identity(p.get("identity_id"))]
     photos = [p for p in get_event_photos(event_id) if scope.photo(p.get("photo_id"))]
     nav_prefix = _main_mod.community_url_prefix(community_slug)
@@ -815,7 +836,7 @@ def get(event_id: str, sess=None, request=None):
                     hx_confirm="Remove this participant?",
                     cls="text-xs text-rose-400 hover:text-rose-300 ml-2",
                 )
-                if user_is_admin
+                if can_edit
                 else None,
                 cls="flex items-center py-1",
             )
@@ -846,7 +867,7 @@ def get(event_id: str, sess=None, request=None):
                         hx_confirm="Unlink this photo?",
                         cls="absolute top-1 right-1 w-5 h-5 bg-black/60 text-white text-xs rounded-full hover:bg-rose-600",
                     )
-                    if user_is_admin
+                    if can_edit
                     else None,
                     cls="relative",
                 )
@@ -854,7 +875,7 @@ def get(event_id: str, sess=None, request=None):
 
     # Admin: add participant form
     add_participant_form = None
-    if user_is_admin:
+    if can_edit:
         add_participant_form = Form(
             Input(
                 type="text",
@@ -886,7 +907,7 @@ def get(event_id: str, sess=None, request=None):
 
     # Admin: add photo form
     add_photo_form = None
-    if user_is_admin:
+    if can_edit:
         add_photo_form = Form(
             Input(
                 type="text",
@@ -1095,8 +1116,7 @@ def post(event_id: str, photo_id: str, sess=None):
         success = link_photo_to_event(event_id, photo_id)
     if success:
         return P("Photo linked to event.", cls="text-emerald-400 text-sm")
-    else:
-        return P("Failed to link photo.", cls="text-rose-400 text-sm")
+    return Response("Could not confirm linking the photo.", status_code=503, media_type="text/plain")
 
 
 @rt("/api/events/{event_id}/participants")
@@ -1117,8 +1137,7 @@ def post(event_id: str, identity_id: str, role: str = "attendee", sess=None):
         success = link_participant_to_event(event_id, identity_id, role=role)
     if success:
         return P("Participant added to event.", cls="text-emerald-400 text-sm")
-    else:
-        return P("Failed to add participant.", cls="text-rose-400 text-sm")
+    return Response("Could not confirm adding the participant.", status_code=503, media_type="text/plain")
 
 
 @rt("/api/events/{event_id}/photos/{photo_id}")
@@ -1136,8 +1155,7 @@ def delete(event_id: str, photo_id: str, sess=None):
         success = unlink_photo_from_event(event_id, photo_id)
     if success:
         return P("Photo unlinked.", cls="text-emerald-400 text-sm")
-    else:
-        return P("Failed to unlink photo.", cls="text-rose-400 text-sm")
+    return Response("Could not confirm unlinking the photo.", status_code=503, media_type="text/plain")
 
 
 @rt("/api/events/{event_id}/participants/{identity_id}")
@@ -1155,5 +1173,4 @@ def delete(event_id: str, identity_id: str, sess=None):
         success = unlink_participant_from_event(event_id, identity_id)
     if success:
         return P("Participant removed.", cls="text-emerald-400 text-sm")
-    else:
-        return P("Failed to remove participant.", cls="text-rose-400 text-sm")
+    return Response("Could not confirm removing the participant.", status_code=503, media_type="text/plain")
