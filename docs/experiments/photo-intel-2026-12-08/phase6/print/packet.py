@@ -4,8 +4,8 @@ Usage: python packet.py PRIVATE_INPUT_JSON RAW_DIR PRIVATE_OUTPUT --seed INT
 
 Supply a nonempty JSON list of {a, group} or {a, b, group} records. Use a
 private seed and a new destination outside Git and the source tree. Only
-sheets/ and the ordered manifest are for the blinded readers. Keep key.json,
-the input records and the seed separate from them.
+sheets/ and the common instructions go to blinded readers. The custodian
+keeps the ordered manifest, key, input records and seed separately.
 """
 
 import argparse
@@ -108,7 +108,7 @@ def _sheet(rows, paired, root):
 
 
 def build(records, raw, output, seed):
-    """Write a private packet once and return its reader-safe manifest."""
+    """Write a private packet once and return its integrity manifest."""
     root = Path(raw).resolve(strict=True)
     destination = _destination(Path(output), root)
     rows = json.loads(Path(records).read_text(encoding="utf-8"))
