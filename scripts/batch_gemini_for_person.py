@@ -228,12 +228,17 @@ def load_existing_estimates(*, without_gedcom: bool = False, local_inventory: bo
 
 def _save_date_estimate(client, photo_id: str, label_entry: dict) -> dict:
     """Send only estimate changes to the guarded writer, then return the cache entry."""
-    from app.supabase_data import _date_documents, _estimate_fields, merge_date_estimate
+    from app.supabase_data import (
+        ReviewedDateError, _date_documents, _estimate_fields, merge_date_estimate, propose_date_estimate,
+    )
 
     # Omit protected keys instead of replaying their potentially stale values.
     stored = dict(_date_documents(client, [photo_id])).get(photo_id, {})
-    fields = _estimate_fields(stored, label_entry, estimates_only=True)
-    committed = merge_date_estimate(client, photo_id, fields)
+    try:
+        fields = _estimate_fields(stored, label_entry, estimates_only=True)
+        committed = merge_date_estimate(client, photo_id, fields)
+    except ReviewedDateError:
+        committed = propose_date_estimate(client, photo_id, label_entry)
     if (
         not isinstance(committed, dict)
         or committed.get("photo_id") != photo_id

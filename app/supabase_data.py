@@ -766,12 +766,14 @@ def shadow_write_identity(identity_data: dict, strict: bool = False) -> None:
             raise
 
 
-def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> int:
+def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False, *, date_edits=None) -> int:
     """Shadow-write a batch of photos to Supabase. Returns count written.
 
     Args:
         photos_list: List of photo dicts with photo_id, path, etc.
         strict: If True, re-raise exceptions instead of swallowing them.
+        date_edits: Registry changes with their load-time expectations. An
+            empty mapping means no dates were edited. None denotes an import.
     """
     client = get_supabase_client()
     if not client:
@@ -783,7 +785,7 @@ def shadow_write_photos_batch(photos_list: list[dict], strict: bool = False) -> 
     batch_size = 100
     # Finish every required read before the first authoritative photo write.
     try:
-        plan = _prepare_photo_dates(client, photos_list)
+        plan = _prepare_photo_dates(client, photos_list, date_edits)
     except Exception:
         if strict:
             raise
@@ -1000,7 +1002,12 @@ def shadow_write_identities_batch(identities_list: list[dict], strict: bool = Fa
 # separate from the estimate in the existing per-photo date_labels.data JSONB.
 _PHOTO_DATE_KEY = "_photo_date"
 _MAX_DATE_PAGES = 10_000  # Fail explicitly if even a changing server never signals EOF.
-_PHOTO_DATE_FIELDS = ("date_taken", "date_taken_source", "exif_datetime", "exif_datetime_tag", "date_estimate")
+_PHOTO_DATE_GROUPS = (
+    ("date_taken", "date_taken_source"),
+    ("exif_datetime", "exif_datetime_tag"),
+    ("date_estimate",),
+)
+_PHOTO_DATE_FIELDS = tuple(key for group in _PHOTO_DATE_GROUPS for key in group)
 
 
 def _date_document_pages(client, photo_ids=None, *, versioned=False):
@@ -1031,10 +1038,10 @@ def _date_document_pages(client, photo_ids=None, *, versioned=False):
             if photo_ids is not None and pid not in photo_ids:
                 raise ValueError("Unexpected photo in date label projection")
             data = row["data"]
-            if not isinstance(data, dict):
-                if photo_ids is not None:
-                    raise ValueError("Cannot merge non-object date label data")
-                continue
+            if photo_ids is not None and not isinstance(data, dict):
+                raise ValueError("Cannot merge non-object date label data")
+            # Include unreadable documents in the drift check. Only the accepted
+            # traversal should determine which photos need a retry.
             page.append((pid, (data, row["updated_at"]) if versioned else data))
         yield page
     raise ConnectionError("Date label page limit exceeded without a terminal read")
@@ -1076,13 +1083,39 @@ def _photo_date_fields(photo):
     return {key: photo[key] for key in _PHOTO_DATE_FIELDS if key in photo}
 
 
+class _DateProjection(dict):
+    """Track unreadable documents separately from absent ones."""
+
+    def __init__(self):
+        super().__init__()
+        self.malformed = set()
+
+
+class _PhotoDates(_DateProjection):
+    def get(self, pid, default=None):
+        # The registry handles lookup errors per photo, retaining raw dates and
+        # healthy overlays while marking this load for retry. A scan-wide error
+        # would discard every other photo's dates.
+        if pid in self.malformed:
+            raise ValueError("Malformed photo date container")
+        return super().get(pid, default)
+
+
 def load_photo_dates(client) -> dict:
     """Only allow registry date fields through, never arbitrary label metadata."""
-    return {
-        pid: _photo_date_fields(data[_PHOTO_DATE_KEY])
-        for pid, data in _date_documents(client)
-        if isinstance(data.get(_PHOTO_DATE_KEY), dict)
-    }
+    dates = _PhotoDates()
+    for pid, data in _date_documents(client):
+        if not isinstance(data, dict):
+            dates.malformed.add(pid)
+            continue
+        if _PHOTO_DATE_KEY not in data:
+            continue
+        capture = data[_PHOTO_DATE_KEY]
+        if isinstance(capture, dict):
+            dates[pid] = _photo_date_fields(capture)
+        else:
+            dates.malformed.add(pid)
+    return dates
 
 
 def _merge_photo_dates(previous, fields):
@@ -1090,7 +1123,8 @@ def _merge_photo_dates(previous, fields):
 
     # Legacy imports put device clocks in date_taken. If both kinds arrive
     # separately, keep the documented value there and the clock in EXIF.
-    if "date_taken" in previous and "date_taken" in fields:
+    # Reclassifying the same literal changes its source, without creating a second clock.
+    if "date_taken" in previous and "date_taken" in fields and fields["date_taken"] != previous["date_taken"]:
         old_kind = date_taken_kind(previous["date_taken"], previous)
         new_kind = date_taken_kind(fields["date_taken"], fields)
         if old_kind == "device_timestamp" and new_kind == DOCUMENTED and not previous.get("exif_datetime"):
@@ -1117,7 +1151,7 @@ def _date_versions(client, ids):
     return versions
 
 
-def _guarded_merge(client, pid, snapshot, merge, *, return_row=False):
+def _guarded_merge(client, pid, snapshot, merge, *, return_row=False, confirm_data=False):
     """Optimistic update. Only cooperating writers advance the version column."""
     from datetime import datetime, timedelta, timezone
 
@@ -1145,6 +1179,8 @@ def _guarded_merge(client, pid, snapshot, merge, *, return_row=False):
             and isinstance(result[0], dict)
             and result[0].get("photo_id") == pid
         ):
+            if confirm_data and result[0].get("data") != patch["data"]:
+                raise ConnectionError("Unconfirmed capture data")
             return result[0] if return_row else True
         if result != []:
             raise ConnectionError("Unconfirmed date document write")
@@ -1154,28 +1190,99 @@ def _guarded_merge(client, pid, snapshot, merge, *, return_row=False):
     raise ConnectionError("Concurrent date edits, retry with fresh data")
 
 
-def _prepare_photo_dates(client, photos):
-    updates = {p["photo_id"]: fields for p in photos if (fields := _photo_date_fields(p))}
-    existing = _date_versions(client, updates)
-    return {pid: (pid, existing.get(pid), fields) for pid, fields in updates.items()}
+def _date_group(dates, group):
+    return {key: dates[key] for key in group if key in dates}
+
+
+def _capture_changes(original, proposed, stored, explicit=()):
+    """Compare visible pairs, but guard each edit against the actual stored pair."""
+    from core.photo_dates import validated_photo_dates
+
+    changes = {}
+    for group in _PHOTO_DATE_GROUPS:
+        wanted = _date_group(proposed, group)
+        # A deliberate repeat must still detect a newer conflicting edit.
+        if group[0] not in explicit and wanted == _date_group(original, group):
+            continue
+        if validated_photo_dates(wanted)[1]:
+            raise ValueError("Invalid capture value or provenance")
+        changes[group] = (_date_group(stored, group), wanted)
+    return changes
+
+
+def _apply_capture_changes(current, changes):
+    """Apply only edited groups to the latest overlay, including on CAS retries."""
+    if not isinstance(current, dict):
+        raise ValueError("Malformed capture provenance")
+    dates = current.copy()
+    for group, (expected, wanted) in changes.items():
+        latest = _date_group(current, group)
+        if latest == wanted:
+            continue  # Idempotent replay after a partial save.
+        if latest != expected:
+            raise ConnectionError("Capture changed during edit, reload before saving")
+        for key in group:
+            dates.pop(key, None)
+        dates.update(wanted)
+    return dates
+
+
+def _registry_photo_date_delta(registry, items):
+    """Plan literal edits separately from imports that reconcile legacy device clocks."""
+    loaded = getattr(registry, "_loaded_photo_dates", None)
+    if not isinstance(loaded, dict):
+        loaded = {}
+    stored_dates = getattr(registry, "_stored_photo_dates", loaded)
+    explicit = getattr(registry, "_explicit_date_edits", {})
+    projected, overlays, edits = {}, {}, {}
+    for item in items:
+        pid = item["photo_id"]
+        current = projected[pid] = _photo_date_fields(item)
+        stored = stored_dates.get(pid, {}) if pid in loaded else {}
+        changes = _capture_changes(loaded.get(pid, {}), current, stored, explicit.get(pid, ()))
+        if changes:
+            edits[pid] = changes
+            # Advance only the pairs this caller has seen, never concurrent edits.
+            stored = _apply_capture_changes(stored, changes)
+        if stored:
+            overlays[pid] = stored
+    return projected, overlays, edits
+
+
+def _prepare_photo_dates(client, photos, date_edits=None):
+    if date_edits is None:
+        updates = {p["photo_id"]: fields for p in photos if (fields := _photo_date_fields(p))}
+        existing = _date_versions(client, updates)
+        date_edits = {}
+        for pid, fields in updates.items():
+            # Direct imports have no registry load. Guard them from this read onward.
+            before = existing[pid][0].get(_PHOTO_DATE_KEY, {}) if pid in existing else {}
+            if not isinstance(before, dict):
+                raise ValueError("Malformed capture provenance")
+            date_edits[pid] = _capture_changes(before, _merge_photo_dates(before, fields), before)
+    else:
+        existing = _date_versions(client, date_edits)
+
+    plan = {}
+    for pid, changes in date_edits.items():
+        snapshot = existing.get(pid)
+        data = snapshot[0] if snapshot is not None else {}
+        # Reject known conflicts before any photo upsert, even across batches.
+        _apply_capture_changes(data.get(_PHOTO_DATE_KEY, {}), changes)
+        plan[pid] = (pid, snapshot, changes)
+    return plan
 
 
 def _commit_photo_dates(client, plan):
-    for pid, snapshot, fields in plan:
+    for pid, snapshot, changes in plan:
         def merge(data):
-            previous = data.get(_PHOTO_DATE_KEY, {})
-            if not isinstance(previous, dict):
-                raise ValueError("Malformed capture provenance")
-            dates = _merge_photo_dates(previous, fields.copy())
-            if dates == previous:
-                return None
-            if snapshot is not None and snapshot[0].get(_PHOTO_DATE_KEY, {}) != previous:
-                raise ConnectionError("Capture changed during edit, reload before saving")
-            if snapshot is None and previous:
-                raise ConnectionError("Concurrent capture insert, reload before saving")
-            return {"data": {**data, _PHOTO_DATE_KEY: dates}}
+            current = data.get(_PHOTO_DATE_KEY, {})
+            dates = _apply_capture_changes(current, changes)
+            if dates != current:
+                return {"data": {**data, _PHOTO_DATE_KEY: dates}}
+            return None
 
-        _guarded_merge(client, pid, snapshot, merge)
+        _guarded_merge(client, pid, snapshot, merge, confirm_data=True)
 
 
 def _write_photo_dates(client, photos):
@@ -1192,6 +1299,10 @@ _ENRICHMENT_FIELDS = {
     "anchor_comparisons", "event_context", "event_context_source", "event_context_created_at",
     "relationship_inference", "relationship_inference_source",
 }
+
+
+class ReviewedDateError(ValueError):
+    """The estimate writer must not replace a reviewer decision."""
 
 
 def _human_label(value):
@@ -1211,7 +1322,7 @@ def _estimate_fields(stored, incoming, *, estimates_only):
     fields = {k: v for k, v in incoming.items() if k not in protected}
     if _human_label(stored) or _human_label(stored.get("date_estimation")):
         if estimates_only:
-            raise ValueError("Refusing to replace a human date")
+            raise ReviewedDateError("Refusing to replace a human date")
         # Reanalysis can include a copy of the old label, including its human source.
         # A fresh proposal must never inherit that review.
         proposal = {k: fields.pop(k) for k in _DATE_PROPOSAL_FIELDS if k in fields}
@@ -1262,6 +1373,23 @@ def merge_date_estimate(client, photo_id, fields):
     def merge(stored):
         accepted = _estimate_fields(stored, fields, estimates_only=True)
         return {"data": {**stored, **accepted}}
+
+    return _guarded_merge(client, photo_id, snapshot, merge, return_row=True)
+
+
+def propose_date_estimate(client, photo_id, fields):
+    """Keep a new model suggestion separate, even if the review changed during a retry."""
+    proposal = {key: value for key, value in fields.items() if key in _DATE_PROPOSAL_FIELDS}
+    if _human_label(proposal):
+        proposal.pop("source")
+    if not proposal:
+        raise ReviewedDateError("No independent estimate to propose for the reviewed date")
+    snapshot = _date_versions(client, [photo_id]).get(photo_id)
+
+    def merge(stored):
+        if not stored:
+            raise ConnectionError("Reviewed date missing during proposal")
+        return {"data": {**stored, "model_date_proposal": proposal}}
 
     return _guarded_merge(client, photo_id, snapshot, merge, return_row=True)
 
@@ -1319,8 +1447,11 @@ def load_date_labels_from_supabase() -> dict | None:
         return None
 
     try:
-        labels = {}
+        labels = _DateProjection()
         for pid, data in _date_documents(sb):
+            if not isinstance(data, dict):
+                labels.malformed.add(pid)
+                continue
             label = {key: value for key, value in data.items() if key != _PHOTO_DATE_KEY}
             if label:
                 labels[pid] = label

@@ -74,6 +74,7 @@ class PhotoRegistry:
         self._photos: dict[str, dict] = {}
         self._face_to_photo: dict[str, str] = {}
         self.photo_dates_unavailable = False  # Transient, never persisted in the photo index.
+        self._explicit_date_edits: dict[str, set[str]] = {}
         self._filename_to_photo_id: dict[str, str] = {}  # basename -> photo_id
         self._sha256_to_photo_id: dict[str, str] = {}  # SHA256(basename)[:16] -> photo_id
 
@@ -328,9 +329,19 @@ class PhotoRegistry:
             "parent_photo_id",
             "related_media",
         }
+        # A replacement value needs its own provenance. A source-only edit
+        # still refers to the current value, and an explicit repeat is valid.
+        photo = self._photos[photo_id]
+        for field, source in (("date_taken", "date_taken_source"), ("exif_datetime", "exif_datetime_tag")):
+            if field in metadata or source in metadata:
+                self._explicit_date_edits.setdefault(photo_id, set()).add(field)
+            if field in metadata and metadata[field] != photo.get(field) and source not in metadata:
+                photo.pop(source, None)
+        if "date_estimate" in metadata:
+            self._explicit_date_edits.setdefault(photo_id, set()).add("date_estimate")
         for key, value in metadata.items():
             if key in valid_keys:
-                self._photos[photo_id][key] = value
+                photo[key] = value
         return True
 
     def get_metadata(self, photo_id: str) -> dict:
@@ -490,6 +501,9 @@ class PhotoRegistry:
             # This transient baseline is never serialized to the offline index.
             from app.supabase_data import _photo_date_fields
 
+            # Legacy columns can contribute to the displayed projection. Keep
+            # the actual JSON overlay separately for write conflict checks.
+            registry._stored_photo_dates = photo_dates
             registry._loaded_photo_dates = {
                 pid: _photo_date_fields(row) for pid, row in registry._photos.items()
             }

@@ -2385,6 +2385,27 @@ def _get_best_proposal_for_identity(identity_id: str, *, proposals_index: dict[s
 # DISCOVERY LAYER CACHES (date labels + search index)
 # =============================================================================
 
+from concurrent.futures import Future as _Future
+
+
+# _build_caches can join a load while holding _cache_lock. The registry
+# loader must never need that lock to finish, even on a failed read.
+_photo_load_lock = _registry_threading.Lock()
+
+
+class _PendingPhotoLoad(_Future):
+    """One cold read. Clearing the cache also detaches its pending result."""
+
+    def __init__(self):
+        super().__init__()
+        self.owner = _registry_threading.get_ident()
+
+    def wait(self):
+        if self.owner == _registry_threading.get_ident():
+            raise RuntimeError("Recursive photo cache load")
+        return self.result()
+
+
 _date_labels_cache = None
 _search_index_cache = None
 _birth_year_cache = None
@@ -2394,18 +2415,24 @@ _ml_review_decisions_cache = None
 def _load_date_labels() -> dict:
     """Load date labels from ML pipeline output, keyed by photo_id for O(1) lookup.
 
-    When DATA_SOURCE=postgres, loads from Supabase with JSON fallback.
-    When DATA_SOURCE=json (default), loads from JSON file.
+    Postgres failures are retryable. The JSON file is used only in JSON mode.
 
     Labels are indexed by BOTH their original photo_index ID (e.g. inbox_*)
     AND the SHA256 cache ID used by _photo_cache. This dual-keying handles
     the ID mismatch between photo_index.json and the embeddings-based cache.
     """
     global _date_labels_cache
-    if _date_labels_cache is not None:
-        return _date_labels_cache
+    postgres = DATA_SOURCE == "postgres"
+    with _photo_load_lock:
+        current = _date_labels_cache
+        if current is None and postgres:
+            pending = _date_labels_cache = _PendingPhotoLoad()
+    if current is not None:
+        return current.wait() if isinstance(current, _PendingPhotoLoad) else current
 
-    if DATA_SOURCE == "postgres":
+    if postgres:
+        publish = None
+        labels = {}
         try:
             from app.supabase_data import load_date_labels_from_supabase
 
@@ -2428,14 +2455,25 @@ def _load_date_labels() -> dict:
                         logging.info(f"Date labels: added {aliases_added} SHA256 aliases for inbox IDs")
                 except Exception as alias_err:
                     logging.warning(f"Date labels dual-keying failed (non-fatal): {alias_err}")
+                else:
+                    # Serve readable labels now. Retry incomplete documents or
+                    # failed alias resolution on the next independent lookup.
+                    if not getattr(result, "malformed", None):
+                        publish = result
                 logging.info(f"Loaded {len(result)} date labels from Postgres")
-                _date_labels_cache = result
-                return _date_labels_cache
-            logging.warning("Postgres date labels: Supabase returned None, returning empty (no JSON fallback — AD-232)")
+                labels = result
+            else:
+                logging.warning(
+                    "Postgres date labels: Supabase returned None, returning empty (no JSON fallback — AD-232)"
+                )
         except Exception as e:
             logging.error(f"Postgres date labels load failed, returning empty (no JSON fallback — AD-232): {e}")
-        # Do NOT cache empty on failure — next request should retry (Codex P1 fix)
-        return {}
+        finally:
+            with _photo_load_lock:
+                if _date_labels_cache is pending:
+                    _date_labels_cache = publish
+            pending.set_result(labels)
+        return labels
 
     # JSON mode (DATA_SOURCE=json) — rollback escape hatch only
     _date_labels_cache = {}
@@ -3344,7 +3382,17 @@ def load_photo_registry():
     PRD-051 Phase 1 (Session 112): Supabase is the single source of truth.
     """
     global _photo_registry_cache
-    if _photo_registry_cache is None:
+    # Use the pending object itself as a generation token. Invalidation
+    # (including a direct reset to None) can start a fresh load immediately.
+    with _photo_load_lock:
+        current = _photo_registry_cache
+        if current is None:
+            pending = _photo_registry_cache = _PendingPhotoLoad()
+    if current is not None:
+        return current.wait() if isinstance(current, _PendingPhotoLoad) else current
+
+    publish = None
+    try:
         from core.photo_registry import PhotoRegistry
 
         if DATA_SOURCE == "postgres":
@@ -3356,20 +3404,29 @@ def load_photo_registry():
                     "Set DATA_SOURCE=json on Railway as emergency rollback."
                 )
             if getattr(loaded, "photo_dates_unavailable", False) is not True:
-                _photo_registry_cache = loaded
-            return loaded
-
-        # JSON mode (DATA_SOURCE=json) — rollback escape hatch only
-        photo_index_path = data_path / "photo_index.json"
-        if photo_index_path.exists():
+                publish = loaded
+        else:
+            # JSON mode (DATA_SOURCE=json) — rollback escape hatch only
+            photo_index_path = data_path / "photo_index.json"
             try:
-                _photo_registry_cache = PhotoRegistry.load(photo_index_path)
+                loaded = PhotoRegistry.load(photo_index_path) if photo_index_path.exists() else PhotoRegistry()
             except (ValueError, OSError) as e:
                 logging.error(f"Failed to load photo registry from {photo_index_path}: {e}")
-                _photo_registry_cache = PhotoRegistry()
-        else:
-            _photo_registry_cache = PhotoRegistry()
-    return _photo_registry_cache
+                loaded = PhotoRegistry()
+            publish = loaded
+    except BaseException as exc:
+        with _photo_load_lock:
+            if _photo_registry_cache is pending:
+                _photo_registry_cache = None
+        pending.set_exception(exc)
+        raise
+    with _photo_load_lock:
+        if _photo_registry_cache is pending:
+            _photo_registry_cache = publish
+    # Already waiting callers share even a degraded result. The next
+    # independent call retries it instead of finding it in the cache.
+    pending.set_result(loaded)
+    return loaded
 
 
 def save_photo_registry(registry):
@@ -3388,18 +3445,14 @@ def save_photo_registry(registry):
     if DATA_SOURCE == "postgres":
         # Synchronous write — failures are visible (Session 105b)
         try:
-            from app.supabase_data import _photo_date_fields, shadow_write_photos_batch, shadow_write_photo_faces_batch
+            from app.supabase_data import (
+                _registry_photo_date_delta,
+                shadow_write_photos_batch,
+                shadow_write_photo_faces_batch,
+            )
 
-            original = getattr(registry, "_loaded_photo_dates", None)
-            if isinstance(original, dict):
-                for item in items:
-                    pid = item["photo_id"]
-                    if pid not in original:
-                        continue  # A newly registered photo can carry initial dates.
-                    for field, value in _photo_date_fields(item).items():
-                        if field in original[pid] and original[pid][field] == value:
-                            del item[field]  # An unrelated metadata edit must not replay an old date.
-            shadow_write_photos_batch(items, strict=True)
+            projected, pending_overlays, edits = _registry_photo_date_delta(registry, items)
+            shadow_write_photos_batch(items, strict=True, date_edits=edits)
             shadow_write_photo_faces_batch(face_items, strict=True)
         except Exception:
             _photo_registry_cache = None
@@ -3419,6 +3472,11 @@ def save_photo_registry(registry):
     registry.save(photo_index_path)
 
     if DATA_SOURCE == "postgres":
+        # Advance only after the entire save succeeds, using the submitted
+        # snapshot so an in-flight local edit stays dirty for the next save.
+        registry._loaded_photo_dates = projected
+        registry._stored_photo_dates = pending_overlays
+        registry._explicit_date_edits = {}
         return
 
     # JSON mode: shadow-write to Supabase in background
@@ -3705,7 +3763,8 @@ _photo_cache_needs_dates = False
 _face_to_photo_cache = None
 _photo_id_aliases = None  # Maps photo_index.json IDs → SHA256 cache IDs
 _photo_alias_build_failed = False  # True when the alias map may be partial (scoped views fail closed)
-_photo_cache_building = False  # True while _build_caches runs: the cache is readable before its aliases
+_photo_cache_building = False
+_photo_cache_generation = 0  # Discard maps built across a full invalidation.
 
 
 def _invalidate_all_caches():
@@ -3722,15 +3781,20 @@ def _invalidate_all_caches():
     global _community_photo_ids_cache, _community_identity_ids_cache, _community_ids_cache_ts
     global _face_data_cache, _raw_embeddings_cache
     global _photo_dimensions_cache, _crop_files_cache
-    _photo_cache = None
-    _face_to_photo_cache = None
-    _photo_id_aliases = None
-    _date_labels_cache = None
+    global _photo_cache_generation
+    # Never wait for the builder here. It may itself be waiting for a read
+    # that this invalidation needs to detach.
+    with _photo_load_lock:
+        _photo_cache_generation += 1
+        _photo_cache = None
+        _face_to_photo_cache = None
+        _photo_id_aliases = None
+        _date_labels_cache = None
+        _photo_registry_cache = None
     _photo_locations_cache = None
     _registry_cache = None
     _registry_cache_ts = 0.0
     _registry_cache_key = None
-    _photo_registry_cache = None
     _face_data_cache = None
     _raw_embeddings_cache = None
     _photo_dimensions_cache = None
@@ -3853,7 +3917,9 @@ def _upload_new_files_to_r2(data_dir: Path, job_id: str):
 
 def _photo_cache_current():
     # Keep authoritative aliases during outages. Rebuild the metadata once a registry retry succeeds.
-    return _photo_cache is not None and not (_photo_cache_needs_dates and _photo_registry_cache is not None)
+    registry = _photo_registry_cache
+    recovered = registry is not None and not isinstance(registry, _PendingPhotoLoad)
+    return _photo_cache is not None and not (_photo_cache_needs_dates and recovered)
 
 
 def _build_caches():
@@ -3896,12 +3962,9 @@ def _build_caches_impl():
     global _photo_cache_needs_dates
     if _photo_cache_current():
         return  # Fast path: already built
-    with _cache_lock:
-        if _photo_cache_current():
-            return  # Double-check after acquiring lock
-        # Other requests take the fast path as soon as _photo_cache is set, before the alias map
-        # below exists; scoped authorization denies until the build finishes (_cache_registry_rows).
-        _photo_cache_building = True
+
+    def build_maps():
+        # Keep all three maps local until they can be published together.
         _photo_cache = load_embeddings_for_photos()
         _photo_cache_needs_dates = False
 
@@ -4122,12 +4185,39 @@ def _build_caches_impl():
             # registry rows; community-scoped views treat it as unavailable (fail closed).
             _photo_alias_build_failed = True
             logging.warning("Photo alias map incomplete; community-scoped photo views will fail closed", exc_info=True)
-        _photo_cache_building = False
+        return (
+            _photo_cache,
+            _face_to_photo_cache,
+            _photo_id_aliases,
+            _photo_alias_build_failed,
+            _photo_cache_needs_dates,
+        )
+
+    with _cache_lock:
+        if _photo_cache_current():
+            return
+        _photo_cache_building = True
+        for _ in range(2):
+            generation = _photo_cache_generation
+            maps = build_maps()
+            with _photo_load_lock:
+                if generation != _photo_cache_generation:
+                    continue
+                (
+                    _photo_cache,
+                    _face_to_photo_cache,
+                    _photo_id_aliases,
+                    _photo_alias_build_failed,
+                    _photo_cache_needs_dates,
+                ) = maps
+                _photo_cache_building = False
+                return
+        raise RuntimeError("Photo caches repeatedly invalidated during build")
 
 
 def get_photo_metadata(photo_id: str) -> dict:
     """Get photo metadata including face bboxes."""
-    if _photo_cache_needs_dates and _photo_cache is not None and _photo_registry_cache is None:
+    if _photo_cache_needs_dates and _photo_cache is not None:
         # Metadata-only callers may never visit a page that retries the registry.
         # Hold the existing alias map until the optional overlay recovers.
         load_photo_registry()
