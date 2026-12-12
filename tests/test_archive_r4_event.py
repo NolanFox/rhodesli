@@ -81,11 +81,12 @@ def test_linking_shared_participant_keeps_archive(event_lab, privacy):
     assert c.get(B + DETAIL).status_code == 404
 
 
-def test_shared_links_keep_legacies_but_do_not_rescue_invalid_creators(event_lab):
+def test_shared_links_require_proven_origin(event_lab):
     lab = event_lab
     for key, creator in (
         ("legacy", None),
         ("plain", "author@example.test"),
+        ("qualified", "archive:v1:b-id:author@example.test"),
         ("broken", "archive:v1:b-id:"),
         ("future", "archive:v2:b-id:author@example.test"),
     ):
@@ -98,7 +99,7 @@ def test_shared_links_keep_legacies_but_do_not_rescue_invalid_creators(event_lab
             listing = lab.c.get(prefix + "/events")
             assert listing.status_code == 200
             for row in lab.db.store.rows("life_events"):
-                allowed = row["id"] in {"legacy", "plain"}
+                allowed = row["id"] == "qualified" and prefix == B
                 detail = lab.c.get(prefix + "/events/" + row["id"])
                 assert detail.status_code == (200 if allowed else 404)
                 assert (row["title"] in listing.text) == allowed
