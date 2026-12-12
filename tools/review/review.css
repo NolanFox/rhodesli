@@ -48,3 +48,15 @@ pre{font:inherit;font-size:.9rem;white-space:pre-wrap;margin:.5rem 0}
 .human{padding:.6rem;border-left:4px solid #2a7563;background:#e5f0eb;margin:.6rem 0}
 @media(max-width:820px){.layout{grid-template-columns:100%}.viewer{position:static}#window{max-height:56vh}}
 @media(max-width:520px){.grid,.filters{display:grid;grid-template-columns:100%}.filters select{width:100%}header{gap:0}.card img{height:260px}}
+.names{max-width:48rem}
+.names a{display:flex;gap:1rem;padding:.8rem .4rem;justify-content:space-between;border-bottom:1px solid var(--rule)}
+.names span{white-space:nowrap}
+.face{padding:.75rem;border:1px solid var(--rule);border-radius:10px;background:#efece1}
+.face-head{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:.85rem}
+.face-head h3{margin:0}
+.face-head img{object-fit:contain;border-radius:6px;background:#202625}
+.face-head button{margin-top:.35rem}
+.box b{position:absolute;bottom:100%;left:-2px;line-height:1.25;font-size:.875rem;font-weight:700}
+.box.at-top b{bottom:auto;top:0}
+.box.active{outline:3px solid #007161;z-index:1;box-shadow:0 0 0 5px #fff}
+.face.selected{border-color:var(--ink)}

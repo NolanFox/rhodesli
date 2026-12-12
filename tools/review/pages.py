@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from .build_bundle import AI, FLAGS, PROVENANCE
 from .events import active, human_items
+from .browse import name_counts
 
 
 def show(value):
@@ -24,7 +25,7 @@ def page(title, body, manifest):
     <title>{show(title)} · Private review</title><link rel="stylesheet" href="/review.css">
     <script defer src="/viewer.js"></script>
     <header><strong>Private review &nbsp; / &nbsp; Local only</strong><nav>
-    <a href="/">Collection</a> Export history <a href="/events.json">JSON</a><a href="/events.csv">CSV</a>
+    <a href="/">Collection</a><a href="/names">Confirmed names</a> Export history <a href="/events.json">JSON</a><a href="/events.csv">CSV</a>
     </nav></header><p class="sub">{show(manifest["warning"])} Decisions stay in a separate local log.</p>
     <main>{body}</main></html>"""
 
@@ -33,7 +34,23 @@ def badges(row):
     return "".join(f'<span class="badge">{FLAGS[k]}</span>' for k in row["flags"])
 
 
-def grid(manifest, rows, events, order, flag, ids):
+def names_page(manifest, rows):
+    counts = name_counts(rows)
+    body = """<h1>Confirmed names</h1><p>Existing CONFIRMED (human) assignments by distinct photo.
+    Machine proposals, candidate links and unnamed records are excluded.</p><section class="names">"""
+    for label in sorted(counts, key=lambda n: (n.casefold(), n)):
+        count = counts[label]
+        body += f'<a href="{link("/", name=label)}"><b>{show(label)}</b><span>{count} {"photo" if count == 1 else "photos"}</span></a>'
+    if not counts:
+        body += "<p>No confirmed names in this collection.</p>"
+    return page("Confirmed names", body + "</section>", manifest)
+
+
+def grid(manifest, rows, events, order, flag, ids, text="", name=""):
+    selected = ""
+    if name:
+        selected = f'<input type="hidden" name="name" value="{escape(name)}"><span class="good badge">Confirmed · {show(name)}</span><a href="{link("/", order=order, flag=flag, q=text)}">Clear name</a>'
+
     latest = {(e["photo_id"], e["item"]): e for e in active(events)}
     reviewed = {p for p, k in latest}
     corrected = sum(e["action"] == "CORRECT" for e in latest.values())
@@ -53,16 +70,18 @@ def grid(manifest, rows, events, order, flag, ids):
     title = manifest["collection"]
     body = f"""<h1>{show(title)}</h1><p>Decisions on <b>{len(reviewed)} of {len(rows)}</b> photos ·
     {corrected} current corrections · {added} current manual entries</p>
-    <form class="row filters" method="get"><label>Review queue<select name="flag">{options(flags, flag)}</select></label>
+    <form class="row filters" method="get">{selected}
+    <label>Search existing text<input type="search" name="q" value="{escape(text)}" placeholder="Name, caption or note"></label>
+    <label>Review queue<select name="flag">{options(flags, flag)}</select></label>
     <label>Browse by<select name="order">{options(manifest["order_labels"], order)}</select></label>
     <button type="submit">Apply</button><span>{len(ids)} photos</span></form>
-    <p class="sub">Flags describe the original records. Neither order establishes when a picture was taken.</p>
+    <p class="sub">Search uses existing human labels, captions and notes. Flags describe the original records. Neither order establishes when a picture was taken.</p>
     <section class="grid">"""
     for pid in ids:
         r = rows[pid]
         named = sum(face["named"] for face in r["faces"])
         status = '<span class="badge good">Has decisions</span>' if pid in reviewed else ""
-        body += f"""<a class="card" href="{link("/photo", id=pid, order=order, flag=flag)}">
+        body += f"""<a class="card" href="{link("/photo", id=pid, order=order, flag=flag, q=text, name=name)}">
         <img loading="lazy" src="{link("/thumb", id=pid)}" alt="">
         <b>{show(r["filename"])}</b><br>{named} of {len(r["faces"])} faces named<br>{status}{badges(r)}</a>"""
     return page(title, body + "</section>", manifest)
@@ -109,25 +128,27 @@ def viewer(row):
     for i, f in enumerate(row["faces"], 1):
         if f["box"]:
             x, y, right, bottom = map(float, f["box"])
-            boxes += f'<span class="box" style="left:{100 * x / w}%;top:{100 * y / h}%;width:{100 * (right - x) / w}%;height:{100 * (bottom - y) / h}%"><b>{i}</b></span>'
+            boxes += f'<span class="box" data-record="{i}" style="left:{100 * x / w}%;top:{100 * y / h}%;width:{100 * (right - x) / w}%;height:{100 * (bottom - y) / h}%"><b>{i}</b></span>'
+    toggle = '<button id="toggle-boxes" aria-pressed="true">Hide boxes</button>' if boxes else ""
     return f"""<div class="viewer"><div id="window" tabindex="0" aria-label="Whole photograph, scroll to pan">
     <div id="canvas"><img draggable="false" src="{link("/image", id=row["id"])}" width="{w}" height="{h}"
     style="height:auto" alt="Whole photograph">{boxes}</div></div>
     <nav><button data-zoom="1.5" aria-label="Zoom in">＋</button><button data-zoom="0.666667" aria-label="Zoom out">−</button>
-    <button data-zoom="0">Fit</button><output>100%</output><small>Drag or scroll to pan · {w} × {h}</small></nav>
+    <button data-zoom="0">Fit</button><output>100%</output>{toggle}<small>Drag or scroll to pan · {w} × {h}</small></nav>
     {badges(row)}<p class="sub">{show(row["scan"]["label"])} · {show(row["scan"]["scan"])}
     <br>File modified · {show(row["scan"]["modified"])}</p></div>"""
 
 
-def detail(manifest, rows, events, row, order, flag, ids, csrf):
+def detail(manifest, rows, events, row, order, flag, ids, csrf, text="", name=""):
     pid = row["id"]
 
     hidden = "".join(
-        f'<input type="hidden" name="{k}" value="{escape(v)}">' for k, v in dict(id=pid, order=order, flag=flag).items()
+        f'<input type="hidden" name="{k}" value="{escape(v)}">'
+        for k, v in dict(id=pid, order=order, flag=flag, q=text, name=name).items()
     )
 
     def url(other):
-        return link("/photo", id=other, order=order, flag=flag)
+        return link("/photo", id=other, order=order, flag=flag, q=text, name=name)
 
     def review(key):
         history = [e for e in events if e["photo_id"] == pid and e["item"] == key]
@@ -152,7 +173,7 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf):
         return f"""<article><div class="eyebrow">{show(title)}</div><div class="value">{value}</div>
         <p>{info}</p>{note}{review(key)}</article>"""
 
-    nav = f'<nav><a href="{link("/", order=order, flag=flag)}">Grid</a> · {manifest["order_labels"][order]}'
+    nav = f'<nav><a href="{link("/", order=order, flag=flag, q=text, name=name)}">Grid</a> · {manifest["order_labels"][order]}'
     if pid in ids:
         i = ids.index(pid)
         nav += f" · {i + 1} / {len(ids)}"
@@ -175,6 +196,26 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf):
     if row["history"]:
         body += '<details class="paper"><summary>Prior actions from the mirrors</summary>'
         body += "".join(f"<pre>{show(event)}</pre>" for event in row["history"]) + "</details>"
+    body += f'<h2 id="faces">Existing face records ({len(row["faces"])})</h2>'
+    if any(f["box"] for f in row["faces"]):
+        body += '<p class="sub">Numbers match the boxes on this photograph. Select Locate to center a box.</p>'
+    for i, f in enumerate(row["faces"], 1):
+        crop = (
+            f'<img loading="lazy" width="104" height="104" src="{link("/crop", id=pid, face=f["id"])}" alt="Existing crop for record {i}">'
+            if f.get("crop")
+            else "<small>Crop unavailable</small>"
+        )
+        locate = (
+            f'<button data-locate="{i}" aria-label="Locate record {i}">Locate</button>'
+            if f["box"]
+            else "<small>No box in mirror</small>"
+        )
+        body += f"""<section class="face stack" id="record-{i}"><div class="face-head">{crop}
+        <div><h3>Record {i}</h3><small>{show(f["id"])}</small><br>{locate}</div></div>"""
+        body += "".join(claim(k) for k in f["labels"])
+        if not f["named"]:
+            body += "<article>No assigned name" + review("new-face-" + f["id"]) + "</article>"
+        body += "</section>"
     body += "<h2>New human identification</h2><article>Whole photo · name or notes" + review("new-photo") + "</article>"
     body += "<h2>Dates and annotations</h2>"
     if "date" in row["flags"]:
@@ -183,15 +224,5 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf):
         if key not in PROVENANCE and "face_id" not in a:
             body += claim(key)
     body += "<h2>Provenance</h2>" + "".join(claim(k) for k in PROVENANCE)
-    body += f"<h2>Existing face records ({len(row['faces'])})</h2>"
-    if any(not f["box"] for f in row["faces"]):
-        body += "<p>Some or all boxes are unavailable. Record numbers do not indicate positions in the photo.</p>"
-    for i, f in enumerate(row["faces"], 1):
-        body += f"<h3>Record {i} · {show(f['id'])}</h3>"
-        if not f["box"]:
-            body += "<small>No box in mirror</small>"
-        body += "".join(claim(k) for k in f["labels"])
-        if not f["named"]:
-            body += "<article>No assigned name" + review("new-face-" + f["id"]) + "</article>"
     body += "</aside></div>" + nav + "</nav>"
     return page(row["filename"], body, manifest)

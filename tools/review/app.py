@@ -15,7 +15,8 @@ from PIL import Image, ImageOps
 
 from .build_bundle import FLAGS
 from .events import Ledger, active
-from .pages import detail, grid
+from .pages import detail, grid, names_page
+from .browse import matches_text
 
 HOST = "127.0.0.1"
 STATIC = {"/review.css": "text/css", "/viewer.js": "text/javascript"}
@@ -106,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
                 s.ledger.append(row, data)
             except ValueError as exc:
                 return self.send(400, str(exc) + " Go back and check your entries.")
-            dest = {key: data[key] for key in ("id", "order", "flag") if key in data}
+            dest = {key: data[key] for key in ("id", "order", "flag", "q", "name") if key in data}
             return self.send(303, Location="/photo?" + urlencode(dest))
         if path in STATIC:
             return self.send(200, Path(__file__).with_name(path[1:]).read_bytes(), STATIC[path])
@@ -118,7 +119,20 @@ class Handler(BaseHTTPRequestHandler):
                 "text/csv" if fmt == "csv" else "application/json",
                 Content_Disposition=f'attachment; filename="events.{fmt}"',
             )
+        if path == "/names":
+            return self.send(200, names_page(s.manifest, s.rows), "text/html")
         row = s.rows.get(query.get("id"))
+        if path == "/crop" and row:
+            crop = next((f.get("crop") for f in row["faces"] if f["id"] == query.get("face")), None)
+            if not crop:
+                return self.send(404)
+            source = Path(crop["path"])
+            if source.is_symlink() or not source.is_file():
+                return self.send(404)
+            raw = source.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != crop["sha256"]:
+                return self.send(409, "Crop changed. Check the snapshot.")
+            return self.send(200, raw, "image/jpeg")
         if path not in ("/", "/photo", "/image", "/thumb") or (path != "/" and not row):
             return self.send(404)
         if path in ("/image", "/thumb"):
@@ -137,20 +151,27 @@ class Handler(BaseHTTPRequestHandler):
         flag = query.get("flag", "")
         if flag not in ("", "pending", "reviewed", *FLAGS) or order not in s.manifest["orders"]:
             return self.send(400)
+        text = query.get("q", "").strip()
+        name = query.get("name", "")
         reviewed = {e["photo_id"] for e in active(events)}
         ids = [
             i
             for i in s.manifest["orders"][order]
-            if (row and i == row["id"])
-            or not flag
-            or flag in s.rows[i]["flags"]
-            or (flag == "pending" and i not in reviewed)
-            or (flag == "reviewed" and i in reviewed)
+            if (path == "/photo" and i == row["id"])
+            or (
+                matches_text(s.rows[i], text, name)
+                and (
+                    not flag
+                    or flag in s.rows[i]["flags"]
+                    or (flag == "pending" and i not in reviewed)
+                    or (flag == "reviewed" and i in reviewed)
+                )
+            )
         ]
         if path == "/":
-            body = grid(s.manifest, s.rows, events, order, flag, ids)
+            body = grid(s.manifest, s.rows, events, order, flag, ids, text, name)
         else:
-            body = detail(s.manifest, s.rows, events, row, order, flag, ids, s.csrf)
+            body = detail(s.manifest, s.rows, events, row, order, flag, ids, s.csrf, text, name)
         self.send(200, body, "text/html")
 
 

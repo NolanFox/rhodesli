@@ -365,3 +365,195 @@ def test_scan_annotation_and_human_history(album):
     _, rows = album[0]()
     assert rows["r"]["assertions"]["annotation-scan"]["kind"] == SCAN
     assert "date" in rows["r"]["flags"] and "correction" in rows["r"]["flags"]
+
+
+def add_crops(tmp_path, album):
+    root = tmp_path / "archive"
+    crops = root / "app/static/crops"
+    crops.mkdir(parents=True)
+    for name in ("inbox_one.jpg", "z0001_2.5_1.jpg"):
+        Image.new("RGB", (14, 13), "cyan").save(crops / name)
+    album[1]["p"].update(face_ids=["inbox_one", "z0001:face1"], face_boxes={})
+    album[2]["id1"]["anchor_ids"] = ["inbox_one", "z0001:face1"]
+    return crops
+
+
+def geometry_fixture(tmp_path, *entries):
+    import numpy as np
+
+    path = tmp_path / "archive/data/embeddings.npy"
+    path.parent.mkdir(exist_ok=True)
+    np.save(path, np.array(entries, dtype=object))
+    return path
+
+
+def test_project_positions_and_no_vector_fields(tmp_path, album):
+    crops = add_crops(tmp_path, album)
+    # Sentinel strings stand in for out-of-scope fields. No biometric data.
+    path = geometry_fixture(
+        tmp_path,
+        dict(
+            filename="z0001.png",
+            face_id="inbox_one",
+            bbox=[-2, 1, 15, 200],
+            mu="NEVER_COPY",
+            sigma_sq="NEVER_COPY",
+            embedding="NEVER_COPY",
+            vector="NEVER_COPY",
+        ),
+        dict(filename="z0001.png", bbox="[13,20,23,30]", embeddings="NEVER_COPY"),
+    )
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    m, rows = album[0]()
+    assert m["geometry"]["sha256"] == digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert m["geometry"]["clipped"] == 1
+    assert m["counts"]["boxes"] == m["counts"]["crops"] == 2
+    faces = rows["p"]["faces"]
+    assert [f["box"] for f in faces] == [[0, 1, 15, 150], [13, 20, 23, 30]]
+    assert faces[1]["crop"]["path"] == str(crops / "z0001_2.5_1.jpg")
+
+    def check(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                assert key.casefold() not in {"mu", "sigma_sq", "descriptor", "features"}
+                assert "embed" not in key.casefold() and "vector" not in key.casefold()
+                check(item)
+        elif isinstance(value, list):
+            for item in value:
+                check(item)
+        else:
+            assert value != "NEVER_COPY"
+
+    for file in (tmp_path / "bundle").iterdir():
+        assert file.suffix == ".json"
+        check(json.loads(file.read_text()))
+    assert all(set(f) == {"id", "box", "crop", "labels", "named"} for f in faces)
+
+
+@pytest.mark.parametrize("status", ["missing", "unreadable"])
+def test_crops_survive_unavailable_geometry(tmp_path, album, status):
+    add_crops(tmp_path, album)
+    if status == "unreadable":
+        geometry_fixture(tmp_path).write_bytes(b"bad file")
+    m, rows = album[0]()
+    assert m["geometry"]["status"] == status and m["counts"]["boxes"] == 0
+    assert all(f["crop"] and f["box"] is None for f in rows["p"]["faces"])
+
+
+@pytest.mark.parametrize("box", [[1, 2, 3], ["x", 1, 2, 3], [0, 0, float("nan"), 3], [10, 8, 2, 3], [150, 1, 170, 15]])
+def test_invalid_positions_omitted(album, tmp_path, box):
+    add_crops(tmp_path, album)
+    geometry_fixture(
+        tmp_path,
+        dict(filename="z0001.png", face_id="inbox_one", bbox=box),
+        dict(filename="wrong.png", face_id="z0001:face1", bbox=[2, 2, 10, 10]),
+    )
+    assert album[0]()[0]["counts"]["boxes"] == 0
+
+
+def test_ambiguous_sources_do_not_assign_a_crop_or_box(album, tmp_path):
+    crops = add_crops(tmp_path, album)
+    (crops / "inbox_one.jpg").unlink()
+    (crops / "inbox_one.jpg").symlink_to(crops / "z0001_2.5_1.jpg")
+    Image.new("RGB", (4, 5)).save(crops / "z0001_4.0_1.jpg")
+    entry = dict(filename="z0001.png", face_id="inbox_one", bbox=[5, 5, 25, 25])
+    geometry_fixture(tmp_path, entry, entry)
+    m, rows = album[0]()
+    assert m["counts"]["crops"] == m["counts"]["boxes"] == 0
+
+
+@pytest.fixture
+def located(album, tmp_path):
+    crops = add_crops(tmp_path, album)
+    geometry_fixture(
+        tmp_path,
+        dict(filename="z0001.png", face_id="inbox_one", bbox=[5, 5, 25, 25]),
+        dict(filename="z0001.png", bbox=[30, 33, 65, 75]),
+    )
+    album[2]["id1"]["candidate_ids"] = ["r1"]
+    album[2]["id2"]["name"] = "Inbox name"
+    album[3]["approval"] = dict(type="name_suggestion", value="Approved text", target_id="id1", status="approved")
+    album[3]["pending"] = dict(type="name_suggestion", value="Pending text", target_id="r1", status="pending")
+    album[3]["manual"] = dict(type="note", value="RÜCKSEITE", target_id="q", submitted_by="admin")
+    album[3]["machine"] = dict(type="caption", value="machine text", target_id="q", provenance="model")
+    album[3]["extra"] = dict(type="caption", value="Subject A longer", target_id="q")
+    album[0]()
+    with Review(tmp_path / "bundle", tmp_path / "feedback") as s:
+        thread = threading.Thread(target=s.serve_forever, kwargs=dict(poll_interval=0.01))
+        thread.start()
+        try:
+            yield s, crops
+        finally:
+            s.shutdown()
+            thread.join()
+
+
+def test_scoped_crop_route_and_stale_or_missing_crop(located):
+    server, crops = located
+    cookie = login(server)
+    url = "/crop?id=p&face=inbox_one"
+    assert request(server, url)[0].status == 403
+    assert request(server, "/crop?id=q&face=inbox_one", cookie)[0].status == 404
+    assert request(server, "/crop?id=p&face=../other", cookie)[0].status == 404
+    res, data = request(server, url, cookie)
+    crop = crops / "inbox_one.jpg"
+    assert res.headers["Content-Type"] == "image/jpeg" and data == crop.read_bytes()
+    assert "no-store" in res.headers["Cache-Control"]
+    crop.write_bytes(b"changed")
+    assert request(server, url, cookie)[0].status == 409
+    crop.unlink()
+    assert request(server, url, cookie)[0].status == 404
+
+
+def test_search_confirmed_names_and_literal_human_text(located):
+    s, _ = located
+    cookie = login(s)
+
+    def results(term, **options):
+        return request(s, "/?" + urlencode(dict(q=term, **options)), cookie)[1].decode()
+
+    assert request(s, "/names")[0].status == 403
+    page = request(s, "/names", cookie)[1].decode()
+    assert "Subject A</b><span>1 photo</span>" in page
+    assert "Subject B" not in page and "Inbox name" not in page
+    assert "/?name=Subject+A" in page
+    assert results("", name="Subject A").count('class="card"') == 1
+    assert results("bJeCt a").count('class="card"') == 2
+    assert results("bJeCt a", flag="provenance").count('class="card"') == 1
+    assert "z0001.png" in results("AMPLE")
+    assert "z0001.png" in results("approved text")
+    assert 'class="card"' not in results("pending text")
+    assert "z0001.png" in results("mARGin")
+    assert "a0002.png" in results("rück")
+    for text in ("subject b", "Inbox name", "machine text", "2021-10", "Tester", "gemini", "<script>"):
+        html = results(text)
+        assert 'class="card"' not in html and "<script>" not in html
+    detail = request(s, "/photo?id=p&q=subject&order=counter", cookie)[1]
+    assert b'rel="next" href="/photo?id=q&amp;order=counter&amp;flag=&amp;q=subject' in detail
+    assert b"INBOX" in request(s, "/photo?id=q", cookie)[1]
+    assert b"PROPOSED" in request(s, "/photo?id=r", cookie)[1]
+
+
+def test_face_action_scope_and_history(located):
+    s, _ = located
+    cookie = login(s)
+    detail = request(s, "/photo?id=p", cookie)[1].decode()
+    assert detail.count('class="box"') == detail.count("data-locate=") == 2
+    assert "CONFIRMED · human-confirmed" in detail
+    assert "/crop?id=p&amp;face=inbox_one" in detail
+    first, second = s.rows["p"]["faces"]
+    revision = ""
+    for action in ("ACCEPT", "CORRECT", "UNSURE", "UNDO"):
+        payload = form(
+            id="p", item=first["labels"][0], action=action, csrf=s.csrf, revision=revision, name="Subject A", q="ubJ"
+        )
+        res, _ = request(s, "/decision", cookie, payload)
+        assert res.status == 303 and "name=Subject+A" in res.headers["Location"] and "q=ubJ" in res.headers["Location"]
+        event = s.ledger.events()[-1]
+        assert event["original_value"] == "Subject A" and event["item"] == first["labels"][0]
+        revision = event["event_id"]
+    assert event["new_value"] == "Revised"
+    first_html, second_html = request(s, "/photo?id=p", cookie)[1].decode().split('id="record-2"')
+    assert "History (4)" in first_html and "Revised" in first_html
+    assert "History (" not in second_html and second["labels"][0] in second_html
+    assert b'class="card"' not in request(s, "/?q=revised", cookie)[1]

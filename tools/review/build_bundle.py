@@ -13,6 +13,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from .geometry import attach_locations
+
 WARNING = "Local mirrors may be stale. Supabase is canonical and was not queried."
 SCAN = "file/scan time, not photo date"
 AI = "AI-generated estimate"
@@ -366,12 +368,14 @@ def build(root, collection, bundle, research=None):
     }
     if not rows:
         raise ValueError("No photos in collection")
+    geometry = attach_locations(root, rows)
     counts = duplicates(rows, research, inventory)
     faces = [f for r in rows.values() for f in r["faces"]]
     labels = [a for r in rows.values() for a in r["assertions"].values() if "face_id" in a]
     counts.update(
         photos=len(rows),
         faces=len(faces),
+        crops=sum(bool(f["crop"]) for f in faces),
         boxes=sum(bool(f["box"]) for f in faces),
         named_faces=sum(f["named"] for f in faces),
         no_links=sum(not f["labels"] for f in faces),
@@ -384,7 +388,8 @@ def build(root, collection, bundle, research=None):
     order = sorted(rows, key=lambda i: (rows[i]["filename"].casefold(), i))
     orders = {"filename": order, "counter": sorted(order, key=lambda i: rows[i]["counter"] or "~~~~")}
     manifest = dict(
-        version=1,
+        version=2,
+        geometry=geometry,
         warning=WARNING,
         collection=collection,
         inputs=inventory,
