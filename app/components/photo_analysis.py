@@ -55,6 +55,39 @@ def _date_fields(raw) -> dict:
     return {**nested, **raw} if isinstance(nested, dict) else dict(raw)
 
 
+def _owned_date_fields(raw, pid, rows):
+    """Only registry keys can establish ownership. Check both layers before flattening."""
+    if not isinstance(raw, dict):
+        return {}
+    for fields in (raw, raw.get("date_estimation")):
+        if not isinstance(fields, dict):
+            continue
+        if "photo_id" in fields and fields["photo_id"] not in rows:
+            return {}
+        if "cache_photo_id" in fields and fields["cache_photo_id"] != pid:
+            return {}
+    return _date_fields(raw)
+
+
+def _print_label(photo_id, raw):
+    """Use the same verified aliases for the evidence panel and its HTMX refresh."""
+    from app.archive_scope import current_scope
+
+    scope = current_scope()
+    if scope is None or scope.mode == "open":
+        from app import main
+
+        if not main._photo_id_aliases or not raw:
+            return _owned_date_fields(raw, photo_id, (photo_id,))
+        pid = main.canonical_photo_id(photo_id)
+        rows = main._cache_registry_rows() or {}
+        return _owned_date_fields(raw, pid, tuple(rows.get(pid) or (pid,)))
+    if not scope.photo(photo_id):
+        return {}
+    pid = scope.aliases.get(photo_id, photo_id)
+    return _owned_date_fields(raw, pid, tuple(scope.rows.get(pid) or (pid,)))
+
+
 def _select_date_document(docs):
     """Prefer a year to a decade to an undated row. Last usable row wins ties."""
     if len(docs) == 1:
@@ -117,9 +150,7 @@ def _indexed_photo_date(doc, photo, labels):
     pid = doc.get("cache_photo_id", doc.get("photo_id", ""))
     rows = doc.get("_date_registry_ids", (doc.get("photo_id", pid),))
     for key in dict.fromkeys((pid, *rows)):
-        label = _date_fields(labels.get(key))
-        if label.get("photo_id") and label["photo_id"] not in rows:
-            continue
+        label = _owned_date_fields(labels.get(key), pid, rows)
         if label and resolve_photo_date(None, label).is_estimate:
             return resolve_photo_date(photo, label), label
 
@@ -135,7 +166,7 @@ def _print_date(photo_id, photo, labels, *, allow_aliases=True):
     from app import main
 
     if photo is None:
-        label = _date_fields(labels.get(photo_id))
+        label = _print_label(photo_id, labels.get(photo_id))
         return resolve_photo_date(photo, label), label
     from app.archive_scope import current_scope
     from app.browse_routes import _visible_search
@@ -183,7 +214,7 @@ def _get_date_badge(photo_id: str, photo: dict | None = None, *, resolved=None) 
             return _date_caption(date, label), label.get("confidence"), date.label
         return None, None, None
 
-    label = _date_fields(_main_mod._load_date_labels().get(photo_id))
+    label = _print_label(photo_id, _main_mod._load_date_labels().get(photo_id))
     decade = label.get("estimated_decade")
     if not decade:
         return None, None, None
@@ -371,7 +402,7 @@ def _build_ai_analysis_section(photo_id: str, is_admin: bool = False, *, nav_pre
         )
 
     labels = _main_mod._load_date_labels()
-    label = _date_fields(labels.get(photo_id))
+    label = _print_label(photo_id, labels.get(photo_id))
     if not label:
         if is_admin:
             return Section(
@@ -922,7 +953,9 @@ def _build_ai_sections_list(photo_id: str, label: dict, is_admin: bool = False):
     import app.main as _main_mod
 
     search_doc = _photo_search_document(photo_id)
-    label = _date_fields(label)
+    label = _print_label(photo_id, label)
+    if not label:
+        return Div()
     _field = partial(_analysis_field, date_reviewed=label.get("source") == "human")
     sections = []
 
@@ -988,7 +1021,7 @@ def _build_face_alignment_section(photo_id: str, is_admin: bool = False):
 
     # Skip if AI Analysis already shows face analysis (avoid duplicate section)
     labels = _main_mod._load_date_labels()
-    dl = labels.get(photo_id, {})
+    dl = _print_label(photo_id, labels.get(photo_id))
     if isinstance(dl.get("face_analysis"), list) and dl["face_analysis"]:
         return None
 

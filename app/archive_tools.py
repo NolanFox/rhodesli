@@ -18,22 +18,29 @@ def _page(scope, title, *children):
     prefix = _prefix(scope)
     return (
         Title(title),
-        Main(
-            Nav(
-                A((scope.community or {}).get("name") or "Archive", href=prefix + "/", cls="font-bold"),
-                A("Photos", href=prefix + "/photos"),
-                A("Tools", href=prefix + "/tools"),
-                A("Search", href=prefix + "/tools/search"),
-                cls="flex flex-wrap items-center gap-6 py-5 text-amber-200",
+        Div(
+            Div(
+                Nav(
+                    A((scope.community or {}).get("name") or "Archive", href=prefix + "/", cls="font-bold"),
+                    A("Photos", href=prefix + "/photos"),
+                    A("Tools", href=prefix + "/tools"),
+                    A("Search", href=prefix + "/tools/search"),
+                    cls="flex flex-wrap items-center gap-6 py-5 text-amber-200",
+                ),
+                Main(
+                    H1(title, cls="text-3xl font-serif mb-5"),
+                    *children,
+                    id="main-content",
+                    tabindex="-1",
+                ),
+                cls="max-w-5xl mx-auto p-6",
             ),
-            H1(title, cls="text-3xl font-serif mb-5"),
-            *children,
-            cls="max-w-5xl mx-auto p-6 text-slate-100",
+            cls="min-h-screen bg-slate-900 text-slate-100",
         ),
     )
 
 
-def _card(scope, pid, target):
+def _card(scope, pid, target, *, name=None):
     from app import main
 
     record = main._photo_cache[pid]
@@ -47,6 +54,7 @@ def _card(scope, pid, target):
         ),
         P(record.get("collection") or "Open photo", cls="py-3 text-sm"),
         href=_prefix(scope) + target,
+        aria_label=name,
         cls="block rounded-xl bg-slate-800 p-3 focus-visible:ring-2",
     )
 
@@ -58,7 +66,10 @@ def _gallery(scope, page, tool):
     ids = [pid for pid in main._photo_cache if scope.photo(pid)]
     start = 24 * max(0, page)
     field = "photo" if tool == "estimate" else "photo_id"
-    cards = [_card(scope, pid, f"/tools/{tool}?" + urlencode({field: pid})) for pid in ids[start : start + 24]]
+    cards = []
+    for position, pid in enumerate(ids[start : start + 24], start=start + 1):
+        target = f"/tools/{tool}?" + urlencode({field: pid})
+        cards.append(_card(scope, pid, target, name=f"Select photo {position} of {len(ids)}"))
     more = None
     if start + 24 < len(ids):
         endpoint = f"{prefix}/tools/{tool}?page={page + 1}"
@@ -82,7 +93,7 @@ def estimate(scope, photo="", page=0, partial=False):
             scope,
             "Date estimates",
             P("Choose a photograph to see its date and the source of that date.", cls="mb-6"),
-            _gallery(scope, page, "estimate"),
+            Div(_gallery(scope, page, "estimate"), id="estimate-photo-grid"),
         )
     if not scope.photo(photo):
         return Response(status_code=404)
@@ -96,6 +107,7 @@ def estimate(scope, photo="", page=0, partial=False):
         H2(date.label.replace("-", "–") if date.is_estimate else date.label, cls="font-serif text-2xl mt-4"),
         P(date.source or "No documented date or estimate is available."),
         A("Choose another photo", href=_prefix(scope) + "/tools/estimate", cls="block py-4 text-amber-200"),
+        Div(_gallery(scope, page, "estimate"), id="estimate-photo-grid"),
     )
 
 
