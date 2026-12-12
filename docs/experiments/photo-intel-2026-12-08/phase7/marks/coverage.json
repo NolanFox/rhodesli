@@ -1,0 +1,70 @@
+{
+  "scope": "Indexed files by unique basename in flat mirror. Target is a subset of all.",
+  "method": "Only outer fifths on each edge. Light, smooth patches required. No OCR or readers.",
+  "classes": {
+    "imprint": "Aligned compact dark components, ranked by count.",
+    "ruled": "Three regularly spaced parallel strokes, ranked by shared span times gap similarity.",
+    "box": "Corner rectangle, ranked by contour fill times weakest side support."
+  },
+  "limitations": [
+    "Layout proposals only. No accuracy, legibility, side, family, studio, place or date inference.",
+    "Classes may overlap. Writing, decoration, borders and incidental patterns can trigger flags.",
+    "Dark, skewed, faded, dense, interior, large or partial marks may be missed.",
+    "Unflagged and abstained scans do not establish absence. File counts include related scans."
+  ],
+  "all": {
+    "indexed": 945,
+    "screened": 802,
+    "abstain": 140,
+    "unreadable": 0,
+    "missing": 3,
+    "abstention_reasons": {
+      "no_paper_patch": 139,
+      "small": 1
+    },
+    "screened_without_flag": 744,
+    "any_flag": 58,
+    "multiple_flags": 17,
+    "inclusive": {
+      "imprint": 58,
+      "ruled": 17,
+      "box": 0
+    },
+    "exclusive": {
+      "imprint": 41,
+      "ruled": 0,
+      "box": 0,
+      "imprint+ruled": 17,
+      "imprint+box": 0,
+      "ruled+box": 0,
+      "imprint+ruled+box": 0
+    }
+  },
+  "target": {
+    "indexed": 636,
+    "screened": 532,
+    "abstain": 104,
+    "unreadable": 0,
+    "missing": 0,
+    "abstention_reasons": {
+      "no_paper_patch": 104
+    },
+    "screened_without_flag": 531,
+    "any_flag": 1,
+    "multiple_flags": 0,
+    "inclusive": {
+      "imprint": 1,
+      "ruled": 0,
+      "box": 0
+    },
+    "exclusive": {
+      "imprint": 1,
+      "ruled": 0,
+      "box": 0,
+      "imprint+ruled": 0,
+      "imprint+box": 0,
+      "ruled+box": 0,
+      "imprint+ruled+box": 0
+    }
+  }
+}
