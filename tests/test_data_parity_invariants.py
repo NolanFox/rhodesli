@@ -134,55 +134,233 @@ class TestStartupParityCheck:
         )
 
 
+def _call_name(node):
+    if isinstance(node, ast.Call):
+        return getattr(node.func, "attr", getattr(node.func, "id", None))
+
+
+def _route(fn):
+    return next(
+        (
+            d.args[0].value
+            for d in fn.decorator_list
+            if _call_name(d) == "rt" and d.args and isinstance(d.args[0], ast.Constant)
+        ),
+        None,
+    )
+
+
 def _require_comment_sync(source):
-    for fn in ast.walk(ast.parse(source)):
+    """Fail closed on future direct publication. A sync must follow the save on the same straight-line path."""
+    tree = ast.parse(source)
+    unmatched = {n for n in ast.walk(tree) if _call_name(n) == "_save_person_comments"}
+    if not unmatched:
+        return
+    for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if any(isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant)
-               and d.args[0].value == "/api/person/{person_id}/comment/{comment_id}/hide" for d in fn.decorator_list):
-            continue  # Visibility-only endpoint.
-        calls = {
-            getattr(n.func, "attr", getattr(n.func, "id", None))
-            for n in ast.walk(fn) if isinstance(n, ast.Call)
-        }
-        if "_save_person_comments" in calls:
-            assert "sync_person_comment" in calls, "Direct publication requires sync_person_comment"
+        hide = _route(fn) == "/api/person/{person_id}/comment/{comment_id}/hide"
+        pending = None
+        for stmt in fn.body:
+            value = stmt.value if isinstance(stmt, (ast.Expr, ast.Assign, ast.Return)) else None
+            if isinstance(value, ast.Await):
+                value = value.value
+            if value in unmatched:
+                if hide:
+                    unmatched.remove(value)
+                else:
+                    pending = value
+            elif _call_name(value) == "sync_person_comment":
+                unmatched.discard(pending)
+                pending = None
+            if not isinstance(stmt, (ast.Expr, ast.Assign, ast.Import, ast.ImportFrom, ast.Pass)):
+                pending = None  # No credit across exits, branches or nested definitions.
+    assert not unmatched, "Direct publication requires sync_person_comment"
+
+
+def _writers(module, *keys):
+    """Compile just the candidate functions, including in-memory source substitutions.
+
+    FastHTML reuses the name post. Select each by route and omit registration so
+    even the legacy admin components run without changing the route policy.
+    """
+    namespace = vars(module).copy()
+    result = {}
+    for fn in ast.parse(inspect.getsource(module)).body:
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        key = _route(fn) if fn.name == "post" else fn.name
+        if key not in keys:
+            continue
+        assert key not in result, key
+        if key == "_save_pending_story":
+            assert not any(_call_name(n) == "insert" for n in ast.walk(fn)), "No unguarded story insert"
+        fn.decorator_list = []
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), module.__file__, "exec"), namespace)
+        result[key] = namespace[fn.name]
+    assert result.keys() == set(keys), module.__name__
+    return result
+
+
+def _check_story_writes(patch, directory):
+    import asyncio
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    from starlette.requests import Request
+
+    from app import main
+    from app import admin_routes, archive_scope, auth, auth_routes, engagement_routes, person_routes, supabase_data
+    from app.fixture_supabase import FixtureClient, FixtureQuery
+    from tests.test_archive_contract_people import B, SCOPES, synthetic_archive
+
+    db = FixtureClient(directory)
+    synthetic_archive(patch, directory, db).close()  # Only use the synthetic registry and client bindings.
+    rows = db.store.rows("annotations")
+    rpc = Mock(wraps=db.rpc)
+    patch.setattr(db, "rpc", rpc)
+    # Isolate persistence after authorization. The HTTP tests cover fresh scope resolution on login.
+    scope = archive_scope.ArchiveScope(dict(B, privacy="public"), SCOPES[B["id"]])
+    patch.setattr(archive_scope, "_visibility", {})
+    patch.setattr(supabase_data, "get_community_by_slug", lambda slug: scope.community if slug == B["slug"] else None)
+    viewer = auth.User(id="writer", email="writer@example.test")
+    patch.setattr(archive_scope, "current_scope", lambda: scope)
+    patch.setattr(archive_scope, "scope_for", lambda request: scope)
+    patch.setattr(archive_scope, "retire_membership", Mock())
+    patch.setattr(main, "DATA_SOURCE", "postgres")
+    for module in (auth, main, person_routes, admin_routes):
+        patch.setattr(module, "get_current_user", lambda sess: scope.viewer)
+    patch.setattr(main, "get_oauth_url", lambda *args: None)
+    patch.setattr(main, "log_user_action", Mock())
+    patch.setattr(admin_routes, "_log_audit", Mock())
+    patch.setattr(person_routes, "get_supabase_client", lambda: db)
+    patch.setattr(person_routes, "_comment_rate_limit", {})
+    patch.setattr(engagement_routes, "_annotations_cache", None)
+    patch.setattr(engagement_routes, "_annotations_cache_ts", 0.0)
+
+    async def login(*args):
+        scope.viewer = viewer
+        return {"id": viewer.id, "email": viewer.email}, None
+
+    patch.setattr(main, "login_with_supabase", login)
+    patch.setattr(main, "get_user_from_token", login)
+    writes = []
+    execute = FixtureQuery.execute
+
+    def record(query):
+        result = execute(query)
+        if query._op != "select":
+            writes.append((query._table, query._op, query._membership_guard, deepcopy(query._payload)))
+        return result
+
+    patch.setattr(FixtureQuery, "execute", record)
+    direct = "/api/person/{person_id}/comment"
+    submit, guest, stash, password = (
+        "/api/annotations/" + suffix for suffix in ("submit", "guest-submit", "stash-and-login", "login-and-submit")
+    )
+    oauth = "/auth/session"
+    single, batch = "/admin/approvals/{ann_id}/approve", "/admin/approvals/batch-approve"
+    person = _writers(person_routes, direct, "_save_pending_story")
+    patch.setattr(person_routes, "_save_pending_story", person["_save_pending_story"])
+    forms = _writers(
+        engagement_routes, submit, guest, stash, password,
+        "_save_proposal", "_submit_pending_annotation", "_save_annotations",
+    )
+    # Preserve the actual import edges. Don't silently repair a broken re-export.
+    for name in ("_save_annotations", "_submit_pending_annotation"):
+        assert getattr(main, name) is getattr(engagement_routes, name)
+        patch.setattr(main, name, forms[name])
+    patch.setattr(supabase_data, "sync_annotations", _writers(supabase_data, "sync_annotations")["sync_annotations"])
+    callback = _writers(auth_routes, oauth)[oauth]
+    approvals = _writers(admin_routes, single, batch)
+
+    headers = [(b"origin", b"http://localhost"), (b"host", b"localhost")]
+    intake = ((direct, None), (guest, None), (submit, None), (submit, viewer), (password, None), (oauth, None))
+    for path, user in intake:
+        rows.clear()
+        writes.clear()
+        rpc.reset_mock()
+        person_routes._comment_rate_limit.clear()
+        main._invalidate_annotations_cache()
+        scope.viewer = user
+        sess = {}
+        request = Request({"type": "http", "method": "POST", "headers": headers, "session": sess, "path": path})
+        request.state.community_slug = B["slug"]
+        request.state.community = scope.community
+        fields = dict(target_type="identity", target_id="ident-b", annotation_type="story", value=path)
+        if path == direct:
+            request.state.story_form = ("ident-b", "", path)
+            person[path]("ident-b", text=path, request=request, sess=sess)
+        elif path == guest:
+            forms[path](**fields, request=request)
+        elif path == submit:
+            forms[path](**fields, request=request, sess=sess)
+        else:
+            forms[stash](**fields, sess=sess)
+            assert not rows and not writes and "pending_annotation" in sess
+            if path == password:
+                asyncio.run(forms[path](viewer.email, "fixture", sess, request=request))
+            else:
+                asyncio.run(callback("fixture", request=request, sess=sess))
+
+        assert rpc.call_count == 1 and rpc.call_args.args[0] == "archive_insert_story", path
+        assert len(rows) == 1 and not (directory / "annotations.json").exists(), path
+        row = rows[0]
+        assert writes == [("annotations", "insert", (B["id"], sorted(scope.ids)), row)], path
+        data = row["data"]
+        assert row["identity_id"] == data["target_id"] == "ident-b"
+        assert row["annotation_id"] == data["annotation_id"] and row["type"] == data["type"] == "story"
+        assert (data["value"], data["community_id"], data["community_slug"]) == (path, B["id"], B["slug"])
+        if path in (direct, guest, submit) and user is None:
+            assert row["status"] == data["status"] == "pending_unverified" and "user_id" not in data
+            assert data["submitted_by"] == "anonymous"
+            pending = deepcopy(row)
+        else:
+            assert row["status"] == data["status"] == "pending"
+            assert (data["user_id"], data["submitted_by"]) == (viewer.id, viewer.email)
+
+    scope.viewer = auth.User(id="reviewer", email="reviewer@example.test", is_admin=True)
+    for path in (single, batch):
+        rows[:] = [deepcopy(pending)]
+        writes.clear()
+        main._invalidate_annotations_cache()
+        if path == batch:
+            approvals[path](sess={})
+        else:
+            request = Request({"type": "http", "method": "POST", "headers": headers})
+            asyncio.run(approvals[path](pending["annotation_id"], request=request, sess={}))
+        assert writes == [("annotations", "upsert", None, rows)], path
+        assert len(rows) == 1 and rows[0]["annotation_id"] == pending["annotation_id"], path
+        data = rows[0]["data"]
+        assert rows[0]["status"] == data["status"] == "approved"
+        assert rows[0]["identity_id"] == data["target_id"] == pending["identity_id"]
+        assert data["community_id"] == B["id"] and data["value"] == pending["data"]["value"]
+    # Rollback mode also syncs a non-story delta. Observe the actual changed
+    # key, independently of the moderation snapshot and guarded story paths.
+    patch.setattr(main, "DATA_SOURCE", "json")
+    rows.clear()
+    writes.clear()
+    ann = dict(pending["data"], annotation_id="new-caption", type="caption")
+    snapshot = {"annotations": {"new-caption": ann, "unchanged": pending["data"]}}
+    assert forms["_save_annotations"](snapshot, changed_id="new-caption") is True, "changed_id"
+    assert len(rows) == 1 and rows[0]["data"] == ann, "changed_id"
+    assert writes == [("annotations", "upsert", None, rows)], "changed_id"
+    return db
 
 
 class TestSecondaryTableSyncWired:
     """Secondary Supabase tables must have their sync functions called (DATA-015)."""
 
     def test_person_comments_synced_to_supabase(self):
-        """Direct comments require sync. A pending story must reach the annotated record instead."""
-        import ast
-        import app.person_routes
-
-        tree = ast.parse(inspect.getsource(app.person_routes))
-
-        def calls(node):
-            return {
-                part.func.id if isinstance(part.func, ast.Name) else getattr(part.func, "attr", None)
-                for part in ast.walk(node)
-                if isinstance(part, ast.Call)
-            }
-
-        handlers = [
-            fn for fn in tree.body
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any(isinstance(d, ast.Call) and d.args and isinstance(d.args[0], ast.Constant)
-                    and d.args[0].value == "/api/person/{person_id}/comment" for d in fn.decorator_list)
-        ]
-        assert len(handlers) == 1
-        assert "_save_pending_story" in calls(handlers[0])
-        pending = next(fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "_save_pending_story")
-        assert {"rpc", "execute"} <= calls(pending)
-        assert any(isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "rpc"
-                   and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "archive_insert_story"
-                   for node in ast.walk(pending))
-        assert "insert" not in calls(pending)
+        """Check actual pending and approved writes as well as future direct publication."""
         from pathlib import Path
+        from tempfile import TemporaryDirectory
 
-        # Include future approval routes outside the original comment module.
+        # Keep this callable without pytest fixture injection for source-mutation checks.
+        with TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patch:
+            db = _check_story_writes(patch, Path(directory))
+            assert not db.store.rows("person_comments")
+
         for path in (Path(__file__).resolve().parents[1] / "app").rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             if "_save_person_comments" in source:

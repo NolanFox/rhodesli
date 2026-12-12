@@ -39,13 +39,14 @@ WITH scope AS (
              OR m.pid IN ('.', '..') OR m.pid ~ '[[:cntrl:]/]' OR strpos(m.pid, chr(92)) > 0
       )
     FOR SHARE OF c
-), target AS (
+), person_target AS (
     SELECT s.*, i.identity_id, i.anchor_ids
     FROM scope AS s
     JOIN public.identities AS i ON i.identity_id = CASE
         WHEN s.d ->> 'target_id' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
         THEN (s.d ->> 'target_id')::uuid END
-    WHERE i.merged_into IS NULL AND i.state = 'CONFIRMED'
+    WHERE s.d ->> 'target_type' = 'identity'
+      AND i.merged_into IS NULL AND i.state = 'CONFIRMED'
       AND i.name ~ '[^[:space:]]' AND i.name !~ '^[[:space:]]*Unidentified'
       AND jsonb_typeof(i.anchor_ids) = 'array'
     FOR SHARE OF i
@@ -53,32 +54,47 @@ WITH scope AS (
     SELECT CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}'
                 WHEN jsonb_typeof(e -> 'face_id') = 'string' THEN e ->> 'face_id'
            END AS fid
-    FROM target AS t
+    FROM person_target AS t
     CROSS JOIN LATERAL jsonb_array_elements(t.anchor_ids) AS item(e)
+), photo_target AS (
+    -- Membership alone does not prove the photo still exists. Lock the raw target.
+    SELECT s.*, p.photo_id
+    FROM scope AS s
+    JOIN public.photos AS p ON p.photo_id = s.d ->> 'target_id'
+    WHERE s.d ->> 'target_type' = 'photo'
+      AND p.photo_id COLLATE "C" = ANY(p_members)
+    FOR SHARE OF p
+), verified AS (
+    SELECT t.id, t.slug, t.d, 'identity' AS target_type,
+           t.identity_id::text AS identity_id, NULL::text AS photo_id
+    FROM person_target AS t
+    WHERE (
+        -- Only an actual anchor linked to a raw member can establish person visibility.
+        SELECT bool_and(p.photo_id IS NOT NULL AND a.fid ~ '[^[:space:]]'
+                        AND coalesce(to_jsonb(f) -> 'identity_id', 'null'::jsonb)
+                            IN ('null'::jsonb, to_jsonb(t.identity_id)))
+           AND bool_or(p.photo_id = ANY(p_members))
+        FROM anchors AS a
+        LEFT JOIN public.photo_faces AS f ON f.face_id = a.fid
+        LEFT JOIN public.photos AS p ON p.photo_id = f.photo_id
+    )
+    UNION ALL
+    SELECT id, slug, d, 'photo', NULL::text, photo_id
+    FROM photo_target
 )
 INSERT INTO public.annotations (annotation_id, identity_id, photo_id, type, status, data, updated_at)
-SELECT d ->> 'annotation_id', t.identity_id::text, NULL, 'story', d ->> 'status',
+SELECT d ->> 'annotation_id', t.identity_id, t.photo_id, 'story', d ->> 'status',
        d, (d ->> 'submitted_at')::timestamptz
-FROM target AS t
-WHERE (
-    -- Only an actual anchor linked to a raw member can establish story visibility.
-    SELECT bool_and(p.photo_id IS NOT NULL AND a.fid ~ '[^[:space:]]'
-                    AND coalesce(to_jsonb(f) -> 'identity_id', 'null'::jsonb)
-                        IN ('null'::jsonb, to_jsonb(t.identity_id)))
-       AND bool_or(p.photo_id = ANY(p_members))
-    FROM anchors AS a
-    LEFT JOIN public.photo_faces AS f ON f.face_id = a.fid
-    LEFT JOIN public.photos AS p ON p.photo_id = f.photo_id
-)
-  -- Rebuild both objects to check the complete key sets, JSON types and mirrors.
-  AND p_row = jsonb_build_object(
+FROM verified AS t
+-- Rebuild both objects to check the complete key sets, JSON types and mirrors.
+WHERE p_row = jsonb_build_object(
       'annotation_id', d ->> 'annotation_id', 'identity_id', t.identity_id,
-      'photo_id', NULL, 'type', 'story', 'status', d ->> 'status',
+      'photo_id', t.photo_id, 'type', 'story', 'status', d ->> 'status',
       'data', d, 'updated_at', d ->> 'submitted_at')
   AND d = jsonb_build_object(
       'community_id', t.id, 'community_slug', t.slug,
-      'annotation_id', d ->> 'annotation_id', 'target_type', 'identity',
-      'target_id', t.identity_id, 'type', 'story', 'value', d ->> 'value',
+      'annotation_id', d ->> 'annotation_id', 'target_type', t.target_type,
+      'target_id', coalesce(t.identity_id, t.photo_id), 'type', 'story', 'value', d ->> 'value',
       'author', d ->> 'author', 'submitted_at', d ->> 'submitted_at',
       'reviewed_by', NULL, 'reviewed_at', NULL)
       || CASE

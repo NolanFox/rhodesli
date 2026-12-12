@@ -21,16 +21,69 @@ HX = {"HX-Request": "true", "HX-Current-URL": "http://testserver/c/fox-family/to
 FOREIGN = ("ident-b", "Fixture Bravo", "inbox_bravo", "fixture-b_only", "inbox_joint_b", "Fixture Collision")
 
 
+# r2 (coordinator, frozen inline; NOT imported from campaign tests): tests 26/27 need the guarded story RPC.
+# Connected setup: every annotations write must be a membership-guarded INSERT for the row's own archive;
+# each guarded insert is recorded in `sync` exactly as the old sync spy recorded it. Ordinary syncs must be
+# non-story. All test assertions are unchanged.
+_CONNECTED = {"test_26_pending_fields", "test_27_login_replay_shared_person"}
+
+
+def _connected_db(monkeypatch, tmp_path, sync):
+    from app.fixture_supabase import FixtureClient, FixtureQuery
+    from tests.test_archive_contract_people import SCOPES
+
+    db = FixtureClient(tmp_path / "connected-store")
+    db.store.rows("photos").extend(
+        {"photo_id": pid, "path": f"fixture-{pid}.jpg"} for ids in SCOPES.values() for pid in ids
+    )
+    execute = FixtureQuery.execute
+
+    def record(q):
+        result = execute(q)
+        if q._table == "annotations" and q._op != "select":
+            assert q._op == "insert" and q._membership_guard, (q._op, getattr(q, "_membership_guard", None))
+            for row in result.data:
+                archive = row["data"]["community_id"]
+                assert q._membership_guard == (archive, sorted(SCOPES[archive]))
+                sync.append({row["annotation_id"]: row["data"]})
+        return result
+
+    monkeypatch.setattr(FixtureQuery, "execute", record)
+    return db
+
+
+def _connected_after(monkeypatch):
+    from app import main, supabase_data
+    from tests.test_archive_contract_people import A as ROW_A, B as ROW_B
+
+    communities = {row["slug"]: dict(row, privacy="public") for row in (ROW_A, ROW_B)}
+    monkeypatch.setattr(supabase_data, "get_community_by_slug", communities.get)
+    monkeypatch.setattr(main, "DATA_SOURCE", "json")
+
+
+def _non_story(sync):
+    def other(delta):
+        assert all(item.get("type") != "story" for item in delta.values()), delta
+        sync.append(delta)
+
+    return other
+
+
+
 @pytest.fixture
-def world(monkeypatch, tmp_path):
+def world(monkeypatch, tmp_path, request):
     from app import main, supabase_data, engagement_routes
     from importlib.util import find_spec
 
-    client = synthetic_archive(monkeypatch, tmp_path, _EmptyDB())
     rows, sync = {}, []
+    connected = request.node.originalname in _CONNECTED
+    db = _connected_db(monkeypatch, tmp_path, sync) if connected else _EmptyDB()
+    client = synthetic_archive(monkeypatch, tmp_path, db)
+    if connected:
+        _connected_after(monkeypatch)
     monkeypatch.setattr(main, "_load_annotations", lambda: {"annotations": rows})
     monkeypatch.setattr(engagement_routes, "_annotations_cache", None)
-    monkeypatch.setattr(supabase_data, "sync_annotations", sync.append)
+    monkeypatch.setattr(supabase_data, "sync_annotations", _non_story(sync) if connected else sync.append)
     monkeypatch.setattr(
         main,
         "_load_relationship_graph",

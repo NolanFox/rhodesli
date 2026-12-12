@@ -540,11 +540,10 @@ def _load_annotations() -> dict:
                 _annotations_cache_ts = now
                 return _annotations_cache
             logging.warning("Postgres annotations: Supabase returned None, returning empty (no JSON fallback — AD-232)")
-        except Exception as e:
-            logging.error(f"Postgres annotations load failed, returning empty (no JSON fallback — AD-232): {e}")
-        _annotations_cache = default
-        _annotations_cache_ts = now
-        return _annotations_cache
+        except Exception:
+            logging.error("Postgres annotations load failed, returning empty (no JSON fallback — AD-232)")
+        # An unavailable snapshot cannot be used to decide whether to insert or confirm.
+        return {**default, "unavailable": True}
 
     # JSON mode (DATA_SOURCE=json) — rollback escape hatch only
     ann_path = _main_mod.data_path / "annotations.json"
@@ -563,28 +562,82 @@ def _load_annotations() -> dict:
     return _annotations_cache
 
 
-def _save_annotations(data: dict, *, changed_id=None):
-    """Save annotations atomically + sync to Supabase (AD-135)."""
-    global _annotations_cache
+def _write_annotations_json(data):
     ann_path = _main_mod.data_path / "annotations.json"
     import json as _json
     import tempfile
 
     tmp_fd, tmp_path = tempfile.mkstemp(dir=str(_main_mod.data_path), suffix=".json")
     try:
-        with os.fdopen(tmp_fd, "w") as f:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
             _json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp_path, str(ann_path))
-        _annotations_cache = data
     except Exception:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
+
+
+def _record_pending_backup(changed_id, ann, previous=None):
+    """Apply the verified delta to the current local snapshot, never an earlier read."""
+    global _annotations_cache
+    path = _main_mod.data_path / "annotations.json"
+    try:
+        backup = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        backup = {"schema_version": 1, "annotations": {}}
+    if not isinstance(backup, dict) or backup.get("schema_version") != 1:
+        return False
+    if not isinstance(backup.get("annotations"), dict):
+        return False
+    rows = backup["annotations"]
+    if changed_id in rows:
+        existing = rows[changed_id]
+        if not isinstance(existing, dict) or any(
+            existing.get(k) != ann[k] for k in ("target_type", "target_id", "community_id", "community_slug")
+        ):
+            return False
+        if _main_mod.DATA_SOURCE == "json" and existing != previous:
+            return False
+    rows[changed_id] = ann
+    _write_annotations_json(backup)
+    if _main_mod.DATA_SOURCE == "json":
+        _annotations_cache = backup
+    return True
+
+
+def _save_annotations(data: dict, *, changed_id=None, previous=None):
+    """Scoped proposals publish only their confirmed key into the current backup."""
+    global _annotations_cache
+    if changed_id is not None:
+        from app import supabase_data
+
+        ann = data["annotations"][changed_id]
+        if ann.get("annotation_id") != changed_id or ann.get("status") not in ("pending", "pending_unverified"):
+            return False
+        if _main_mod.DATA_SOURCE == "postgres":
+            try:
+                if supabase_data.save_pending_annotation(ann, previous) is not True:
+                    return False
+            finally:
+                # A failed transport may still have committed. Never serve a
+                # speculative confirmation or use the backup as a database cache.
+                _invalidate_annotations_cache()
+        elif _main_mod.DATA_SOURCE == "json":
+            if supabase_data.sync_annotations({changed_id: ann}) is False:
+                return False
+        else:
+            return False
+
+        return _record_pending_backup(changed_id, ann, previous)
+
+    _write_annotations_json(data)
+    _annotations_cache = data
     # Sync annotations to Supabase (non-blocking on failure)
     try:
         from app.supabase_data import sync_annotations
 
-        sync_annotations({changed_id: data["annotations"][changed_id]} if changed_id else data.get("annotations", {}))
+        sync_annotations(data.get("annotations", {}))
     except Exception as e:
         logging.warning(f"Supabase annotation sync failed (degraded mode): {e}")
 
@@ -1129,7 +1182,7 @@ def post(
         "confirmations": [],
     }
     if not _save_proposal(request, proposal, deduplicate=True):
-        return denied()
+        return _submission_failure(request)
 
     if scoped:
         # Standalone pages and modal fragments do not all have a toast container.
@@ -1174,70 +1227,140 @@ def _record_confirmation(rows, proposal):
             or row["value"].strip().lower() != proposal["value"].lower()
         ):
             continue
-        confirmations = row.setdefault("confirmations", [])
+        confirmations = row.get("confirmations", [])
+        if not isinstance(confirmations, list) or not all(isinstance(c, dict) for c in confirmations):
+            continue
         author = proposal["submitted_by"]
         if row.get("submitted_by") != author and not any(c.get("by") == author for c in confirmations):
-            confirmations.append({"by": author, "timestamp": proposal["submitted_at"]})
+            extra = {"by": author, "timestamp": proposal["submitted_at"]}
+            rows[key] = {**row, "confirmations": [*confirmations, extra]}
         return key
     return None
+
+
+def _submission_failure(request):
+    if request is not None and getattr(request.state, "story_unavailable", False):
+        return Response(
+            "Story submission is temporarily unavailable.", status_code=503,
+            headers={"Cache-Control": "private, no-store"}, media_type="text/plain",
+        )
+    return denied()
 
 
 def _save_proposal(request, proposal, *, deduplicate=False, scope=None):
     """Recheck after the potentially slow read and before touching even a cached row."""
     scope = scope or archive_scope.current_scope()
-    annotations = _main_mod._load_annotations()
+    snapshot = _main_mod._load_annotations()
+    if not isinstance(snapshot, dict) or snapshot.get("unavailable"):
+        return False
+    if not isinstance(snapshot.get("annotations"), dict):
+        return False
+    if _main_mod.DATA_SOURCE == "postgres" and (scope is None or scope.mode != "scoped"):
+        return False
     with archive_scope.mutation_scope(request, target_scope=scope) as authorized:
-        if not authorized:
+        if not authorized or proposal.get("status") not in ("pending", "pending_unverified"):
             return False
+        # Confirmation edits replace their row and list in this private mapping.
+        annotations = {**snapshot, "annotations": snapshot["annotations"].copy()}
         if scope is not None and scope.mode != "open":
             if not _contributions.pending_allowed(scope, {**proposal, "annotation_type": proposal["type"]}):
                 return False
-            if proposal["type"] == "story" and proposal["target_type"] == "identity":
-                from app.person_routes import _comment_limited
+            if proposal["type"] == "story":
+                from app import supabase_data
+                from app.person_routes import _comment_limited, _save_pending_story
 
                 if _comment_limited(request, scope.community["id"]):
                     return False
-                if _main_mod.DATA_SOURCE == "postgres":
-                    # All connected story intake uses the same verified pending insert.
-                    from app import supabase_data
-                    from app.person_routes import _save_pending_story
-
-                    viewer = getattr(scope, "viewer", None)
-                    story = {k: v for k, v in proposal.items() if k not in {"confidence", "reason", "confirmations"}}
-                    story["author"] = "Anonymous"
-                    if story["status"] == "pending":
-                        if not viewer or viewer.email != story["submitted_by"]:
-                            return False
-                        story["user_id"] = viewer.id
-                    try:
-                        return _save_pending_story(supabase_data.get_supabase_client(), story, scope)
-                    except Exception:
-                        logging.warning("Archive story submission unavailable")
+                viewer = getattr(scope, "viewer", None)
+                story = {k: v for k, v in proposal.items() if k not in {"confidence", "reason", "confirmations"}}
+                story["author"] = "Anonymous"
+                if story["status"] == "pending":
+                    if not viewer or viewer.email != story["submitted_by"]:
                         return False
+                    story["user_id"] = viewer.id
+                try:
+                    db = supabase_data.get_supabase_client()
+                    if db is None:
+                        request.state.story_unavailable = True
+                        return False
+                    if not _save_pending_story(db, story, scope):
+                        archive_scope.retire_membership(scope)
+                        return False
+                    if story["target_type"] == "photo" or _main_mod.DATA_SOURCE == "json":
+                        if not _record_pending_backup(story["annotation_id"], story):
+                            return False
+                        if _main_mod.DATA_SOURCE == "json":
+                            snapshot["annotations"][story["annotation_id"]] = story
+                    return True
+                except Exception as exc:
+                    if isinstance(exc, (AttributeError, NotImplementedError)) or getattr(exc, "code", None) in {
+                        "PGRST202", "42883"
+                    }:
+                        request.state.story_unavailable = True
+                    logging.warning("Could not verify pending story submission")
+                    return False
         rows = annotations["annotations"]
         ann_id = _record_confirmation(rows, proposal) if deduplicate else None
         if ann_id is None:
             ann_id = proposal["annotation_id"]
             rows[ann_id] = proposal
         if "community_id" in proposal:
-            _main_mod._save_annotations(annotations, changed_id=ann_id)
+            try:
+                if not _main_mod._save_annotations(
+                    annotations, changed_id=ann_id, previous=snapshot["annotations"].get(ann_id)
+                ):
+                    return False
+            except Exception:
+                logging.warning("Could not verify pending annotation persistence")
+                return False
+            if _main_mod.DATA_SOURCE == "json":
+                snapshot["annotations"][ann_id] = rows[ann_id]
         else:
             _main_mod._save_annotations(annotations)
         return True
 
 
-def _submit_pending_annotation(sess, user, request=None) -> bool:
-    """Submit a stashed annotation from session. Returns True if submitted."""
-    pending = sess.get("pending_annotation")
-    if not pending:
-        return False
-    scope = _contributions.original_scope(request, pending)
-    email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
-    if scope is None or not email:
-        sess.pop("pending_annotation", None)
-        return False
+def _submit_pending_annotation(sess, user, request=None) -> Response | None:
+    """Keep a verified login even when the separate draft submission fails."""
+    from types import SimpleNamespace
 
-    ann_id = str(uuid.uuid4())
+    from app.archive_account import has_account
+    from app.archive_visibility import visible
+    from app.supabase_data import get_community_by_slug
+
+    pending = sess.get("pending_annotation")
+    email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
+    if not isinstance(pending, dict) or not pending or not isinstance(email, str) or not email.strip():
+        return denied()
+    viewer = _main_mod.User.from_session(user) if isinstance(user, dict) else user
+    if not has_account(viewer):
+        return denied()
+    sess["auth"] = {"id": viewer.id, "email": viewer.email}
+
+    # OAuth is unprefixed and the password request's scope predates sign-in.
+    # Check visibility before resolving membership or looking up the target.
+    slug = pending.get("community_slug")
+    if slug:
+        community = get_community_by_slug(slug)
+        if (
+            not visible(community, viewer, "")
+            or community.get("slug") != slug
+            or community.get("id") != pending.get("community_id")
+        ):
+            return denied()
+        archive_scope.observe_visibility(slug, community)
+        state = SimpleNamespace(community=community, community_slug=slug)
+        scope = archive_scope.scope_for(SimpleNamespace(state=state))
+        scope.viewer = viewer
+        if scope.mode != "scoped" or not _contributions.pending_allowed(scope, pending):
+            return denied()
+    else:
+        scope = _contributions.original_scope(request, pending)
+        if scope is None or scope.mode != "open":
+            return denied()
+
+    # The insert can commit before its reply is lost. Reuse its key on retry.
+    ann_id = pending.setdefault("annotation_id", str(uuid.uuid4()))
 
     proposal = {
         **_contributions.provenance(scope),
@@ -1254,9 +1377,20 @@ def _submit_pending_annotation(sess, user, request=None) -> bool:
         "reviewed_by": None,
         "reviewed_at": None,
     }
-    saved = _save_proposal(request, proposal, scope=scope)
+    try:
+        saved = _save_proposal(request, proposal, scope=scope)
+    except Exception:
+        logger.warning("Could not confirm contribution after sign-in")
+        saved = False
+    if saved is not True:
+        return Response(
+            "We couldn't confirm your submission. Your draft is still in this session.",
+            status_code=503,
+            media_type="text/plain",
+            headers={"Cache-Control": "private, no-store"},
+        )
     sess.pop("pending_annotation", None)
-    return saved
+    return None
 
 
 @rt("/api/annotations/guest-submit")
@@ -1295,7 +1429,7 @@ def post(
         "reviewed_at": None,
     }
     if not _save_proposal(request, proposal):
-        return denied()
+        return _submission_failure(request)
 
     # Clear the modal and show toast
     return Response(
@@ -1424,9 +1558,9 @@ async def post(email: str, password: str, sess, request=None):
     user, error = await _main_mod.login_with_supabase(email, password)
     if error:
         return error
-    sess["auth"] = user
-    if not _main_mod._submit_pending_annotation(sess, user, request=request):
-        return denied()
+    failure = _main_mod._submit_pending_annotation(sess, user, request=request)
+    if failure is not None:
+        return failure
     return Response("", headers={"HX-Refresh": "true"})
 
 
@@ -1458,7 +1592,9 @@ def get(request=None, sess=None):
     ann_rows = []
     ann_stats = {"pending": 0, "approved": 0, "rejected": 0}
     for a in my_anns:
-        status = a.get("status", "pending")
+        status = a.get("status")
+        if status not in ("pending", "pending_unverified", "approved", "rejected"):
+            continue
         if status in ann_stats:
             ann_stats[status] += 1
         status_cls = {

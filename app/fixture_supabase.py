@@ -24,6 +24,7 @@ import copy
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,78 @@ def _coerce(a, b):
     if isinstance(a, bool) or isinstance(b, bool):
         return str(a).lower() == str(b).lower()
     return a == b or str(a) == str(b)
+
+
+def _story_matches(archive, row):
+    """Match the service's envelope. Fixture IDs may be synthetic strings."""
+    data = row.get("data") if isinstance(row, dict) else None
+    if not isinstance(data, dict) or data.get("community_id") != archive:
+        return False
+    kind, target, status = data.get("target_type"), data.get("target_id"), data.get("status")
+    if kind not in ("identity", "photo") or not isinstance(target, str) or not target.strip():
+        return False
+    if status not in ("pending", "pending_unverified") or data.get("type") != "story":
+        return False
+    if row != {
+        "annotation_id": data.get("annotation_id"),
+        "identity_id": target if kind == "identity" else None,
+        "photo_id": target if kind == "photo" else None,
+        "type": "story",
+        "status": status,
+        "data": data,
+        "updated_at": data.get("submitted_at"),
+    }:
+        return False
+    if kind == "identity":
+        return True  # The fixture does not model the SQL anchor joins.
+
+    fields = {
+        "annotation_id", "community_id", "community_slug", "target_type", "target_id",
+        "type", "value", "author", "submitted_at", "submitted_by", "status",
+    }
+    if status == "pending":
+        fields.add("user_id")
+    if data.keys() != (fields | {"reviewed_at", "reviewed_by"}):
+        return False
+    if any(not isinstance(data[k], str) or not data[k].strip() for k in fields):
+        return False
+    if data["reviewed_at"] is not None or data["reviewed_by"] is not None:
+        return False
+    for key, limit in (("value", 10000), ("author", 200)):
+        if len(data[key]) > limit or data[key] != data[key].strip():
+            return False
+    if status == "pending":
+        if not re.fullmatch(r"[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+", data["submitted_by"]):
+            return False
+    elif data["submitted_by"] != "anonymous":
+        return False
+    return True
+
+
+def _photo_story_allowed(store, archive, members, data):
+    from app.supabase_data import get_community_by_slug
+
+    # The membership loader supplies raw links. A dangling link, display alias
+    # or cached image cannot substitute for a row in the fixture's photos table.
+    if data["target_id"] not in members or any(
+        not isinstance(pid, str) or not pid.strip() or pid in (".", "..") or re.search(r"[/\\\x00-\x1f\x7f]", pid)
+        for pid in members
+    ):
+        return False
+    stored = {
+        p["photo_id"] for p in store.rows("photos") if isinstance(p, dict) and isinstance(p.get("photo_id"), str)
+    }
+    if len(set(members)) != len(members) or not stored.issuperset(members):
+        return False
+
+    slug = data["community_slug"]
+    community = get_community_by_slug(slug)
+    if not isinstance(community, dict) or community.get("id") != archive or community.get("slug") != slug:
+        return False
+    privacy = community.get("privacy")
+    return privacy in ("public", "unlisted") or (
+        privacy == "private" and data["status"] == "pending" and community.get("owner_id") == data["user_id"]
+    )
 
 
 class FixtureQuery:
@@ -202,6 +275,12 @@ class FixtureQuery:
             actual = load_photos_for_community(archive)
             if actual is None or sorted(actual) != expected:
                 return FixtureResult([])
+            if self._table == "annotations" and self._op == "insert":
+                if not _story_matches(archive, self._payload):
+                    return FixtureResult([])
+                data = self._payload["data"]
+                if data["target_type"] == "photo" and not _photo_story_allowed(self._store, archive, expected, data):
+                    return FixtureResult([])
         rows = self._store.rows(self._table)
         if self._membership_guard and self._table == "annotations" and self._op == "insert":
             if any(row.get("annotation_id") == self._payload.get("annotation_id") for row in rows):
@@ -248,12 +327,15 @@ class FixtureQuery:
 class FixtureStore:
     def __init__(self, directory: Path):
         self.directory = Path(directory)
+        # A JSON backup created by an app write after connection is not a new
+        # database table. Keep the initial set of fixture inputs fixed.
+        self._inputs = frozenset(self.directory.glob("*.json"))
         self._tables: dict[str, list[dict]] = {}
 
     def rows(self, table: str) -> list[dict]:
         if table not in self._tables:
             path = self.directory / f"{table}.json"
-            self._tables[table] = json.loads(path.read_text()) if path.exists() else []
+            self._tables[table] = json.loads(path.read_text()) if path in self._inputs else []
         return self._tables[table]
 
 
@@ -270,14 +352,17 @@ class FixtureClient:
 
     def rpc(self, name, params=None):
         if name in {"archive_insert_story", "archive_mark_read"}:
+            if name == "archive_insert_story" and (
+                not isinstance(params, dict) or params.keys() != {"p_archive", "p_members", "p_row"}
+            ):
+                return _NoopRpc()
             archive, members = params["p_archive"], params["p_members"]
             if not archive or not members:
                 return _NoopRpc()
             if name == "archive_insert_story":
-                row = params["p_row"]
-                if row["data"]["community_id"] != archive or row["status"] not in {"pending", "pending_unverified"}:
+                if not isinstance(archive, str) or not archive.strip() or not isinstance(members, list):
                     return _NoopRpc()
-                query = self.table("annotations").insert(row)
+                query = self.table("annotations").insert(params["p_row"])
             else:
                 expected = params["p_expected"]
                 if not expected.get("id") or not expected.get("user_id"):

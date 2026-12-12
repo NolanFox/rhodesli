@@ -10,6 +10,7 @@ from contextlib import contextmanager
 
 
 _active = ContextVar("archive_scope", default=None)
+refreshing_owners = ContextVar("refreshing_archive_owners", default=False)
 publication_lock = RLock()
 _generation = 0
 _DATABASE_HINTS = (
@@ -53,6 +54,51 @@ def current_scope():
     return _active.get()
 
 
+def _visibility_key(community):
+    return tuple((community or {}).get(k) for k in ("id", "slug", "privacy", "owner_id"))
+
+
+_visibility = {}
+
+
+def observe_visibility(slug, community):
+    """Retire earlier grants even if the original visibility is restored later."""
+    if not slug:
+        return
+    with publication_lock:
+        if community is None:
+            if _visibility.pop(slug, None) is not None:
+                invalidate()
+            return
+        key = _visibility_key(community)
+        if slug in _visibility and _visibility[slug] != key:
+            invalidate()
+        _visibility[slug] = key
+
+
+def still_authorized(scope, path=""):
+    """Compare request facts with fresh durable owners and visibility at publication."""
+    from app import main, supabase_data
+    from app.archive_visibility import visible
+
+    if scope.mode != "scoped" or scope.generation != _generation:
+        return False
+    token = refreshing_owners.set(True)
+    try:
+        community = supabase_data.get_community_by_slug(scope.community["slug"])
+        observe_visibility(scope.community["slug"], community)
+        if not community or _visibility_key(community) != scope.visibility_key:
+            return False
+        if not visible(community, getattr(scope, "viewer", None), path):
+            return False
+        ids = main._get_community_registry_photo_ids(community)
+        return ids is not None and frozenset(ids) == scope.ids and scope.generation == _generation
+    except Exception:
+        return False
+    finally:
+        refreshing_owners.reset(token)
+
+
 @contextmanager
 def mutation_scope(request=None, *, target_scope=None, photos=(), identities=(), event_id=None):
     """Serialize the final ownership check and synchronous publication in this process.
@@ -68,12 +114,7 @@ def mutation_scope(request=None, *, target_scope=None, photos=(), identities=(),
         yield True  # Unscoped local JSON or a non-request caller.
         return
     with publication_lock:
-        from app.archive_visibility import visible
-
-        allowed = (
-            scope.mode == "scoped" and scope.generation == _generation
-            and visible(scope.community, getattr(scope, "viewer", None), "")
-        )
+        allowed = still_authorized(scope)
         if allowed and event_id is not None:
             scope.__dict__.pop("links", None)
             from app.event_routes import get_event
@@ -122,6 +163,7 @@ class ArchiveScope:
         from app import main
 
         self.community = community
+        self.visibility_key = _visibility_key(community)
         self.event_setup = False
         self.generation = _generation
         self.mode = "deny" if failed else "open" if ids is None else "scoped"
@@ -262,6 +304,33 @@ class ArchiveScope:
             return True
         if self.mode == "deny" or not isinstance(eid, str) or not eid:
             return False
+        # The gate starts with an ID. Lists, detail and the final write check
+        # already have the stored row. Links alone cannot establish provenance.
+        if row is None:
+            from app.event_routes import get_event
+
+            row = get_event(eid)
+        if not isinstance(row, dict) or row.get("id") != eid:
+            return False
+
+        creator = row.get("created_by")
+        if creator is not None and not isinstance(creator, str):
+            return False
+        actor = None
+        if creator and creator.lstrip().casefold().startswith("archive:"):
+            parts = creator.split(":", 3)
+            if len(parts) != 4 or parts[:2] != ["archive", "v1"]:
+                return False
+            owner, actor = parts[2:]
+            if not owner.strip() or not actor.strip():
+                return False
+            if owner != (self.community or {}).get("id"):
+                # A participant can belong to many archives. Only independent
+                # evidence of a photo transfer can justify admin access here.
+                from app.event_routes import _event_photos_transferred
+
+                return admin and self.can_setup_events() and _event_photos_transferred(self, eid, owner)
+
         people, photos = self.links
         if people is not None and people.get(eid, set()) & self._identities:
             return True
@@ -272,25 +341,8 @@ class ArchiveScope:
         if people is None or photos is None or people.get(eid) or photos.get(eid):
             return False
 
-        # Empty link maps alone also match nonexistent events. The gate only
-        # has an ID, while lists and handlers already have the full row.
-        if row is None:
-            from app.event_routes import get_event
-
-            row = get_event(eid)
-        if not isinstance(row, dict) or row.get("id") != eid:
-            return False
-        creator = row.get("created_by")
-        # Preserve admin setup for legacy orphans with a plain creator or none.
-        # Unknown or malformed versions of a qualified creator fail closed.
-        if creator is None:
-            return True
-        if not isinstance(creator, str):
-            return False
-        if not creator.startswith("archive:"):
-            return True
-        parts = creator.split(":", 3)
-        return len(parts) == 4 and creator == self.event_creator(parts[3])
+        # Verified orphans still require authenticated setup for qualified drafts.
+        return actor is None or creator == self.event_creator(actor)
 
     def filter_events(self, events, admin=False):
         return [e for e in events if self.event(e.get("id"), admin, row=e)]

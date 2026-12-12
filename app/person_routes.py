@@ -2406,22 +2406,29 @@ def _save_pending_story(db, proposal, scope):
     """Insert one annotation. The general snapshot sync upserts and suppresses write failures."""
     row = {
         "annotation_id": proposal["annotation_id"],
-        "identity_id": proposal["target_id"],
-        "photo_id": None,
+        "identity_id": proposal["target_id"] if proposal["target_type"] == "identity" else None,
+        "photo_id": proposal["target_id"] if proposal["target_type"] == "photo" else None,
         "type": proposal["type"],
         "status": proposal["status"],
         "data": proposal,
         "updated_at": proposal["submitted_at"],
     }
-    saved = db.rpc("archive_insert_story", {
+    from copy import deepcopy
+
+    receipt = db.rpc("archive_insert_story", {
         "p_archive": scope.community["id"],
         "p_members": sorted(scope.ids),
-        "p_row": row,
-    }).execute().data
+        "p_row": deepcopy(row),
+    }).execute()
     _main_mod._invalidate_annotations_cache()
-    return len(saved) == 1 and all(
-        saved[0].get(key) == row[key] for key in ("annotation_id", "identity_id", "type", "status", "data")
-    )
+    if getattr(receipt, "error", None):
+        return False
+    saved = receipt.data
+    if not isinstance(saved, list) or len(saved) != 1 or not isinstance(saved[0], dict):
+        return False
+    return all(key in saved[0] and saved[0][key] == row[key] for key in (
+        "annotation_id", "identity_id", "photo_id", "type", "status", "data"
+    )) and all(saved[0].get(k, proposal[k]) == proposal[k] for k in ("community_id", "community_slug"))
 
 
 def _comment_limited(request, community_id):

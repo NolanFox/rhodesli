@@ -3,6 +3,7 @@
 import json
 from urllib.parse import urlencode
 
+from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Match, Mount
@@ -77,7 +78,7 @@ def _permitted(scope, name, value, admin):
         try:
             ids = json.loads(value) if isinstance(value, str) else value
             return isinstance(ids, list) and bool(ids) and all(isinstance(p, str) and scope.photo(p) for p in ids)
-        except (TypeError, ValueError):
+        except (HTTPException, TypeError, ValueError):
             return False
     return True
 
@@ -126,7 +127,7 @@ async def _valid_read(request, path, scope):
             return False
         name, value = fields[0]
         return name == key and isinstance(value, str) and _permitted(scope, name, value, False)
-    except (TypeError, ValueError):
+    except (HTTPException, TypeError, ValueError):
         return False
 
 
@@ -148,7 +149,7 @@ def _same_origin(request):
         return False
     raw = (origins or refs)[0]
     try:
-        if not raw or any(c.isspace() for c in raw) or "," in raw or chr(92) in raw:
+        if not raw or any(c.isspace() for c in raw) or (origins and "," in raw) or chr(92) in raw:
             return False
         source = urlsplit(raw)
         if origins and (source.path or source.query or source.fragment):
@@ -162,27 +163,41 @@ class ArchiveGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         from app import main
 
+        # Literal list routes take precedence over dynamic paths with an empty tail.
+        if request.scope["path"] in {"/photos/", "/events/"}:
+            request.scope["path"] = request.scope["path"].rstrip("/")
         category, path, params = _match(request)
         if path is None:
-            # A path-only redirect preserves the archive, method, query and body.
-            # Do not execute a mutation on the initial noncanonical spelling.
+            # Match the canonical path before choosing a redirect or internal dispatch.
             original = request.scope["path"]
             if original == "/" or original.startswith("//"):
                 return denied()
             request.scope["path"] = original.rstrip("/") if original.endswith("/") else original + "/"
             category, path, params = _match(request)
             if path is None:
+                # A partial method match can still trigger Starlette's absolute redirect.
+                partial = any(route.matches(request.scope)[0] == Match.PARTIAL for route in request.app.routes)
                 request.scope["path"] = original
-                return await call_next(request)
-            from urllib.parse import quote
+                if partial:
+                    return denied()
+                return await call_next(request)  # Preserve the ordinary unknown-page experience.
+            # Preserve the archive and body. The canonical request runs all write checks.
+            if request.method not in {"GET", "HEAD"} or path.startswith("/api/"):
+                from urllib.parse import quote
 
-            prefix = f"/c/{request.state.community_slug}" if request.state.community_prefixed else ""
-            target = quote(prefix + request.scope["path"], safe="/")
-            query = request.scope["query_string"].decode("latin-1")
-            return RedirectResponse(target + ("?" + query if query else ""), 307)
+                prefix = f"/c/{request.state.community_slug}" if request.state.community_prefixed else ""
+                target = quote(prefix + request.scope["path"], safe="/")
+                query = request.scope["query_string"].decode("latin-1")
+                return RedirectResponse(target + ("?" + query if query else ""), 307)
         if category is None:
             return denied()
         if category == "PUBLIC_NO_ARCHIVE_DATA":
+            if getattr(request.state, "community_prefixed", False):
+                from app.archive_visibility import visible
+
+                viewer = main.get_current_user(request.scope.get("session", {})) if main.is_auth_enabled() else None
+                if not visible(request.state.community, viewer, path):
+                    return denied()
             return await call_next(request)
         if category == "TOKEN":
             if getattr(request.state, "community_prefixed", False):
@@ -194,6 +209,8 @@ class ArchiveGate(BaseHTTPMiddleware):
 
         community = _resolve_community(request)
         request.state.community = community
+        if community is not None:
+            archive_scope.observe_visibility(community.get("slug"), community)
         auth = main.is_auth_enabled()
         user = main.get_current_user(request.scope.get("session", {})) if auth else None
         # A private archive still needs the same application styles and scripts.
@@ -213,6 +230,8 @@ class ArchiveGate(BaseHTTPMiddleware):
             return denied()
         if category == "MEDIA":
             if not _media(scope, request, path, params):
+                if scope.generation != archive_scope._generation:
+                    return denied()
                 if path == "/photo/{photo_id}/download":
                     return Response("Photo not found", status_code=404, headers={"Cache-Control": "no-store"})
                 return denied()
@@ -332,6 +351,11 @@ class ArchiveGate(BaseHTTPMiddleware):
             response = await call_next(request)
             if category != "MUTATION" and scope.generation != archive_scope._generation:
                 return Response(status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"})
+            if (
+                scope.mode == "scoped" and category != "MUTATION" and response.status_code < 400
+                and not archive_scope.still_authorized(scope, path)
+            ):
+                return denied()
             if path == "/events/{event_id}" and response.status_code == 404:
                 return denied()
             response.headers["Cache-Control"] = "private, no-store"
