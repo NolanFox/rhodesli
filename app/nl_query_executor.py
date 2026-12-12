@@ -12,6 +12,9 @@ import logging
 import re
 from typing import Any
 
+from app.utils import _pl
+from core.photo_dates import resolve_photo_date
+
 logger = logging.getLogger(__name__)
 
 
@@ -126,6 +129,67 @@ def _execute_person_search(intent_result: dict, sb) -> dict[str, Any]:
     }
 
 
+def _date_candidates(sb, scalar_query):
+    """Keep scalar matches first, then consider estimates stored only in the label JSON."""
+    yield from scalar_query.limit(100).execute().data or []
+
+    # Null scalar rows can include unrelated years. Page in a stable order so the
+    # result limit applies to matches, not the first batch of unfiltered labels.
+    offset = 0
+    page_size = 100
+    while True:
+        page = (
+            sb.table("date_labels")
+            .select("photo_id, data")
+            .is_("best_year_estimate", "null")
+            .order("photo_id")
+            .range(offset, offset + page_size - 1)
+            .execute()
+        )
+        rows = page.data or []
+        yield from rows
+        if len(rows) < page_size:
+            return
+        offset += page_size
+
+
+def _matching_dates(sb, periods):
+    """Use the same representative year and literal caption as the photo grid."""
+    from app import main
+    from app.components.photo_analysis import _date_caption, _date_fields
+
+    query = sb.table("date_labels").select("photo_id, best_year_estimate, data")
+    for low, high in periods:
+        if low == high:
+            query = query.eq("best_year_estimate", low)
+        else:
+            if low is not None:
+                query = query.gte("best_year_estimate", low)
+            if high is not None:
+                query = query.lte("best_year_estimate", high)
+
+    dates = {}
+    registry = None
+    for row in _date_candidates(sb, query):
+        pid = row["photo_id"]
+        label = _date_fields(row.get("data"))
+        if row.get("best_year_estimate") is not None:
+            label["best_year_estimate"] = row["best_year_estimate"]
+        # The registry holds archive-entered dates under the original photo ID.
+        # The photos table does not always have the optional date_taken columns.
+        if registry is None:
+            registry = main.load_photo_registry()
+        date = resolve_photo_date(registry.get_metadata(pid), label)
+        if date.year is None or any(
+            (low is not None and date.year < low) or (high is not None and date.year > high) for low, high in periods
+        ):
+            continue
+        dates[pid] = (date.year, _date_caption(date, label))
+        if len(dates) == 50:
+            break
+    return dates
+
+
 def _execute_photo_filter(intent_result: dict, sb) -> dict[str, Any]:
     """Filter photos by decade, year, location, or type.
 
@@ -136,36 +200,33 @@ def _execute_photo_filter(intent_result: dict, sb) -> dict[str, Any]:
 
     has_temporal = any(k in filters for k in ("decade", "year", "year_start", "year_end"))
     query_desc_parts = []
-    temporal_photo_ids = None
+    dates = {}
 
     if has_temporal:
-        # Step 1: Get matching photo_ids from date_labels (no FK to photos)
-        dl_query = sb.table("date_labels").select("photo_id, best_year_estimate")
+        periods = []
 
         if "decade" in filters:
             decade_str = filters["decade"]  # e.g. "1940s"
             decade_start = int(decade_str.rstrip("s"))
             decade_end = decade_start + 9
-            dl_query = dl_query.gte("best_year_estimate", decade_start).lte("best_year_estimate", decade_end)
+            periods.append((decade_start, decade_end))
             query_desc_parts.append(f"from the {decade_str}")
 
         if "year" in filters:
             year = filters["year"]
-            dl_query = dl_query.eq("best_year_estimate", year)
+            periods.append((year, year))
             query_desc_parts.append(f"from {year}")
 
         if "year_start" in filters:
-            dl_query = dl_query.gte("best_year_estimate", filters["year_start"])
+            periods.append((filters["year_start"], None))
             query_desc_parts.append(f"after {filters['year_start']}")
 
         if "year_end" in filters:
-            dl_query = dl_query.lte("best_year_estimate", filters["year_end"])
+            periods.append((None, filters["year_end"]))
             query_desc_parts.append(f"before {filters['year_end']}")
 
-        dl_result = dl_query.limit(100).execute()
-        temporal_photo_ids = {row["photo_id"]: row.get("best_year_estimate") for row in (dl_result.data or [])}
-
-        if not temporal_photo_ids:
+        dates = _matching_dates(sb, periods)
+        if not dates:
             return {
                 "result_type": "photos",
                 "items": [],
@@ -173,11 +234,10 @@ def _execute_photo_filter(intent_result: dict, sb) -> dict[str, Any]:
                 "query_summary": "Photos " + ", ".join(query_desc_parts),
             }
 
-        # Step 2: Get photo details for matching IDs
         query = (
             sb.table("photos")
             .select("photo_id, path, source, collection, upload_date")
-            .in_("photo_id", list(temporal_photo_ids.keys())[:50])
+            .in_("photo_id", list(dates))
         )
     else:
         query = sb.table("photos").select("photo_id, path, source, collection, upload_date")
@@ -202,7 +262,7 @@ def _execute_photo_filter(intent_result: dict, sb) -> dict[str, Any]:
 
     items = []
     for row in result.data or []:
-        date_est = temporal_photo_ids.get(row["photo_id"]) if temporal_photo_ids else None
+        date_est, date_label = dates.get(row["photo_id"], (None, None))
         items.append(
             {
                 "photo_id": row["photo_id"],
@@ -210,6 +270,7 @@ def _execute_photo_filter(intent_result: dict, sb) -> dict[str, Any]:
                 "source": row.get("source", ""),
                 "collection": row.get("collection", ""),
                 "date_estimate": date_est,
+                "date_label": date_label,
             }
         )
 
@@ -231,7 +292,10 @@ def _execute_aggregate(intent_result: dict, sb) -> dict[str, Any]:
     photo_count = photo_result.count if photo_result.count is not None else 0
     identity_count = identity_result.count if identity_result.count is not None else 0
 
-    message = f"The archive contains {photo_count} photos and {identity_count} identified people."
+    message = (
+        f"The archive contains {_pl(photo_count, 'photo')} and "
+        f"{_pl(identity_count, 'identified person', 'identified people')}."
+    )
 
     return {
         "result_type": "aggregate",
@@ -267,11 +331,8 @@ def _execute_unknown(intent_result: dict) -> dict[str, Any]:
         "result_type": "message",
         "items": [],
         "message": (
-            "I'm not sure what you're looking for. Try:\n"
-            '- A person\'s name (e.g., "Nace Capeluto")\n'
-            '- A time period (e.g., "Photos from the 1940s")\n'
-            '- A location (e.g., "Photos from Rhodes")\n'
-            '- A question (e.g., "How many photos are in the archive?")'
+            "I'm not sure what you're looking for. Try a name, a decade or a location.\n"
+            'You can also ask "How many photos are in the archive?"'
         ),
         "query_summary": "Suggestions",
     }

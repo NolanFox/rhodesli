@@ -25,7 +25,7 @@ from core.photo_dates import age_year, capture_year
 from core.ui_safety import ensure_utf8_display
 
 from app.components.nav import _archive_brand, _archive_name
-from app.components.photo_analysis import _get_date_badge, _indexed_photo_date
+from app.components.photo_analysis import _get_date_badge, _indexed_photo_date, _photo_date_documents, _print_date
 from app.main import rt
 from app.archive_scope import current_scope, scope_for
 from app.utils import photo_url, _section_for_state
@@ -106,13 +106,22 @@ def _timeline_documents(scope):
     ]
 
 
+def _timeline_photo_documents(search_docs, photo_ids, community_scope, cache_rows):
+    """Check the whole registration before selecting a date for either timeline."""
+    if community_scope is None:
+        return list(_photo_date_documents(search_docs, photo_ids).values())
+    visible = (pid for pid in photo_ids if _main_mod._cache_photo_in_scope(pid, community_scope, cache_rows))
+    local = (doc for doc in search_docs if doc.get("photo_id") in community_scope)
+    return list(_photo_date_documents(local, visible, cache_rows).values())
+
+
 def _timeline_date_fields(date, label, photo):
     return {
         "year": date.year,
         "decade": date.year // 10 * 10,
         "date_text": date.label.replace("-", "–") if date.is_estimate else date.label,
         "age_year": age_year(photo, label),
-        "confidence": label.get("confidence", "medium") if date.is_estimate else "documented",
+        "confidence": label.get("confidence") if date.is_estimate else "documented",
         "prob_range": [date.low, date.high] if date.is_estimate and date.low is not None and date.high is not None else [],
     }
 
@@ -838,12 +847,12 @@ def _community_landing_page(community: dict, slug: str):
         Div(
             Div(
                 Span(str(photo_count), cls="text-3xl font-bold text-amber-300"),
-                Span(" photos", cls="text-slate-400 ml-1"),
+                Span(" photo" if photo_count == 1 else " photos", cls="text-slate-400 ml-1"),
                 cls="text-center",
             ),
             Div(
                 Span(str(identity_count), cls="text-3xl font-bold text-amber-300"),
-                Span(" identities", cls="text-slate-400 ml-1"),
+                Span(" identity" if identity_count == 1 else " identities", cls="text-slate-400 ml-1"),
                 cls="text-center",
             ),
             cls="flex gap-12 justify-center mb-8",
@@ -935,7 +944,8 @@ def _community_landing_page(community: dict, slug: str):
                 ),
                 P(
                     (
-                        f"{help_count} people still need names in this archive. "
+                        f"{_main_mod._pl(help_count, 'person', 'people')} "
+                        f"still {'needs a name' if help_count == 1 else 'need names'} in this archive. "
                         "Browse the photos, identify faces, or contribute more family history."
                     )
                     if help_count
@@ -1002,6 +1012,15 @@ def _community_landing_page(community: dict, slug: str):
             data_testid="community-landing",
             data_community=slug,
         ),
+    )
+
+
+def _page_with_navigation(navigation, *content, cls):
+    """Keep the skip target below navigation without changing the outer page layout."""
+    return Div(
+        navigation,
+        Main(*content, id="main-content", tabindex="-1", cls="scroll-mt-20"),
+        cls=cls,
     )
 
 
@@ -3266,7 +3285,7 @@ def get(
             # Side-by-side comparison modal for merge evaluation
             _main_mod.compare_modal(),
             # Login modal (shown when unauthenticated user triggers protected action)
-            _main_mod.login_modal(),
+            _main_mod.login_modal(nav_prefix=_nav_prefix) if _nav_prefix else _main_mod.login_modal(),
             # Guest-or-login modal container (swapped in by annotation submit)
             Div(id="guest-or-login-modal"),
             # Styled confirmation modal (replaces native browser confirm())
@@ -4759,7 +4778,7 @@ def photo_view_content(
                     )
                     if face_overlays
                     else None,
-                    _main_mod.share_button(photo_id, style="link", label="Share"),
+                    _main_mod.share_button(url=f"{nav_prefix}/photo/{photo_id}", style="link", label="Share"),
                     A(
                         "View Photo \u2192",
                         href=(
@@ -4824,9 +4843,9 @@ def photo_view_content(
             # Stored photo metadata (BE-012)
             _main_mod._photo_metadata_display(photo),
             # Photo annotations display + form (AN-002–AN-006)
-            _main_mod._photo_annotations_section(photo_id, is_admin),
+            _main_mod._photo_annotations_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # AI Analysis metadata panel (date estimate, scene, tags, evidence)
-            _main_mod._build_ai_analysis_section(photo_id, is_admin),
+            _main_mod._build_ai_analysis_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # Face alignment descriptions (PRD-015 coordinate bridging)
             _main_mod._build_face_alignment_section(photo_id, is_admin),
             cls="mt-4",
@@ -8927,7 +8946,9 @@ def get(
     photo_reg = _main_mod.load_photo_registry()
 
     # Load data sources
-    search_docs = _timeline_documents(scope)
+    search_docs = _timeline_photo_documents(
+        _timeline_documents(scope), _main_mod._photo_cache or {}, community_scope, scope.rows
+    )
     date_labels = _main_mod._load_date_labels()
     context_events = _timeline_context(scope, context)
     rhodes_timeline = community_slug == "rhodes"
@@ -9074,7 +9095,7 @@ def get(
     for item in person_filter_items:
         person_options.append(
             Option(
-                f"{item['name']} ({item['count']} photos)",
+                f"{item['name']} ({_main_mod._pl(item['count'], 'photo')})",
                 value=item["id"],
                 selected=item["selected"],
             )
@@ -9098,7 +9119,7 @@ def get(
         names = [ensure_utf8_display(pi.get("name", "")) for pi in person_identities]
         story_title = " & ".join(names)
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
-        story_subtitle = f"{photo_count} photos across {len(person_identities)} people"
+        story_subtitle = f"{_main_mod._pl(photo_count, 'photo')} across {len(person_identities)} people"
     elif person_identity:
         person_name = ensure_utf8_display(person_identity.get("name", ""))
         story_title = f"{person_name}\u2019s Life in Photos"
@@ -9111,7 +9132,7 @@ def get(
     elif collection:
         story_title = collection
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
-        story_subtitle = f"{photo_count} photos in this collection"
+        story_subtitle = f"{_main_mod._pl(photo_count, 'photo')} in this collection"
     elif start and end:
         period = str(start) if start == end else f"{start}–{end}"
         story_title = f"{'Rhodes' if rhodes_timeline else archive_name}, {period}"
@@ -9121,7 +9142,7 @@ def get(
         story_title = "A Century of Rhodes" if rhodes_timeline else f"{archive_name} timeline"
         photo_count = len([e for e in timeline_entries if e["type"] == "photo"])
         event_count = len([e for e in timeline_entries if e["type"] == "context"])
-        story_subtitle = f"{photo_count} photos \u00b7 {event_count} historical events"
+        story_subtitle = f"{_main_mod._pl(photo_count, 'photo')} · {_main_mod._pl(event_count, 'historical event')}"
 
     # Category colors for context events
     category_colors = {
@@ -9175,9 +9196,9 @@ def get(
             if entry["type"] == "photo":
                 # Confidence bar
                 prob = entry.get("prob_range", [])
-                conf = entry.get("confidence", "medium")
+                conf = entry.get("confidence")
                 conf_bar = None
-                if prob and len(prob) == 2:
+                if conf and prob and len(prob) == 2:
                     if conf == "high":
                         bar_cls = "bg-amber-500/60"
                     elif conf == "medium":
@@ -9387,7 +9408,7 @@ def get(
         Meta(name="description", content=f"Timeline of {archive_name or 'the Jewish community of Rhodes'}. {story_subtitle}"),
         page_style,
         share_js,
-        Main(
+        _page_with_navigation(
             Nav(
                 Div(
                     A(_archive_brand(archive_name), href=f"{nav_prefix}/", cls="hover:opacity-90"),
@@ -9408,7 +9429,7 @@ def get(
             Section(
                 Div(
                     # Person filter
-                    Div(
+                    Label(
                         Span("Person:", cls="text-sm text-slate-400 mr-2"),
                         Select(
                             *person_options,
@@ -9419,7 +9440,7 @@ def get(
                         cls="flex items-center gap-2",
                     ),
                     # Collection filter
-                    Div(
+                    Label(
                         Span("Collection:", cls="text-sm text-slate-400 mr-2"),
                         Select(
                             Option("All collections", value=""),
@@ -9556,7 +9577,9 @@ def get(
 
     _main_mod._build_caches()
     registry = _main_mod.load_registry()
-    search_docs = _timeline_documents(scope)
+    search_docs = _timeline_photo_documents(
+        _timeline_documents(scope), _main_mod._photo_cache or {}, community_scope, scope.rows
+    )
     date_labels = _main_mod._load_date_labels()
     context_events = _timeline_context(scope, context)
 
@@ -12435,7 +12458,8 @@ def public_photo_page(
 
     # Build compact metadata overlay for the photo hero (UX-103)
     # Shows date estimate, face count, and collection on the photo itself
-    date_text_overlay, _, _ = _get_date_badge(photo_id, photo)
+    resolved_date = _print_date(canonical_pid, photo, date_labels)
+    date_text_overlay, _, _ = _get_date_badge(photo_id, photo, resolved=resolved_date)
     overlay_meta_parts = []
     if date_text_overlay:
         overlay_meta_parts.append(
@@ -12528,6 +12552,7 @@ def public_photo_page(
                 padding-top: 0.5rem;
             }
             /* Touch targets: 44px minimum on mobile */
+            nav a, nav button, #admin-bar a,
             .photo-page-container a,
             .photo-page-container button {
                 min-height: 44px;
@@ -12716,18 +12741,19 @@ def public_photo_page(
         Title(f"{page_title} — Rhodesli Heritage Archive"),
         *og_meta_tags,
         page_style,
+        # Keep the sticky navigation outside the skip link's destination.
+        _main_mod._public_page_nav(
+            nav_links,
+            active="photos",
+            user=user,
+            community_slug=community_slug,
+            include_admin_bar=False,
+            max_w="max-w-6xl",
+            archive_name=archive_name,
+        ),
+        _main_mod._admin_bar(user, community_slug=community_slug),
         Main(
-            # Top navigation bar — uses _public_page_nav for mobile hamburger (UX-103)
-            _main_mod._public_page_nav(
-                nav_links,
-                active="photos",
-                user=user,
-                community_slug=community_slug,
-                include_admin_bar=False,
-                max_w="max-w-6xl",
-                archive_name=archive_name,
-            ),
-            _main_mod._admin_bar(user, community_slug=community_slug),
+            H1(page_title, id="print-title", cls="sr-only"),
             # Breadcrumb bar — back navigation (UX-103: eliminates dead-end)
             Div(
                 Div(
@@ -13265,7 +13291,7 @@ def public_photo_page(
                 cls="px-4 sm:px-6 pt-8 pb-6",
             ),
             # Date evidence remains adjacent to the print even when many person cards follow.
-            _main_mod._build_photo_date_badge(photo_id, photo),
+            _main_mod._build_photo_date_badge(photo_id, photo, resolved=resolved_date),
             # People in this photo
             Section(
                 Div(
@@ -13283,7 +13309,7 @@ def public_photo_page(
                         else None,
                         A(
                             "Compare faces",
-                            href=f"{nav_prefix}/compare?photo_id={photo_id}",
+                            href=f"{nav_prefix}/tools/compare?photo_id={photo_id}",
                             cls="text-sm sm:text-xs text-indigo-400 hover:text-indigo-300 transition-colors",
                             data_testid="compare-photo-link",
                         ),
@@ -13309,7 +13335,7 @@ def public_photo_page(
             if (annotation_scope := current_scope()) and annotation_scope.mode == "scoped" and annotation_scope.photo(photo_id)
             else None,
             # AI Analysis panel (from date labels + search index)
-            _main_mod._build_ai_analysis_section(photo_id, is_admin),
+            _main_mod._build_ai_analysis_section(photo_id, is_admin, nav_prefix=nav_prefix),
             # Face alignment descriptions (PRD-015 coordinate bridging)
             _main_mod._build_face_alignment_section(photo_id, is_admin),
             # Life events linked to this photo (PRD-011)
@@ -13356,7 +13382,7 @@ def public_photo_page(
                         ),
                         A(
                             "Compare Faces",
-                            href=f"{nav_prefix}/compare?photo_id={photo_id}",
+                            href=f"{nav_prefix}/tools/compare?photo_id={photo_id}",
                             cls="inline-block px-6 py-3 border border-indigo-600 text-indigo-300 font-medium rounded-lg hover:border-indigo-400 hover:text-white transition-colors",
                             data_testid="compare-photo-link",
                         ),
@@ -13447,7 +13473,10 @@ def public_photo_page(
                     }
                 });
             """),
-            cls="min-h-screen bg-slate-900 photo-page-container",
+            id="main-content",
+            aria_labelledby="print-title",
+            tabindex="-1",
+            cls="min-h-screen bg-slate-900 photo-page-container scroll-mt-20",
         ),
         keyboard_nav_script,
         touch_nav_script,

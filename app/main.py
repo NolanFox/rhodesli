@@ -656,87 +656,109 @@ app, rt = fast_app(
                 var links = hiddenDiv.querySelectorAll('a');
                 if (links.length === 0) return;
 
-                // Helper to close mobile nav
-                function closeMobileNav() {
-                    var o = document.getElementById('mobile-nav-overlay');
-                    if (o) {
-                        o.querySelector('.mobile-nav-panel').style.transform = 'translateX(100%)';
-                        setTimeout(function() {
-                            o.classList.add('hidden');
-                            o.style.display = 'none';
-                        }, 200);
+                // Reuse the public page dialog. Inline nav bars only supply desktop links.
+                var overlay = targetNav.querySelector('#mobile-nav-overlay');
+                if (!overlay) {
+                    overlay = document.createElement('dialog');
+                    overlay.id = 'mobile-nav-overlay';
+                    overlay.setAttribute('aria-label', 'Navigation menu');
+                    overlay.innerHTML =
+                        '<div class="mobile-nav-panel h-full bg-slate-800 overflow-y-auto">' +
+                        '<div class="flex items-center justify-between px-4 py-4 border-b border-slate-700">' +
+                        '<span class="text-xl sm:text-lg font-bold text-white">Rhodesli</span>' +
+                        '<button class="text-slate-400 hover:text-white p-3 -mr-2 -mt-2" type="button" aria-label="Close menu">' +
+                        '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>' +
+                        '</button></div><div class="py-2 px-2" id="mobile-nav-links"></div></div>';
+                    var linkContainer = overlay.querySelector('#mobile-nav-links');
+                    for (var k = 0; k < links.length; k++) {
+                        var text = links[k].textContent.trim();
+                        if (!text || text === '|') continue;
+                        var a = document.createElement('a');
+                        a.href = links[k].href;
+                        a.textContent = text;
+                        a.className = 'block px-4 py-3 text-slate-200 hover:bg-slate-700/50 hover:text-white text-base font-medium rounded-lg transition-colors';
+                        linkContainer.appendChild(a);
                     }
-                }
-                function openMobileNav() {
-                    var o = document.getElementById('mobile-nav-overlay');
-                    if (o) {
-                        o.style.display = 'block';
-                        o.classList.remove('hidden');
-                        requestAnimationFrame(function() {
-                            o.querySelector('.mobile-nav-panel').style.transform = 'translateX(0)';
-                        });
-                    }
+                    document.body.appendChild(overlay);
                 }
 
-                // Create mobile overlay (slides from right)
-                var overlay = document.createElement('div');
-                overlay.id = 'mobile-nav-overlay';
-                overlay.className = 'hidden fixed inset-0 z-[60]';
-                overlay.style.display = 'none';
-                overlay.innerHTML =
-                    '<div onclick="closeMobileNav()" class="absolute inset-0 bg-black/50 transition-opacity"></div>' +
-                    '<div class="mobile-nav-panel absolute top-0 right-0 w-72 h-full bg-slate-800 shadow-xl overflow-y-auto transition-transform duration-200" style="transform:translateX(100%)">' +
-                    '<div class="flex items-center justify-between px-4 py-4 border-b border-slate-700">' +
-                    '<span class="text-xl sm:text-lg font-bold text-white">Rhodesli</span>' +
-                    '<button onclick="closeMobileNav()" class="text-slate-400 hover:text-white p-3 -mr-2 -mt-2" type="button" aria-label="Close menu">' +
-                    '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>' +
-                    '</button></div><div class="py-2 px-2" id="mobile-nav-links"></div></div>';
-                document.body.appendChild(overlay);
-
-                // Expose close/open globally for inline handlers
-                window.closeMobileNav = closeMobileNav;
-                window.openMobileNav = openMobileNav;
-
-                // Populate links
-                var linkContainer = document.getElementById('mobile-nav-links');
-                for (var k = 0; k < links.length; k++) {
-                    var text = links[k].textContent.trim();
-                    if (!text || text === '|') continue;
-                    var a = document.createElement('a');
-                    a.href = links[k].href;
-                    a.textContent = text;
-                    a.className = 'block px-4 py-3 text-slate-200 hover:bg-slate-700/50 hover:text-white text-base font-medium rounded-lg transition-colors';
-                    a.onclick = function() { closeMobileNav(); };
-                    linkContainer.appendChild(a);
-                }
-
-                // Find or create hamburger button container
                 var innerDiv = targetNav.querySelector('div');
-                if (innerDiv) {
-                    // Remove any existing hamburger to avoid duplicates
-                    var existing = innerDiv.querySelector('[aria-label="Open navigation menu"]');
-                    if (!existing) {
-                        var btn = document.createElement('button');
-                        btn.type = 'button';
-                        btn.className = 'md:hidden text-white p-1 -ml-1 mr-2 flex-shrink-0';
-                        btn.setAttribute('aria-label', 'Open navigation menu');
-                        btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>';
-                        btn.onclick = function() { openMobileNav(); };
-                        innerDiv.insertBefore(btn, innerDiv.firstChild);
-                    }
+                var btn = innerDiv.querySelector('[aria-label="Open navigation menu"]');
+                if (!btn) {
+                    btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'md:hidden text-white p-2.5 -ml-2.5 mr-2 flex-shrink-0';
+                    btn.setAttribute('aria-label', 'Open navigation menu');
+                    btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>';
+                    innerDiv.insertBefore(btn, innerDiv.firstChild);
                 }
+                btn.setAttribute('aria-haspopup', 'dialog');
+                btn.setAttribute('aria-controls', overlay.id);
+                btn.setAttribute('aria-expanded', 'false');
 
-                // ESC key: hook into existing global keydown (no extra listener)
-                var _origOnKeydown = window.onkeydown;
-                window.onkeydown = function(e) {
-                    if (e.key === 'Escape') closeMobileNav();
-                    if (_origOnKeydown) _origOnKeydown(e);
-                };
+                // showModal makes the rest of the page inert, including the sticky header.
+                var controls = overlay.querySelectorAll('button, a[href]');
+                var closeButton = controls[0];
+                var last = controls[controls.length - 1];
+                btn.addEventListener('click', function() {
+                    overlay.showModal();
+                    btn.setAttribute('aria-expanded', 'true');
+                    closeButton.focus();
+                });
+                function closeMobileNav() {
+                    overlay.close();
+                    btn.setAttribute('aria-expanded', 'false');
+                    btn.focus({preventScroll: true});
+                }
+                overlay.addEventListener('cancel', function(e) {
+                    e.preventDefault();
+                    closeMobileNav();
+                });
+                overlay.addEventListener('click', function(e) {
+                    // The native backdrop delivers clicks to the dialog itself.
+                    if (e.target === overlay || e.target.closest('button, a')) closeMobileNav();
+                });
+                overlay.addEventListener('keydown', function(e) {
+                    // Keep page shortcuts (including the print carousel) behind the dialog.
+                    e.stopPropagation();
+                    if (e.key !== 'Tab') return;
+                    if (e.target === (e.shiftKey ? closeButton : last)) {
+                        e.preventDefault();
+                        (e.shiftKey ? last : closeButton).focus();
+                    }
+                });
             });
         """),
-        # Accessible focus indicators (Session 128)
+        # Mobile dialog and keyboard focus indicators
         Style("""
+            #mobile-nav-overlay {
+                position: fixed;
+                inset: 0;
+                margin: 0 0 0 auto;
+                padding: 0;
+                border: 0;
+                width: min(18rem, 100%);
+                height: 100%;
+                max-width: none;
+                max-height: none;
+                background: transparent;
+            }
+            #mobile-nav-overlay::backdrop { background: rgb(0 0 0 / 50%); }
+            @media (prefers-reduced-motion: no-preference) {
+                #mobile-nav-overlay {
+                    transition: transform 200ms, display 200ms allow-discrete, overlay 200ms allow-discrete;
+                }
+                #mobile-nav-overlay:not([open]) { transform: translateX(100%); }
+                @starting-style {
+                    #mobile-nav-overlay[open] { transform: translateX(100%); }
+                }
+            }
+
             /* Accessible focus indicators */
+            main#main-content:focus-visible {
+                outline: 2px solid #818cf8;
+                outline-offset: -2px;
+            }
             button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
                 outline: 2px solid #818cf8;
                 outline-offset: 2px;
@@ -5135,7 +5157,7 @@ def sidebar(
             else Div(
                 A(
                     "Sign in",
-                    href="/login",
+                    href=f"{prefix}/login?next={prefix}/" if prefix else "/login",
                     cls="sidebar-label text-sm sm:text-xs text-slate-400 hover:text-slate-300 underline",
                 ),
                 cls="mb-1",

@@ -104,7 +104,7 @@ def compare_modal() -> Div:
     )
 
 
-def login_modal() -> Div:
+def login_modal(nav_prefix: str = "") -> Div:
     """Login modal for unauthenticated HTMX action attempts.
     Shown by htmx:beforeSwap handler when server returns 401."""
     # Lazy import to ensure test patches on app.main.get_oauth_url work
@@ -155,7 +155,7 @@ def login_modal() -> Div:
                     cls="w-full p-2 bg-indigo-600 hover:bg-indigo-500 rounded text-white font-medium",
                 ),
                 Div(id="login-modal-error", cls="text-red-400 text-sm mt-2"),
-                hx_post="/login/modal",
+                hx_post=f"{nav_prefix}/login/modal",
                 hx_target="#login-modal-error",
                 hx_swap="innerHTML",
             ),
@@ -182,10 +182,10 @@ def login_modal() -> Div:
             if google_url
             else None,
             Div(
-                P(A("Forgot password?", href="/forgot-password", cls="text-indigo-400 hover:underline"), cls="text-sm"),
+                P(A("Forgot password?", href=f"{nav_prefix}/forgot-password", cls="text-indigo-400 hover:underline"), cls="text-sm"),
                 P(
                     "No account? ",
-                    A("Sign up with invite code", href="/signup", cls="text-indigo-400 hover:underline"),
+                    A("Sign up with invite code", href=f"{nav_prefix}/signup", cls="text-indigo-400 hover:underline"),
                     cls="text-sm text-slate-400",
                 ),
                 cls="mt-4 text-center space-y-1",

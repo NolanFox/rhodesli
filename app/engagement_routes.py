@@ -726,7 +726,7 @@ def _photo_metadata_display(photo: dict):
     return Div(*items, cls="mt-2 space-y-0.5")
 
 
-def _photo_annotations_section(photo_id: str, is_admin: bool = False, *, expanded: bool = False):
+def _photo_annotations_section(photo_id: str, is_admin: bool = False, *, nav_prefix: str = "", expanded: bool = False):
     """
     AN-002–AN-006: Show approved photo annotations and a form to add new ones.
     Displays captions, dates, locations, stories, source attributions.
@@ -759,7 +759,8 @@ def _photo_annotations_section(photo_id: str, is_admin: bool = False, *, expande
             )
         )
 
-    action = f"{_contributions.prefix()}/api/annotations/submit"
+    prefix = _contributions.prefix() if archive_scope.current_scope() else nav_prefix
+    action = f"{prefix}/api/annotations/submit"
     form = Div(
         Details(
             Summary(

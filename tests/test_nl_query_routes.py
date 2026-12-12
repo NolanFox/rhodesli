@@ -87,7 +87,15 @@ class TestSearchPageGet:
     def test_search_has_example_queries(self, client):
         """Page shows example query buttons."""
         resp = _run_get(client, "/tools/search")
-        assert "Nace Capeluto" in resp.text
+        from bs4 import BeautifulSoup
+
+        page = BeautifulSoup(resp.text, "html.parser")
+        buttons = page.select('button[onclick*="requestSubmit"]')
+        examples = [button.get_text(strip=True) for button in buttons]
+        assert len(examples) >= 3
+        assert set(examples) == {"Photos from the 1940s", "Wedding photos", "How many photos are in the archive?"}
+        for button, example in zip(buttons, examples):
+            assert f".value = '{example}'" in button["onclick"]
         assert "1940s" in resp.text
 
     def test_search_has_tools_nav(self, client):

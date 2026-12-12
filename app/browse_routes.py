@@ -85,7 +85,7 @@ def _archive_facets(scope, photos, decade):
         return [], {}, {}
 
     docs = _visible_search(_main_mod._load_search_index(), scope)
-    filtered, decades = _apply_photo_dates(photos, decade, docs)
+    filtered, decades = _apply_photo_dates(photos, decade, docs, scope.rows if scope.mode == "scoped" else None)
     if scope.mode == "open":
         return filtered, decades, _main_mod._get_tag_counts()
 
@@ -109,23 +109,26 @@ def _community_scope_failed(community, community_photo_ids) -> bool:
     return _scope_is_configured()
 
 
-def _apply_photo_dates(photos, decade, docs):
+def _apply_photo_dates(photos, decade, docs=None, cache_rows=None):
     """Resolve dates on already-visible results, after all non-date filters.
 
     Count only those results, once per photo. Literal ranges sort and group by
     the resolver's representative year. Unplaced prints remain under All.
     """
+    from app.components.photo_analysis import _date_caption, _photo_date_documents
+
     if not photos:
         return photos, {}
+    if docs is None:
+        docs = _main_mod._load_search_index()
     labels = _main_mod._load_date_labels()
-    indexed = {doc.get("cache_photo_id", doc.get("photo_id")): doc for doc in docs}
+    indexed = _photo_date_documents(docs, (card["photo_id"] for card in photos), cache_rows)
     counts, filtered = {}, []
     for card in photos:
         pid = card["photo_id"]
-        date, label = _indexed_photo_date(
-            indexed.get(pid, {"photo_id": pid}), (_main_mod._photo_cache or {}).get(pid, {}), labels
-        )
+        date, label = _indexed_photo_date(indexed[pid], (_main_mod._photo_cache or {}).get(pid, {}), labels)
         card["capture_date"] = date
+        card["date_caption"] = _date_caption(date, label)
         card["date_confidence"] = label.get("confidence") if date.is_estimate else None
         group = date.year // 10 * 10 if date.year else None
         if group is not None:
@@ -155,9 +158,7 @@ def _build_photo_cards(photos: list, masonry: bool = False, nav_prefix: str = ""
         if date is None:
             date_text, date_conf, date_tooltip = _main_mod._get_date_badge(photo["photo_id"])
         else:
-            date_text = date.label if date.year is not None else None
-            if date.is_estimate:
-                date_text = "Estimated · " + date.label.partition(" (")[0]
+            date_text = photo.get("date_caption", date.label if date.year is not None else None)
             date_conf = photo.get("date_confidence")
             date_tooltip = date.label if date.is_estimate else "Archive date"
         date_badge = None
@@ -661,7 +662,8 @@ def get(
         Title(f"Photos — {archive_name or 'Rhodesli Heritage Archive'}"),
         *_main_mod.og_tags(
             f"Photos — {archive_name or 'Rhodesli Heritage Archive'}",
-            f"{len(photos)} historical photographs from {archive_name or 'the Jewish community of Rhodes'}.",
+            f"{_main_mod._pl(len(photos), 'historical photograph')} "
+            f"from {archive_name or 'the Jewish community of Rhodes'}.",
             canonical_url=f"{nav_prefix}/photos" if nav_prefix else "/photos",
         ),
         page_style,
@@ -921,7 +923,7 @@ def photos_more(
         photos = [p for p in photos if p.get("back_image")]
 
     docs = [] if _scope_failed_api else _visible_search(_main_mod._load_search_index(), scope)
-    photos, _ = _apply_photo_dates(photos, decade, docs)
+    photos, _ = _apply_photo_dates(photos, decade, docs, scope.rows if scope.mode == "scoped" else None)
     photos = _main_mod._sort_photos(photos, sort_by)
 
     # Paginate
@@ -2133,7 +2135,7 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
         Title(f"{col_name} — Rhodesli"),
         *_main_mod.og_tags(
             f"{col_name} — Rhodesli Heritage Archive",
-            f"Browse {len(photos)} photos from the {col_name}.",
+            f"Browse {_main_mod._pl(len(photos), 'photo')} from the {col_name}.",
             image_url=og_image_url,
             canonical_url=share_url,
         ),
@@ -2169,7 +2171,10 @@ def get(slug: str, sess=None, request=None, page: int = 1, partial: int = 0):
                     Div(
                         Span(f"{total_photos} photo{'s' if total_photos != 1 else ''}", cls="text-slate-400"),
                         Span(" \u00b7 ", cls="text-slate-600 mx-2"),
-                        Span(f"{col['identified_count']} people identified", cls="text-emerald-400"),
+                        Span(
+                            f"{_main_mod._pl(col['identified_count'], 'person', 'people')} identified",
+                            cls="text-emerald-400",
+                        ),
                         cls="text-sm mb-4",
                     ),
                     # Action buttons

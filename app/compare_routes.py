@@ -39,11 +39,11 @@ import app.main as _main_mod
 logger = logging.getLogger(__name__)
 
 
-def _tools_nav_bar(active_tool=None):
+def _tools_nav_bar(active_tool=None, nav_prefix: str = ""):
     """Lazy import of tools_nav_bar to avoid circular imports."""
     from app.tools_routes import tools_nav_bar
 
-    return tools_nav_bar(active_tool=active_tool)
+    return tools_nav_bar(active_tool=active_tool, nav_prefix=nav_prefix)
 
 
 @rt("/tools/compare")
@@ -74,7 +74,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
     registry = _main_mod.load_registry()
     crop_files = _main_mod.get_crop_files()
 
-    nav_links = _main_mod._public_nav_links(active="compare", user=user)
+    nav_links = _main_mod._public_nav_links(active="compare", user=user, community_slug=community_slug)
 
     # Resolve backward-compat URL params
     pre_source_type = ""
@@ -726,7 +726,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
                 ),
                 cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
             ),
-            _tools_nav_bar(active_tool="compare"),
+            _tools_nav_bar(active_tool="compare", nav_prefix=nav_prefix),
             # Header
             Section(
                 Div(
@@ -3513,7 +3513,7 @@ def get(result_id: str, sess=None, request=None):
     og_image = ref_crop_url or query_face_url or ""
     result_og = _main_mod.og_tags(og_title, og_desc, og_image, f"/compare/result/{result_id}")
 
-    nav_links = _main_mod._public_nav_links(active="compare", user=user)
+    nav_links = _main_mod._public_nav_links(active="compare", user=user, community_slug=community_slug)
     share_url = f"{_main_mod.SITE_URL}/compare/result/{result_id}"
     user_is_admin = user and user.is_admin if _main_mod.is_auth_enabled() else True
 
@@ -4034,7 +4034,7 @@ def get(sess=None, request=None):
     community_slug = getattr(request.state, "community_slug", "rhodes") if request else "rhodes"
     nav_prefix = _main_mod.community_url_prefix(community_slug)
     user = _main_mod.get_current_user(sess or {}) if _main_mod.is_auth_enabled() else None
-    nav_links = _main_mod._public_nav_links(active="compare", user=user)
+    nav_links = _main_mod._public_nav_links(active="compare", user=user, community_slug=community_slug)
 
     page_style = Style("""
         html, body { margin: 0; }
