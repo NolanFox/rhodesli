@@ -1,0 +1,89 @@
+{
+  "scope": "Exploratory development only. No independent validation or adoption decision.",
+  "protocol_sha256": "c6ef219f528a80bce58a9d7928c361c2a31cf60a72700c11ac42f0ec7812c5d6",
+  "seed": 2026122405,
+  "draws": 10000,
+  "direction": "Higher ranks toward two SAME_SITTING votes. Exact ties earn half credit.",
+  "measures": {
+    "inliers": "geometric baseline",
+    "score": "dense tile agreement, primary",
+    "support": "whole-image overlap, secondary"
+  },
+  "excluded_controls": 20,
+  "development_pairs": 60,
+  "excluded_development": {
+    "SAME_PRINT": 36,
+    "disagreement": 7
+  },
+  "positive": 10,
+  "negative": 7,
+  "ranking_trials": 70,
+  "components": 13,
+  "positive_components": 10,
+  "negative_components": 3,
+  "largest_eligible_block": 3,
+  "valid_draws": 9673,
+  "undefined_draws": 327,
+  "invalid_omissions": 0,
+  "sparse_uncertainty": true,
+  "estimates": {
+    "inliers": {
+      "wins": 65,
+      "ties": 0,
+      "losses": 5,
+      "auroc": 0.9285714285714286,
+      "component95": [
+        0.7575757575757576,
+        1.0
+      ],
+      "change_from_inliers": 0.0,
+      "paired_change95": [
+        0.0,
+        0.0
+      ],
+      "omit_one_range": [
+        0.9,
+        1.0
+      ]
+    },
+    "score": {
+      "wins": 46,
+      "ties": 12,
+      "losses": 12,
+      "auroc": 0.7428571428571429,
+      "component95": [
+        0.5,
+        0.9444444444444444
+      ],
+      "change_from_inliers": -0.18571428571428572,
+      "paired_change95": [
+        -0.4242424242424242,
+        0.04166666666666674
+      ],
+      "omit_one_range": [
+        0.7,
+        0.7936507936507936
+      ]
+    },
+    "support": {
+      "wins": 33,
+      "ties": 0,
+      "losses": 37,
+      "auroc": 0.4714285714285714,
+      "component95": [
+        0.0,
+        1.0
+      ],
+      "change_from_inliers": -0.4571428571428572,
+      "paired_change95": [
+        -0.8181818181818181,
+        0.0
+      ],
+      "omit_one_range": [
+        0.26,
+        0.75
+      ]
+    }
+  },
+  "prioritize_fresh_study": false
+}
