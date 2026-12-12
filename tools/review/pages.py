@@ -136,7 +136,7 @@ def viewer(row):
     <nav><button data-zoom="1.5" aria-label="Zoom in">＋</button><button data-zoom="0.666667" aria-label="Zoom out">−</button>
     <button data-zoom="0">Fit</button><output>100%</output>{toggle}<small>Drag or scroll to pan · {w} × {h}</small></nav>
     {badges(row)}<p class="sub">{show(row["scan"]["label"])} · {show(row["scan"]["scan"])}
-    <br>File modified · {show(row["scan"]["modified"])}</p></div>"""
+    <br>File modified, not a photo date · {show(row["scan"]["modified"])}</p></div>"""
 
 
 def detail(manifest, rows, events, row, order, flag, ids, csrf, text="", name=""):
@@ -156,7 +156,10 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf, text="", name=""
 
     def claim(key):
         a = row["assertions"][key]
-        info = " · ".join(show(a[k]) for k in ("state", "origin", "author", "time") if a.get(k))
+        info = " · ".join(show(a[k]) for k in ("state", "origin", "author") if a.get(k))
+        if a.get("time"):
+            info += f" · Record time, not a photo date · {show(a['time'])}"
+        target = f"Target · {show(a.get('target', pid))} · Link · {show(a.get('link_type', 'unspecified'))}"
         note = (
             f"<details><summary>Source record</summary><pre>{show(a['note'])}</pre></details>" if a.get("note") else ""
         )
@@ -171,7 +174,7 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf, text="", name=""
             )
             note = f"<small>Estimated decade · {show(a['value']['decade'])}</small>"
         return f"""<article><div class="eyebrow">{show(title)}</div><div class="value">{value}</div>
-        <p>{info}</p>{note}{review(key)}</article>"""
+        <p>{info}</p><small>{target}</small>{note}{review(key)}</article>"""
 
     nav = f'<nav><a href="{link("/", order=order, flag=flag, q=text, name=name)}">Grid</a> · {manifest["order_labels"][order]}'
     if pid in ids:

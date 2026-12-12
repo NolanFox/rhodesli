@@ -361,6 +361,7 @@ def test_browser_form_origin_and_pending_navigation(server):
 
 def test_scan_annotation_and_human_history(album):
     album[3]["scan"] = dict(target_id="r", type="date_taken", value="2001")
+    album[2]["id3"]["state"] = "CONFIRMED"
     album[2]["id3"]["history"] = [dict(action="rename", actor="owner")]
     _, rows = album[0]()
     assert rows["r"]["assertions"]["annotation-scan"]["kind"] == SCAN
@@ -521,7 +522,9 @@ def test_search_confirmed_names_and_literal_human_text(located):
     assert results("bJeCt a").count('class="card"') == 2
     assert results("bJeCt a", flag="provenance").count('class="card"') == 1
     assert "z0001.png" in results("AMPLE")
+    assert results("Approved text").count('class="card"') == 1
     assert "z0001.png" in results("approved text")
+    assert b"Approved text" not in request(s, "/photo?id=r", cookie)[1]
     assert 'class="card"' not in results("pending text")
     assert "z0001.png" in results("mARGin")
     assert "a0002.png" in results("rück")
@@ -575,3 +578,66 @@ def test_repeat_ignores_candidates_placeholders_and_merged(album):
     _, r = album[0]()
     assert "repeat" not in r["q"]["flags"] and "repeat" not in r["r"]["flags"]
     assert "repeat" not in r["p"]["flags"]
+
+
+@pytest.mark.parametrize("case", ["candidate", "PROPOSED", "INBOX", "placeholder", "merged", "CONFIRMED"])
+def test_identity_context_requires_a_confirmed_anchor(album, case):
+    from tools.review.browse import matches_text
+    from tools.review.pages import detail
+
+    identity = album[2]["id3"]
+    identity.update(
+        state="CONFIRMED",
+        history=[dict(action="rename", actor="admin")],
+        merge_history=[dict(merged_by="web", faces_added=dict(anchors=["r1"]))],
+    )
+    if case == "candidate":
+        identity.update(anchor_ids=[], candidate_ids=["r1"])
+    elif case == "placeholder":
+        identity["name"] = "Unidentified 1"
+    elif case == "merged":
+        identity["merged_into"] = "id1"
+    else:
+        identity["state"] = case
+    album[3]["private"] = dict(target_id="id3", type="note", value="Restricted context")
+    album[4].append(dict(action="edit", actor="owner", identity_id="id3", face_id="r1"))
+    m, rows = album[0]()
+    row = rows["r"]
+    html = detail(m, rows, [], row, "filename", "", list(rows), "csrf")
+    eligible = case == "CONFIRMED"
+    assert ("Restricted context" in html) == eligible
+    assert ("correction" in row["flags"]) == eligible
+    assert matches_text(row, "restricted", "") == eligible
+    assert matches_text(row, "subject b", "") == eligible
+    assert ("confirmed identity anchor" in html) == eligible
+    if case == "candidate":
+        assert "Target · r1 · Link · candidate" in html
+
+
+def test_non_photo_dates_and_estimates_do_not_supply_documentary_evidence(album):
+    from tools.review.pages import detail
+
+    for target, kind in (("id1", "year"), ("p1", "date")):
+        album[3][target] = dict(type=kind, value="1900", target_id=target, created_at="Yesterday")
+    album[5].append(dict(photo_id="p", best_year_estimate=1954, probable_range=[1952, 1956]))
+    m, rows = album[0]()
+    row = rows["p"]
+    assert "date" in row["flags"] and "conflict" not in row["flags"]
+    assert "date" not in rows["q"]["flags"]
+    html = detail(m, rows, [], row, "filename", "", list(rows), "csrf")
+    assert html.count("person/face date, not photo date") == 2
+    assert "No photo date evidence" in html and AI in html
+    assert "Record time, not a photo date · Yesterday" in html
+    assert "Target · id1 · Link · confirmed identity anchor" in html
+    assert "Target · p1 · Link · direct face" in html and "Target · p · Link · photo" in html
+
+
+def test_rejected_print_excluded_across_lists(album, tmp_path):
+    research = tmp_path / "pairs"
+    write(research / PAIRS[0], [dict(a="a0002.png", b="b0003.png")])
+    tsv = research / PAIRS[2]
+    tsv.parent.mkdir(parents=True)
+    tsv.write_text("a\tb\treview_status\nb0003.png\ta0002.png\tREJECTED\n")
+    m, rows = album[0](research)
+    assert m["counts"]["pairs"] == m["counts"]["exact_pairs"] == 1
+    assert not rows["r"]["duplicates"] and "duplicate" not in rows["r"]["flags"]

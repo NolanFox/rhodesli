@@ -1,4 +1,4 @@
-"""Freeze a read-only local collection into a new private directory. No archive imports."""
+"""Freeze a read-only local collection into a new private directory. Only the builder imports archive helpers."""
 
 import argparse
 import csv
@@ -13,7 +13,6 @@ from pathlib import Path
 
 from PIL import Image
 
-from .geometry import attach_locations
 
 WARNING = "Local mirrors may be stale. Supabase is canonical and was not queried."
 SCAN = "file/scan time, not photo date"
@@ -72,7 +71,16 @@ def years(value):
 
 
 def assertion(row, key, kind, value, origin, **metadata):
-    row["assertions"][key] = dict(kind=kind, value=value, origin=origin, **metadata)
+    target = metadata.setdefault("target", row["id"])
+    if "face_id" in metadata:
+        link = "candidate" if metadata["candidate"] else "anchor"
+    elif target == row["id"]:
+        link = "photo"
+    elif any(face["id"] == target for face in row["faces"]):
+        link = "direct face"
+    else:
+        link = "confirmed identity anchor"
+    row["assertions"][key] = dict(kind=kind, value=value, origin=origin, link_type=link, **metadata)
 
 
 def documentary(row, annotations, estimates):
@@ -91,6 +99,8 @@ def documentary(row, annotations, estimates):
         if not value:
             continue
         target = note.get("target_id", row["id"])
+        if kind == "date" and target != row["id"]:
+            kind = "person/face date, not photo date"
         assertion(
             row,
             key,
@@ -124,7 +134,7 @@ def documentary(row, annotations, estimates):
             if estimate.get(k):
                 assertion(row, f"{k}-{i}", "inscription", estimate[k], "AI-generated transcription, unverified")
     claims = [(k, a) for k, a in row["assertions"].items() if a.get("note") or a["origin"] == AI]
-    if not any(a["kind"] == "date" and (a["origin"] == AI or a["target"] == row["id"]) for _, a in claims):
+    if not any(a["kind"] == "date" and a["origin"] != AI and a["target"] == row["id"] for _, a in claims):
         row["flags"].append("date")
     for (ka, a), (kb, b) in combinations(claims, 2):
         if a["kind"] != b["kind"] or (a["origin"] == b["origin"] == AI):
@@ -170,8 +180,8 @@ def index_evidence(identities, audit, annotations):
             if by not in ("web", "admin/speed-run-merge", "face_tag", "admin", "human", "owner"):
                 continue
             added = h.get("faces_added", {})
-            for fid in set(added.get("anchors", []) + added.get("candidates", [])):
-                actions[fid].append(
+            for fid in set(added.get("anchors", [])):
+                actions[(iid, fid)].append(
                     dict(
                         action="merge",
                         actor=by,
@@ -213,7 +223,10 @@ def index_evidence(identities, audit, annotations):
             for part in match.groups():
                 if len(prefixes[part]) == 1:
                     targets.add(prefixes[part][0])
-        for target in targets - {None}:
+        # An identity action may also carry a face or photo reference. Do not
+        # allow the secondary reference to bypass the confirmed anchor gate.
+        identity_targets = targets.intersection(identities["identities"])
+        for target in identity_targets or (targets - {None}):
             if h not in actions[target]:
                 actions[target].append(h)
     return links, notes, actions
@@ -228,7 +241,6 @@ def add_faces(row, photo, links):
         box = boxes.get(fid) if isinstance(boxes, dict) else boxes[i] if i < len(boxes) else None
         face = dict(id=fid, box=box, labels=[], named=False)
         for iid, identity, group in links[fid]:
-            targets.add(iid)
             state = identity["state"]
             candidate = group == "candidate_ids"
             name = identity.get("name") or identity.get("display_name") or ""
@@ -246,6 +258,7 @@ def add_faces(row, photo, links):
                 name,
                 origin,
                 face_id=fid,
+                target=fid,
                 identity_id=iid,
                 state=state,
                 placeholder=placeholder,
@@ -254,6 +267,7 @@ def add_faces(row, photo, links):
             face["labels"].append(key)
             face["named"] |= not (placeholder or candidate)
             if state == "CONFIRMED" and not (placeholder or candidate) and not identity.get("merged_into"):
+                targets.add(iid)
                 confirmed[iid].add(fid)
         row["faces"].append(face)
     if not row["faces"] or any(not f["named"] for f in row["faces"]):
@@ -264,7 +278,7 @@ def add_faces(row, photo, links):
     # holding two pictures. Existing labels only; no face comparison.
     if any(len(faces) > 1 for faces in confirmed.values()):
         row["flags"].append("repeat")
-    return targets
+    return targets, confirmed
 
 
 def photo_record(root, pid, photo, evidence, estimates):
@@ -298,11 +312,14 @@ def photo_record(root, pid, photo, evidence, estimates):
         **{k: photo.get(k) for k in PROVENANCE},
     )
     links, notes, actions = evidence
-    targets = add_faces(row, photo, links)
+    targets, confirmed = add_faces(row, photo, links)
     items = []
     for target in sorted(targets):
         items.extend(notes[target])
-        for event in actions[target]:
+        relevant = list(actions[target])
+        for fid in sorted(confirmed.get(target, ())):
+            relevant.extend(actions[(target, fid)])
+        for event in relevant:
             if event not in row["history"]:
                 row["history"].append(event)
     if row["history"]:
@@ -332,6 +349,7 @@ def duplicates(rows, research, inventory):
     for ids in hashes.values():
         for pair in combinations(sorted(ids), 2):
             edges[pair].add("SHA-256")
+    rejected = set()
     for rel in PAIRS:
         if not research or not (research / rel).is_file():
             continue
@@ -339,7 +357,27 @@ def duplicates(rows, research, inventory):
         for edge in data["real"] if isinstance(data, dict) else data:
             left, right = files[edge["a"]], files[edge["b"]]
             if len(left) == len(right) == 1 and left != right:
-                edges[tuple(sorted((left[0], right[0])))].add(rel)
+                pair = tuple(sorted((left[0], right[0])))
+                decisions = {
+                    normalized(edge.get(k, "")).replace(" ", "_")
+                    for k in ("review_status", "curator_verdict", "verdict", "decision", "curator_decision")
+                }
+                if any(
+                    d.startswith(("reject", "human_reject", "curator_reject"))
+                    or d
+                    in {"different", "not_duplicate", "not_same_print", "different_print", "same_sitting", "no_match"}
+                    for d in decisions
+                ):
+                    rejected.add(pair)
+                else:
+                    edges[pair].add(rel)
+    # A curator rejection overrides all candidate lists, in either order.
+    # Independent byte equality remains a verifiable file fact.
+    for pair in rejected:
+        if "SHA-256" in edges[pair]:
+            edges[pair] = {"SHA-256"}
+        else:
+            del edges[pair]
     disagreements = 0
     for (a, b), sources in sorted(edges.items()):
         diff = [
@@ -376,6 +414,8 @@ def build(root, collection, bundle, research=None):
     }
     if not rows:
         raise ValueError("No photos in collection")
+    from .geometry import attach_locations
+
     geometry = attach_locations(root, rows)
     counts = duplicates(rows, research, inventory)
     faces = [f for r in rows.values() for f in r["faces"]]
@@ -396,7 +436,7 @@ def build(root, collection, bundle, research=None):
     order = sorted(rows, key=lambda i: (rows[i]["filename"].casefold(), i))
     orders = {"filename": order, "counter": sorted(order, key=lambda i: rows[i]["counter"] or "~~~~")}
     manifest = dict(
-        version=2,
+        version=3,
         geometry=geometry,
         warning=WARNING,
         collection=collection,
