@@ -166,7 +166,9 @@ class TestLinkUnlink:
     def test_link_photo_success(self, mock_get_client):
         from app.event_routes import link_photo_to_event
 
-        client = _mock_supabase()
+        row = dict(event_id=FAKE_EVENT_ID, photo_id=FAKE_PHOTO_ID)
+        client = _mock_supabase([row])
+        client.table.return_value.execute.return_value.count = 1
         mock_get_client.return_value = client
 
         assert link_photo_to_event(FAKE_EVENT_ID, FAKE_PHOTO_ID) is True
@@ -175,7 +177,9 @@ class TestLinkUnlink:
     def test_unlink_photo_success(self, mock_get_client):
         from app.event_routes import unlink_photo_from_event
 
-        client = _mock_supabase()
+        row = dict(event_id=FAKE_EVENT_ID, photo_id=FAKE_PHOTO_ID)
+        client = _mock_supabase([row])
+        client.table.return_value.execute.return_value.count = 1
         mock_get_client.return_value = client
 
         assert unlink_photo_from_event(FAKE_EVENT_ID, FAKE_PHOTO_ID) is True
@@ -184,7 +188,9 @@ class TestLinkUnlink:
     def test_link_participant_success(self, mock_get_client):
         from app.event_routes import link_participant_to_event
 
-        client = _mock_supabase()
+        row = dict(event_id=FAKE_EVENT_ID, identity_id=FAKE_IDENTITY_ID, role="attendee")
+        client = _mock_supabase([row])
+        client.table.return_value.execute.return_value.count = 1
         mock_get_client.return_value = client
 
         assert link_participant_to_event(FAKE_EVENT_ID, FAKE_IDENTITY_ID) is True
@@ -193,7 +199,9 @@ class TestLinkUnlink:
     def test_unlink_participant_success(self, mock_get_client):
         from app.event_routes import unlink_participant_from_event
 
-        client = _mock_supabase()
+        row = dict(event_id=FAKE_EVENT_ID, identity_id=FAKE_IDENTITY_ID)
+        client = _mock_supabase([row])
+        client.table.return_value.execute.return_value.count = 1
         mock_get_client.return_value = client
 
         assert unlink_participant_from_event(FAKE_EVENT_ID, FAKE_IDENTITY_ID) is True

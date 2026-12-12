@@ -372,7 +372,9 @@ class ArchiveScope:
             # The convenience loader may stop at the server's page limit. Also
             # include every durable key, without filtering on public visibility.
             client = supabase_data.get_supabase_client()
-            keys = _read_pages(lambda: client.table("communities").select("id", count="exact").order("id"), ("id",))
+            keys = _read_pages(
+                lambda: client.table("communities").select("id,privacy", count="exact").order("id"), ("id",)
+            )
             ids.update(row["id"] for row in keys)
             if not all(isinstance(cid, str) and cid.strip() for cid in ids):
                 return None

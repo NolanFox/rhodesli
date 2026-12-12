@@ -20,7 +20,7 @@ from core.ui_safety import ensure_utf8_display
 from app.main import rt
 
 import app.main as _main_mod
-from app import archive_contributions as _contributions, archive_scope
+from app import annotation_drafts, archive_contributions as _contributions, archive_scope
 from app.archive_gate import denied
 
 logger = logging.getLogger(__name__)
@@ -513,7 +513,11 @@ _ANNOTATIONS_CACHE_TTL: float = 600.0  # Unscoped callers only
 
 
 def _load_annotations() -> dict:
-    """Read the current review decision for every scoped request."""
+    """Read the current review decision for every scoped request.
+
+    _read_annotations enforces AD-232. Postgres has no JSON fallback.
+    Explicit JSON mode is the rollback escape hatch only.
+    """
     global _annotations_cache, _annotations_cache_ts
     import time as _time
 
@@ -620,6 +624,8 @@ def _merge_pending_backup(path, changed_id, ann, previous):
             existing.get(k) != ann[k] for k in ("target_type", "target_id", "community_id", "community_slug")
         ):
             return False
+        if existing == ann:
+            return True
         if _main_mod.DATA_SOURCE == "json" and existing != previous:
             return False
     rows[changed_id] = ann
@@ -1264,7 +1270,16 @@ def _record_confirmation(rows, proposal):
     return None
 
 
+def _saved_retry():
+    return Response(
+        "Your story was saved. The backup is incomplete. Retry to finish the backup.",
+        status_code=503, headers={"Cache-Control": "private, no-store"}, media_type="text/plain",
+    )
+
+
 def _submission_failure(request):
+    if request is not None and getattr(request.state, "story_saved", False):
+        return _saved_retry()
     if request is not None and getattr(request.state, "story_unavailable", False):
         return Response(
             "Story submission is temporarily unavailable.", status_code=503,
@@ -1309,14 +1324,44 @@ def _save_proposal(request, proposal, *, deduplicate=False, scope=None):
                     if db is None:
                         request.state.story_unavailable = True
                         return False
-                    if not _save_pending_story(db, story, scope):
+                    session = request.scope.get("session", {})
+                    retry_key = session.get("story_backup")
+                    if retry_key and not getattr(request.state, "from_draft", False):
+                        # Match the entire attributed submission, never just its text.
+                        previous = db.table("annotations").select("*").eq("annotation_id", retry_key).execute()
+                        if getattr(previous, "error", None) or len(previous.data) != 1:
+                            request.state.story_unavailable = True
+                            return False
+                        prior = previous.data[0]["data"]
+                        candidate = dict(story, annotation_id=retry_key, submitted_at=prior["submitted_at"])
+                        # Moderation may have changed since the insert. Never resubmit
+                        # the same contribution under a fresh key in that case.
+                        if all(prior.get(k) == story.get(k) for k in (
+                            "community_id", "community_slug", "target_type", "target_id",
+                            "type", "value", "submitted_by", "user_id",
+                        )):
+                            if prior != candidate:
+                                request.state.story_saved = True
+                                return False
+                            story = candidate
+                    key = story["annotation_id"]
+                    confirmed = key in (retry_key, session.get("completed_draft"))
+                    if not _save_pending_story(db, story, scope, confirmed_retry=confirmed):
                         archive_scope.retire_membership(scope)
                         return False
                     if story["target_type"] == "photo" or _main_mod.DATA_SOURCE == "json":
-                        if not _record_pending_backup(story["annotation_id"], story):
+                        try:
+                            if not _record_pending_backup(key, story):
+                                raise ValueError("Backup conflict")
+                            if _main_mod.DATA_SOURCE == "json":
+                                snapshot["annotations"][key] = story
+                        except Exception:
+                            logger.warning("Confirmed story needs backup repair: %s", key)
+                            request.state.story_saved = True
+                            session["story_backup"] = key
                             return False
-                        if _main_mod.DATA_SOURCE == "json":
-                            snapshot["annotations"][story["annotation_id"]] = story
+                        if retry_key == key:
+                            session.pop("story_backup", None)
                     return True
                 except Exception as exc:
                     if isinstance(exc, (AttributeError, NotImplementedError)) or getattr(exc, "code", None) in {
@@ -1354,7 +1399,7 @@ def _submit_pending_annotation(sess, user, request=None) -> Response | None:
     from app.archive_visibility import visible
     from app.supabase_data import get_community_by_slug
 
-    pending = sess.get("pending_annotation")
+    pending = annotation_drafts.load(sess)
     email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
     if not isinstance(pending, dict) or not pending or not isinstance(email, str) or not email.strip():
         return denied()
@@ -1386,7 +1431,7 @@ def _submit_pending_annotation(sess, user, request=None) -> Response | None:
             return denied()
 
     # The insert can commit before its reply is lost. Reuse its key on retry.
-    ann_id = pending.setdefault("annotation_id", str(uuid.uuid4()))
+    ann_id = pending["annotation_id"]
 
     proposal = {
         **_contributions.provenance(scope),
@@ -1398,24 +1443,27 @@ def _submit_pending_annotation(sess, user, request=None) -> Response | None:
         "confidence": pending.get("confidence", "likely"),
         "reason": pending.get("reason", "").strip(),
         "submitted_by": email,
-        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "submitted_at": pending["submitted_at"],
         "status": "pending",
         "reviewed_by": None,
         "reviewed_at": None,
     }
     try:
+        request.state.from_draft = True
         saved = _save_proposal(request, proposal, scope=scope)
     except Exception:
         logger.warning("Could not confirm contribution after sign-in")
         saved = False
     if saved is not True:
+        if getattr(request.state, "story_saved", False):
+            return _saved_retry()
         return Response(
             "We couldn't confirm your submission. Your draft is still in this session.",
             status_code=503,
             media_type="text/plain",
             headers={"Cache-Control": "private, no-store"},
         )
-    sess.pop("pending_annotation", None)
+    sess["completed_draft"] = sess.pop("pending_annotation")
     return None
 
 
@@ -1454,8 +1502,23 @@ def post(
         "reviewed_by": None,
         "reviewed_at": None,
     }
+    session = request.scope.get("session", {})
+    key = session.get("pending_annotation") or session.get("completed_draft")
+    draft = annotation_drafts.load(session if "pending_annotation" in session else {"pending_annotation": key})
+    if key and draft is None:
+        return Response("Draft storage is unavailable.", status_code=503)
+    if draft and all(draft.get(k) == v for k, v in {
+        **_contributions.provenance(), "target_type": target_type, "target_id": target_id,
+        "annotation_type": annotation_type, "value": value, "reason": reason, "confidence": confidence,
+    }.items()):
+        proposal.update(annotation_id=draft["annotation_id"], submitted_at=draft["submitted_at"])
+        request.state.from_draft = True
     if not _save_proposal(request, proposal):
         return _submission_failure(request)
+
+    if draft and draft["annotation_id"] == proposal["annotation_id"]:
+        session["completed_draft"] = draft["annotation_id"]
+        session.pop("pending_annotation", None)
 
     # Clear the modal and show toast
     return Response(
@@ -1480,9 +1543,9 @@ def post(
     reason: str = "",
     sess=None,
 ):
-    """Stash annotation in session and show login form."""
-    if sess is not None:
-        sess["pending_annotation"] = {
+    """Show login only after confirming a durable draft."""
+    if sess is None or not annotation_drafts.stash(
+        sess, {
             **_contributions.provenance(),
             "target_type": target_type,
             "target_id": target_id,
@@ -1491,6 +1554,9 @@ def post(
             "confidence": confidence,
             "reason": reason,
         }
+    ):
+        return Response("Draft storage is unavailable. Keep your text and retry.", status_code=503,
+                        headers={"Cache-Control": "private, no-store"})
 
     google_url = _main_mod.get_oauth_url("google")
 

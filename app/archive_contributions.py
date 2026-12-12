@@ -95,7 +95,9 @@ async def valid_submission(request, scope, path):
         if len(form) != len(form.multi_items()) or not all(isinstance(v, str) for v in form.values()):
             return False
         if path.endswith("/login-and-submit"):
-            saved = request.scope.get("session", {}).get("pending_annotation")
+            from app.annotation_drafts import load
+
+            saved = load(request.scope.get("session", {}))
             return set(form) == {"email", "password"} and pending_allowed(scope, saved)
         required = {"target_type", "target_id", "annotation_type", "value"}
         if not required <= set(form) <= required | {"reason", "confidence"}:

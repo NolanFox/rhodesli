@@ -177,9 +177,13 @@ def test_event_change_scopes_both_operands(
 ):
     from app import event_routes, supabase_data
 
+    # Legacy unqualified events require an exhaustive ownership check.
+    monkeypatch.setattr(supabase_data, "load_photos_for_community", lambda cid: list(archives.membership[cid]))
+
     class Links:
         def table(self, name):
             self.rows = {
+                "communities": [dict(A, privacy="public"), dict(B, privacy="public")],
                 "event_photos": [{"event_id": "ea", "photo_id": "a"}, {"event_id": "eb", "photo_id": "b"}],
                 "event_participants": [],
                 "life_events": [{"id": "ea"}, {"id": "eb"}],

@@ -212,6 +212,14 @@ class TestGuestSubmit:
 class TestStashAndLogin:
     """Tests for POST /api/annotations/stash-and-login."""
 
+    @pytest.fixture(autouse=True)
+    def draft_store(self, monkeypatch, tmp_path):
+        from app.fixture_supabase import FixtureClient
+
+        db = FixtureClient(tmp_path)
+        monkeypatch.setattr("app.annotation_drafts.supabase_data", MagicMock(get_supabase_client=lambda: db))
+        return db
+
     def test_stash_returns_login_form(self, client):
         """Stash endpoint returns a login form inside the modal."""
         resp = client.post(
@@ -230,10 +238,8 @@ class TestStashAndLogin:
         # Should show preview of suggestion
         assert "Leon Capeluto" in resp.text
 
-    def test_stash_stores_in_session(self, client):
-        """Stash endpoint stores form data in session cookie."""
-        # We verify indirectly: after stashing, login-and-submit should
-        # be able to retrieve it. TestLoginAndSubmit covers this.
+    def test_stash_stores_in_session(self, client, draft_store):
+        """The cookie refers to a single durable draft."""
         resp = client.post(
             "/api/annotations/stash-and-login",
             data={
@@ -244,6 +250,8 @@ class TestStashAndLogin:
             },
         )
         assert resp.status_code == 200
+        draft, = draft_store.store.rows("archive_annotation_drafts")
+        assert draft["data"]["value"] == "Leon Capeluto"
 
 
 class TestAdminApprovalsGuest:

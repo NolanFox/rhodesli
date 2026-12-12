@@ -424,6 +424,8 @@ class FixtureClient:
             backing[:] = merged + list(changes.values())
 
     def rpc(self, name, params=None):
+        if name == "archive_stash_annotation":
+            return _StashAnnotation(self.store, params["p_draft"])
         if name in {"archive_insert_story", "archive_mark_read"}:
             if name == "archive_insert_story" and (
                 not isinstance(params, dict) or params.keys() != {"p_archive", "p_members", "p_row"}
@@ -447,6 +449,24 @@ class FixtureClient:
             return query
         logger.info("fixture_supabase: rpc %s ignored (no SQL in fixture mode)", name)
         return _NoopRpc()
+
+
+class _StashAnnotation:
+    """The private draft RPC commits independently of moderated archive writes."""
+
+    def __init__(self, store, draft):
+        self.store = store
+        self.draft = copy.deepcopy(draft)
+
+    def execute(self):
+        with self.store._lock:
+            rows = self.store.rows("archive_annotation_drafts")
+            key = self.draft["annotation_id"]
+            if any(row["annotation_id"] == key for row in rows):
+                return FixtureResult([])
+            row = {"annotation_id": key, "data": self.draft}
+            rows.append(row)
+            return FixtureResult([copy.deepcopy(row)])
 
 
 class _NoopRpc:

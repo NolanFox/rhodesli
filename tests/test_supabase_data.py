@@ -441,7 +441,7 @@ class TestStartupSync:
             mock_table = MagicMock()
             if table_name == "annotations":
                 result = MagicMock()
-                result.data = [{"annotation_id": "ann_1", "data": ann_data}]
+                result.data = [{"annotation_id": "ann_1", "status": "approved", "data": ann_data}]
                 mock_table.select.return_value.execute.return_value = result
             else:
                 empty = MagicMock()

@@ -276,7 +276,17 @@ def _check_story_writes(patch, directory):
 
     headers = [(b"origin", b"http://localhost"), (b"host", b"localhost")]
     intake = ((direct, None), (guest, None), (submit, None), (submit, viewer), (password, None), (oauth, None))
-    for path, user in intake:
+    db.store.rows("photos").extend({"photo_id": pid} for pid in scope.ids)
+    cases = [(path, user, "identity", "postgres") for path, user in intake]
+    cases.extend([
+        (direct, viewer, "identity", "postgres"),
+        (submit, None, "photo", "postgres"),
+        (guest, None, "identity", "json"),
+    ])
+    for path, user, kind, mode in cases:
+        patch.setattr(main, "DATA_SOURCE", mode)
+        backup = directory / "annotations.json"
+        backup.unlink(missing_ok=True)
         rows.clear()
         writes.clear()
         rpc.reset_mock()
@@ -287,10 +297,12 @@ def _check_story_writes(patch, directory):
         request = Request({"type": "http", "method": "POST", "headers": headers, "session": sess, "path": path})
         request.state.community_slug = B["slug"]
         request.state.community = scope.community
-        fields = dict(target_type="identity", target_id="ident-b", annotation_type="story", value=path)
+        target = "ident-b" if kind == "identity" else "b_only"
+        fields = dict(target_type=kind, target_id=target, annotation_type="story", value=path)
         if path == direct:
-            request.state.story_form = ("ident-b", "", path)
-            person[path]("ident-b", text=path, request=request, sess=sess)
+            author = "Fixture author" if user else ""
+            request.state.story_form = ("ident-b", author, path)
+            person[path]("ident-b", author=author, text=path, request=request, sess=sess)
         elif path == guest:
             forms[path](**fields, request=request)
         elif path == submit:
@@ -298,27 +310,35 @@ def _check_story_writes(patch, directory):
         else:
             forms[stash](**fields, sess=sess)
             assert not rows and not writes and "pending_annotation" in sess
+            assert rpc.call_count == 1 and rpc.call_args.args[0] == "archive_stash_annotation"
+            rpc.reset_mock()
             if path == password:
                 asyncio.run(forms[path](viewer.email, "fixture", sess, request=request))
             else:
                 asyncio.run(callback("fixture", request=request, sess=sess))
 
         assert rpc.call_count == 1 and rpc.call_args.args[0] == "archive_insert_story", path
-        assert len(rows) == 1 and not (directory / "annotations.json").exists(), path
+        assert len(rows) == 1 and backup.exists() == (kind == "photo" or mode == "json"), path
         row = rows[0]
         assert writes == [("annotations", "insert", (B["id"], sorted(scope.ids)), row)], path
         data = row["data"]
-        assert row["identity_id"] == data["target_id"] == "ident-b"
+        assert row[kind + "_id"] == data["target_id"] == target
+        assert data["target_type"] == kind
+        if path == direct and user:
+            assert data["author"] == author
         assert row["annotation_id"] == data["annotation_id"] and row["type"] == data["type"] == "story"
         assert (data["value"], data["community_id"], data["community_slug"]) == (path, B["id"], B["slug"])
         if path in (direct, guest, submit) and user is None:
             assert row["status"] == data["status"] == "pending_unverified" and "user_id" not in data
             assert data["submitted_by"] == "anonymous"
-            pending = deepcopy(row)
+            if mode == "postgres" and kind == "identity":
+                pending = deepcopy(row)
         else:
             assert row["status"] == data["status"] == "pending"
             assert (data["user_id"], data["submitted_by"]) == (viewer.id, viewer.email)
 
+    backup.unlink(missing_ok=True)
+    patch.setattr(main, "DATA_SOURCE", "postgres")
     scope.viewer = auth.User(id="reviewer", email="reviewer@example.test", is_admin=True)
     for path in (single, batch):
         rows[:] = [deepcopy(pending)]
