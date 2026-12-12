@@ -168,7 +168,7 @@ def test_short_date_pages_continue_and_repeats_abort():
     def page(pid):
         return MagicMock(data=[{"photo_id": pid, "data": {"_photo_date": {"date_taken": "1920"}}}])
 
-    execute.side_effect = [page("a"), page("b"), MagicMock(data=[])]
+    execute.side_effect = [page("a"), page("b"), MagicMock(data=[])] * 2
     assert set(db.load_photo_dates(store)) == {"a", "b"}
     execute.side_effect = [page("a"), page("a"), AssertionError("unbounded read")]
     with pytest.raises(ValueError, match="repeated"):
