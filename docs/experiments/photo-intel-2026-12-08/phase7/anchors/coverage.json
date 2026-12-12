@@ -1,0 +1,69 @@
+{
+  "auxiliary": {
+    "estimate_correction_rows": 243,
+    "estimate_keys_outside_catalog": 3,
+    "non_estimate_corrections": 0,
+    "photo_annotations": 0,
+    "photo_audit_targets": 0,
+    "repeated_estimate_rows": 0,
+    "unique_estimate_keys": 359
+  },
+  "catalog": {
+    "date_taken": {
+      "absent": 297,
+      "ambiguous": 0,
+      "blank": 38,
+      "clock_shaped": 610
+    },
+    "decision": "no_independent_reference",
+    "documentary_candidates_by_type": {
+      "ambiguous": 0,
+      "caption": 0,
+      "capture": 0,
+      "inscription": 0,
+      "postmark": 0,
+      "printing": 0,
+      "processing": 0
+    },
+    "photos": 945,
+    "photos_requiring_review": 0,
+    "source_or_collection_marker": 0,
+    "verified_capture_anchors": 0,
+    "verified_capture_anchors_with_estimate_key": 0,
+    "with_estimate_correction": 1,
+    "with_estimate_key": 356
+  },
+  "limitations": [
+    "Exact collection and photo key joins only. The marker is a substring of source or collection.",
+    "Clock-shaped values may reflect digitization. No capture provenance is inferred.",
+    "Printing, mailing, inscription and processing dates would require separate interpretation.",
+    "No pixel or free-text review. Zero candidates means no support in the screened fields.",
+    "Key presence does not establish a usable estimate. No agreement or accuracy was measured."
+  ],
+  "scope": "Local catalog metadata, photo annotation and audit targets, correction field types and ML label keys.",
+  "target": {
+    "date_taken": {
+      "absent": 0,
+      "ambiguous": 0,
+      "blank": 38,
+      "clock_shaped": 598
+    },
+    "decision": "no_independent_reference",
+    "documentary_candidates_by_type": {
+      "ambiguous": 0,
+      "caption": 0,
+      "capture": 0,
+      "inscription": 0,
+      "postmark": 0,
+      "printing": 0,
+      "processing": 0
+    },
+    "photos": 636,
+    "photos_requiring_review": 0,
+    "source_or_collection_marker": 0,
+    "verified_capture_anchors": 0,
+    "verified_capture_anchors_with_estimate_key": 0,
+    "with_estimate_correction": 0,
+    "with_estimate_key": 85
+  }
+}
