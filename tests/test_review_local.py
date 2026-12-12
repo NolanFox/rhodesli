@@ -128,10 +128,11 @@ def test_documentary_intervals_and_metadata(album):
     assert "date" in r["p"]["flags"] and "date" not in r["q"]["flags"]
     assert "conflict" not in r["p"]["flags"]
     assert "conflict" in r["q"]["flags"]
-    assert r["q"]["conflicts"] == [["annotation-n", "annotation-m"], ["annotation-n", "estimate-0"]]
+    estimate = next(k for k in r["q"]["assertions"] if k.startswith("estimate-"))
+    assert r["q"]["conflicts"] == [["annotation-n", "annotation-m"], ["annotation-n", estimate]]
     claim = r["q"]["assertions"]["annotation-n"]
     assert (claim["author"], claim["time"]) == ("Tester", "2020")
-    assert r["q"]["assertions"]["estimate-0"]["origin"] == AI
+    assert r["q"]["assertions"][estimate]["origin"] == AI
     assert r["p"]["scan"]["label"] == SCAN and "2021" not in str(r["p"]["assertions"])
 
 
@@ -177,7 +178,9 @@ def test_matching_annotations_no_disagreement(album):
 
 @pytest.fixture
 def ledger(album, tmp_path):
-    return Ledger(tmp_path / "feedback"), album[0]()[1]["p"]
+    row = album[0]()[1]["p"]
+    digest = hashlib.sha256((tmp_path / "bundle/manifest.json").read_bytes()).hexdigest()
+    return Ledger(tmp_path / "feedback", digest), row
 
 
 def form(**fields):
@@ -678,3 +681,75 @@ def test_raw_boxes_follow_display_orientation(album, tmp_path, orientation):
             finally:
                 s.shutdown()
                 thread.join()
+
+
+def test_estimate_keys_survive_reordering_and_change_with_content(album):
+    from tools.review.build_bundle import documentary
+
+    estimates = [dict(best_year_estimate=y) for y in [1901, 1902]]
+
+    def project(labels):
+        row = dict(
+            id="test",
+            faces=[],
+            assertions={},
+            missing=[],
+            flags=[],
+            conflicts=[],
+            source="",
+            collection="",
+            source_url="",
+        )
+        documentary(row, [], labels)
+        return {k: a["value"] for k, a in row["assertions"].items() if a["origin"] == AI}
+
+    original = project(estimates)
+    assert original == project(reversed(estimates))
+    estimates[1]["best_year_estimate"] = 1903
+    assert len(set(original) & set(project(estimates))) == 1
+
+
+@pytest.mark.parametrize("change", ["sha256", "value", "removed", "absent"])
+def test_stale_receipts_do_not_count_or_prepopulate(server, change):
+    cookie = login(server)
+    row = server.rows["p"]
+    event = server.ledger.append(row, form())
+    if change == "sha256":
+        row["sha256"] = "0" * 64
+    elif change == "value":
+        row["assertions"]["caption"]["value"] = "Updated"
+    elif change == "removed":
+        del row["assertions"]["caption"]
+    else:
+        del server.rows["p"]
+        for ids in server.manifest["orders"].values():
+            ids.remove("p")
+    if change in ("sha256", "value"):
+        with pytest.raises(ValueError, match="Evidence changed"):
+            server.ledger.append(row, form(action="ACCEPT", revision=event["event_id"]))
+    html = request(server, "/", cookie)[1]
+    assert b"Decisions on <b>0 of" in html and b"0 current corrections" in html
+    assert b'class="card"' not in request(server, "/?flag=reviewed", cookie)[1]
+    if change != "absent":
+        assert b"z0001.png" in request(server, "/?flag=pending", cookie)[1]
+        html = request(server, "/photo?id=p", cookie)[1]
+        assert b"Decided on earlier evidence" in html and b'class="human"' not in html
+        assert event["event_id"].encode() in html
+
+
+def test_legacy_ledger_reads_and_new_manifest_hash(server, tmp_path):
+    log = server.ledger
+    row = server.rows["p"]
+    entry = log.append(row, form(action="ACCEPT"))
+    assert entry["manifest_sha256"] == hashlib.sha256((tmp_path / "bundle/manifest.json").read_bytes()).hexdigest()
+    assert entry["version"] == 2
+    entry.pop("manifest_sha256")
+    entry["version"] = 1
+    log.path.write_text(json.dumps(entry) + "\n")
+    assert log.events() == [entry]
+    assert b"Decisions on <b>1 of 3" in request(server, "/", login(server))[1]
+    undo = log.append(row, form(action="UNDO", revision=entry["event_id"]))
+    assert undo["version"] == 2 and undo["reverts"] == entry["event_id"]
+    assert json.loads(log.export("json")) == [entry, undo]
+    old, new = csv.DictReader(io.StringIO(log.export("csv").decode()))
+    assert old["manifest_sha256"] == "" and new["manifest_sha256"] == undo["manifest_sha256"]

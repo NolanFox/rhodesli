@@ -113,7 +113,8 @@ def documentary(row, annotations, estimates):
             note=note,
             interval=years(value) if kind == "date" and target == row["id"] else None,
         )
-    for i, estimate in enumerate(estimates):
+    for estimate in estimates:
+        digest = hashlib.sha256(json.dumps(estimate, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         interval = years(estimate.get("probable_range"))
         best = estimate.get("best_year_estimate")
         decade = estimate.get("estimated_decade")
@@ -122,7 +123,7 @@ def documentary(row, annotations, estimates):
         value = {"best year": best, "range": interval, "decade": decade, "confidence": estimate.get("confidence")}
         assertion(
             row,
-            f"estimate-{i}",
+            f"estimate-{digest}",
             "date",
             value,
             AI,
@@ -132,7 +133,7 @@ def documentary(row, annotations, estimates):
         )
         for k in ("visible_text", "text_signage"):
             if estimate.get(k):
-                assertion(row, f"{k}-{i}", "inscription", estimate[k], "AI-generated transcription, unverified")
+                assertion(row, f"{k}-{digest}", "inscription", estimate[k], "AI-generated transcription, unverified")
     claims = [(k, a) for k, a in row["assertions"].items() if a.get("note") or a["origin"] == AI]
     if not any(a["kind"] == "date" and a["origin"] != AI and a["target"] == row["id"] for _, a in claims):
         row["flags"].append("date")

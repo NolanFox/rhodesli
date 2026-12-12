@@ -5,7 +5,7 @@ from html import escape
 from urllib.parse import urlencode
 
 from .build_bundle import AI, FLAGS, PROVENANCE
-from .events import active, human_items
+from .events import active, current_decisions, human_items, is_current
 from .browse import name_counts
 
 
@@ -51,8 +51,9 @@ def grid(manifest, rows, events, order, flag, ids, text="", name=""):
     if name:
         selected = f'<input type="hidden" name="name" value="{escape(name)}"><span class="good badge">Confirmed · {show(name)}</span><a href="{link("/", order=order, flag=flag, q=text)}">Clear name</a>'
 
-    latest = {(e["photo_id"], e["item"]): e for e in active(events)}
+    latest = {(e["photo_id"], e["item"]): e for e in current_decisions(rows, events)}
     reviewed = {p for p, k in latest}
+    earlier = {e["photo_id"] for e in events if e["photo_id"] in rows and not is_current(rows[e["photo_id"]], e)}
     corrected = sum(e["action"] == "CORRECT" for e in latest.values())
     added = sum(e["action"] == "IDENTIFY" for e in latest.values())
 
@@ -81,26 +82,32 @@ def grid(manifest, rows, events, order, flag, ids, text="", name=""):
         r = rows[pid]
         named = sum(face["named"] for face in r["faces"])
         status = '<span class="badge good">Has decisions</span>' if pid in reviewed else ""
+        if pid in earlier:
+            status += '<span class="badge">Decided on earlier evidence</span>'
         body += f"""<a class="card" href="{link("/photo", id=pid, order=order, flag=flag, q=text, name=name)}">
         <img loading="lazy" src="{link("/thumb", id=pid)}" alt="">
         <b>{show(r["filename"])}</b><br>{named} of {len(r["faces"])} faces named<br>{status}{badges(r)}</a>"""
     return page(title, body + "</section>", manifest)
 
 
-def controls(key, history, csrf, hidden, new=False):
-    stack = active(history)
+def controls(row, key, history, csrf, hidden, new=False):
+    stack = [e for e in active(history) if is_current(row, e)]
     current = ""
     if stack:
         e = stack[-1]
-        current = f'<div class="human">Human · {show(e["author"])} · {e["action"]}<br>{show(e["new_value"])}<br>{show(e["reason"])}</div>'
+        current = f'<div class="human">Human · {show(e["author"])} · {show(e["action"])}<br>{show(e["new_value"])}<br>{show(e["reason"])}</div>'
     if history:
         current += f"<details><summary>History ({len(history)})</summary>"
         for e in reversed(history):
-            current += f"""<p>{show(e["time"])} · {show(e["author"])} · {e["action"]}</p>
+            if not is_current(row, e):
+                current += '<span class="badge">Decided on earlier evidence</span>'
+            current += f"""<p>Decision time, not a photo date · {show(e["time"])} · {show(e["author"])} · {show(e["action"])}</p>
             <div>{show(e["old_value"])} → {show(e["new_value"])}</div>
             <p>Reason · {show(e["reason"])}<br>Source · {show(e["source"])}</p>
-            <small>{e["event_id"]} {"reverts " + e["reverts"] if e["reverts"] else ""}</small><hr>"""
+            <small>{show(e["event_id"])} {"reverts " + show(e["reverts"]) if e["reverts"] else ""}</small><hr>"""
         current += "</details>"
+    if history and not is_current(row, history[-1]):
+        return current + "<p>Evidence changed. Use a separate ledger to review this assertion.</p>"
     actions = ["IDENTIFY"] if new else ["ACCEPT", "CORRECT", "UNSURE"]
     if stack:
         actions.append("UNDO")
@@ -111,7 +118,7 @@ def controls(key, history, csrf, hidden, new=False):
     <form method="post" action="/decision">{hidden}
     <input type="hidden" name="csrf" value="{csrf}">
     <input type="hidden" name="item" value="{escape(key)}">
-    <input type="hidden" name="revision" value="{history[-1]["event_id"] if history else ""}">
+    <input type="hidden" name="revision" value="{escape(history[-1]["event_id"]) if history else ""}">
     <label>{"Name or notes" if new else "New value for CORRECT only"}<textarea name="value" rows="2"></textarea></label>
     <label>Reason (required)<input required name="reason"></label>
     <label>Source (optional)<input name="source"></label>
@@ -152,7 +159,7 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf, text="", name=""
 
     def review(key):
         history = [e for e in events if e["photo_id"] == pid and e["item"] == key]
-        return controls(key, history, csrf, hidden, key in human_items(row))
+        return controls(row, key, history, csrf, hidden, key in human_items(row))
 
     def claim(key):
         a = row["assertions"][key]
@@ -186,6 +193,12 @@ def detail(manifest, rows, events, row, order, flag, ids, csrf, text="", name=""
             nav += f'<a class="btn" rel="next" href="{url(ids[i + 1])}">Next</a>'
 
     body = nav + "</nav>" + f'<h2>{show(row["filename"])}</h2><div class="layout">' + viewer(row) + "<aside>"
+    # A removed assertion (including a legacy positional estimate) has no
+    # current control. Keep its receipt visible without reattaching its value.
+    items = set(row["assertions"]).union(human_items(row))
+    for e in events:
+        if e["photo_id"] == pid and e["item"] not in items:
+            body += f"<article>Decided on earlier evidence · removed assertion<br>Decision time, not a photo date · {show(e['time'])}<br>{show(e['action'])} · {show(e['event_id'])}</article>"
     if row["conflicts"]:
         body += "<h2>Claims to compare</h2>"
         for a, b in row["conflicts"]:

@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from PIL import Image, ImageOps
 
 from .build_bundle import FLAGS
-from .events import Ledger, active
+from .events import Ledger, current_decisions
 from .pages import detail, grid, names_page
 from .browse import matches_text
 
@@ -30,9 +30,10 @@ class Review(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, bundle, feedback, port=0):
-        self.manifest = json.loads((bundle / "manifest.json").read_text())
+        raw_manifest = (bundle / "manifest.json").read_bytes()
+        self.manifest = json.loads(raw_manifest)
         self.rows = {pid: json.loads((bundle / name).read_text()) for pid, name in self.manifest["records"].items()}
-        self.ledger = Ledger(feedback)
+        self.ledger = Ledger(feedback, hashlib.sha256(raw_manifest).hexdigest())
         self.token = secrets.token_urlsafe(32)
         self.csrf = secrets.token_urlsafe(32)
         super().__init__((HOST, port), Handler)
@@ -153,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400)
         text = query.get("q", "").strip()
         name = query.get("name", "")
-        reviewed = {e["photo_id"] for e in active(events)}
+        reviewed = {e["photo_id"] for e in current_decisions(s.rows, events)}
         ids = [
             i
             for i in s.manifest["orders"][order]

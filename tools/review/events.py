@@ -8,7 +8,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 
-FIELDS = (
+V1_FIELDS = (
     "version",
     "event_id",
     "time",
@@ -24,6 +24,7 @@ FIELDS = (
     "source",
     "reverts",
 )
+FIELDS = V1_FIELDS + ("manifest_sha256",)
 
 
 def active(events):
@@ -35,7 +36,20 @@ def human_items(row):
     return ["new-photo"] + ["new-face-" + f["id"] for f in row["faces"] if not f["named"]]
 
 
-def decision(row, form, events):
+def is_current(row, event):
+    if not row or event["sha256"] != row["sha256"]:
+        return False
+    key = event["item"]
+    if key in human_items(row):
+        return event["original_value"] is None
+    return key in row["assertions"] and event["original_value"] == row["assertions"][key]["value"]
+
+
+def current_decisions(rows, events):
+    return [e for e in active(events) if is_current(rows.get(e["photo_id"]), e)]
+
+
+def decision(row, form, events, manifest_sha256):
     def field(name):
         return form.get(name, "").strip()
 
@@ -46,7 +60,7 @@ def decision(row, form, events):
         raise ValueError("Unknown assertion")
     original = None if new else row["assertions"][item]["value"]
     history = [e for e in events if e["photo_id"] == row["id"] and e["item"] == item]
-    if history and (history[-1]["sha256"] != row["sha256"] or history[-1]["original_value"] != original):
+    if history and not is_current(row, history[-1]):
         raise ValueError("Evidence changed. Use a separate ledger.")
     if field("revision") != (history[-1]["event_id"] if history else ""):
         raise ValueError("History changed. Reload before saving.")
@@ -70,7 +84,8 @@ def decision(row, form, events):
     else:
         raise ValueError("Choose a valid action and enter a new value for corrections or identifications.")
     return dict(
-        version=1,
+        version=2,
+        manifest_sha256=manifest_sha256,
         event_id=uuid.uuid4().hex,
         time=datetime.now(timezone.utc).isoformat(),
         photo_id=row["id"],
@@ -88,7 +103,8 @@ def decision(row, form, events):
 
 
 class Ledger:
-    def __init__(self, directory):
+    def __init__(self, directory, manifest_sha256):
+        self.manifest_sha256 = manifest_sha256
         self.path = directory / "events.jsonl"
 
     @staticmethod
@@ -98,7 +114,11 @@ class Ledger:
             if not line.endswith(b"\n"):
                 raise ValueError("Incomplete ledger")
             event = json.loads(line)
-            if event.get("version") != 1 or set(event) != set(FIELDS):
+            if (
+                not isinstance(event, dict)
+                or event.get("version") not in (1, 2)
+                or set(event) != set(V1_FIELDS if event["version"] == 1 else FIELDS)
+            ):
                 raise ValueError("Unexpected event schema")
             result.append(event)
         return result
@@ -116,7 +136,7 @@ class Ledger:
         with os.fdopen(fd, "a+b") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             stream.seek(0)
-            event = decision(row, form, self.read(stream))
+            event = decision(row, form, self.read(stream), self.manifest_sha256)
             stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
             stream.flush()
             os.fsync(stream)
@@ -138,5 +158,5 @@ class Ledger:
         writer = csv.writer(out)
         writer.writerow(FIELDS)
         for event in events:
-            writer.writerow([cell(event[k]) for k in FIELDS])
+            writer.writerow([cell(event.get(k, "")) for k in FIELDS])
         return out.getvalue().encode()
