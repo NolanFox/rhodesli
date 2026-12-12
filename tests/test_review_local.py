@@ -641,3 +641,40 @@ def test_rejected_print_excluded_across_lists(album, tmp_path):
     m, rows = album[0](research)
     assert m["counts"]["pairs"] == m["counts"]["exact_pairs"] == 1
     assert not rows["r"]["duplicates"] and "duplicate" not in rows["r"]["flags"]
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_raw_boxes_follow_display_orientation(album, tmp_path, orientation):
+    from PIL import ImageDraw, ImageOps
+    from tools.review.pages import viewer
+
+    # Raw x coordinates extend beyond the display width for the rotated cases.
+    path = tmp_path / "archive/raw_photos/turn.jpg"
+    exif = Image.Exif()
+    exif[274] = orientation
+    image = Image.new("L", (150, 100))
+    ImageDraw.Draw(image).rectangle((110, 20, 144, 49), fill=255)
+    image.save(path, exif=exif)
+    image.getexif()[274] = orientation
+    expected = ImageOps.exif_transpose(image)
+    album[1]["p"].update(path="raw_photos/turn.jpg", face_boxes={})
+    geometry_fixture(tmp_path, dict(filename="turn.jpg", face_id="p1", bbox=[110, 20, 145, 50]))
+    manifest, rows = album[0]()
+    row = rows["p"]
+    assert (row["width"], row["height"]) == expected.size
+    assert row["faces"][0]["box"] == list(expected.getbbox())
+    assert manifest["geometry"]["clipped"] == 0 and manifest["counts"]["boxes"] == 1
+    if orientation == 6:
+        assert row["faces"][0]["box"] == [50, 110, 80, 145]
+        assert "left:50.0%;top:73.333" in viewer(row)
+        assert "width:30.0%;height:23.333" in viewer(row)
+        with Review(tmp_path / "bundle", tmp_path / "feedback") as s:
+            thread = threading.Thread(target=s.serve_forever, kwargs=dict(poll_interval=0.01))
+            thread.start()
+            try:
+                res, raw = request(s, "/image?id=p", login(s))
+                assert res.status == 200 and raw == path.read_bytes()
+                assert hashlib.sha256(raw).hexdigest() == row["sha256"]
+            finally:
+                s.shutdown()
+                thread.join()

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 WARNING = "Local mirrors may be stale. Supabase is canonical and was not queried."
@@ -288,7 +288,11 @@ def photo_record(root, pid, photo, evidence, estimates):
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     with Image.open(path) as image:
+        orientation = image.getexif().get(274, 1)
         width, height = image.size
+        if orientation in range(2, 9):
+            with ImageOps.exif_transpose(image) as displayed:
+                width, height = displayed.size
         if image.format not in ("JPEG", "PNG", "WEBP"):
             raise ValueError("Unsupported image")
         mime = Image.MIME[image.format]
@@ -297,6 +301,7 @@ def photo_record(root, pid, photo, evidence, estimates):
         id=pid,
         path=str(path),
         filename=path.name,
+        orientation=orientation,
         width=width,
         height=height,
         mime=mime,

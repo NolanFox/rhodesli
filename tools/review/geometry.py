@@ -85,6 +85,20 @@ def crop_reference(path):
         return None
 
 
+def display_box(coords, orientation, width, height):
+    """Transform pixel edges using oriented dimensions, then clip in display space."""
+    x, y, r, b = coords
+    if x >= r or y >= b:
+        return None
+    if orientation in (5, 6, 7, 8):
+        x, y, r, b = y, x, b, r
+    if orientation in (2, 3, 6, 7):
+        x, r = width - r, width - x
+    if orientation in (3, 4, 7, 8):
+        y, b = height - b, height - y
+    return [x, y, r, b]
+
+
 def attach_locations(root, rows):
     wanted = {f["id"]: r["filename"] for r in rows.values() for f in r["faces"]}
     path = root / "data/embeddings.npy"
@@ -115,6 +129,8 @@ def attach_locations(root, rows):
             face["crop"] = crop_reference(directory / name) if name else None
             coords = positions.get(fid) or box_coordinates(face["box"])
             face["box"] = None
+            if coords:
+                coords = display_box(coords, row["orientation"], row["width"], row["height"])
             if coords:
                 x, y, right, bottom = coords
                 box = [max(0, x), max(0, y), min(row["width"], right), min(row["height"], bottom)]
