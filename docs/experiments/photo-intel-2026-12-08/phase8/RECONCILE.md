@@ -22,6 +22,18 @@ The restricted sets are nested. Even between 20+ and 30+, at least 115 − 74 = 
 knowing which queries failed. The leading pair can change between rows. No evidence
 here establishes a family relationship. The child-to-adult 19/19 came from one label.
 
+**The losses themselves must be concentrated.** Only 13 of the 115 errors at
+30+ involved any other pair. For L ≥ 100 lost correct choices, at least L − 13
+involved the leading pair, hence at least **87 losses and 87% of all losses**.
+At 20+ the corresponding floor is 49/59 (83.05%). The precise count of lost
+choices within either pair remains unknown.
+
+A remedy that leaves all leading-pair errors untouched could improve rank 1
+by at most 13/302 (4.30 points) at 30+ or 10/479 (2.09 points) at 20+, even
+if it fixed every other error and caused none. A five-point pooled gain here
+would necessarily depend on that slice's leading pair. To assess breadth of
+benefit, report results with whole independent labels given equal weight.
+
 C0 uses stored, normalized vectors with minimum Euclidean distance per label.
 The runner starts from ordinary eligible queries, excludes the query group and
 removes **only same-label** references for the gap test. At least one reference

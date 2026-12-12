@@ -36,6 +36,9 @@ def test_aggregate_cross_check():
     assert [s["top5"] for s in rows] == [554, 511, 466, 281]
     assert [s["min_losses_vs_ordinary"] for s in rows] == [0, 2, 59, 100]
     assert [s["leading_error_pair"] for s in rows[1:]] == [8, 64, 102]
+    assert [s["min_leading_losses"] for s in rows[1:]] == [0, 49, 87]
+    assert rows[-1]["max_gain_without_fixing_leader"] == 13 / 302
+    assert rows[-2]["max_gain_without_fixing_leader"] == 10 / 479
     assert report["correct_wrong_abstain_false_withheld"] == {
         "tier1": [409, 2, 150, 0, 63],
         "tier2": [546, 15, 0, 63, 0],

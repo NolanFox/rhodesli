@@ -103,7 +103,14 @@ def replay():
             confusion = result["confusions"]
             if errors != confusion["n_errors"]:
                 raise ValueError("inconsistent confusion count")
-            rows[gap]["leading_error_pair"] = count(confusion["top_confused_pair_share"], errors)
+            leading = count(confusion["top_confused_pair_share"], errors)
+            rows[gap]["leading_error_pair"] = leading
+            # At most errors-leading losses could involve any other pair,
+            # even if all of those errors were formerly correct.
+            other = errors - leading
+            losses = rows[gap]["min_losses_vs_ordinary"]
+            rows[gap]["min_leading_losses"] = max(0, losses - other)
+            rows[gap]["max_gain_without_fixing_leader"] = other / n
     tiers = {}
     for tier in ("tier1", "tier2"):
         correct, wrong = (count(ordinary[f"{key}_{tier}"], total) for key in ("correct", "wrong"))
