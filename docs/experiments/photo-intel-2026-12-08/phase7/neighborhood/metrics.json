@@ -1,0 +1,333 @@
+{
+  "decision": "ADOPT",
+  "primary_radius": 20,
+  "radii": {
+    "1": {
+      "comparisons": 635,
+      "counts": {
+        "all": {
+          "all": {"SAME_PRINT": 72, "SAME_SITTING": 16, "DIFFERENT": 0, "UNRESOLVED": 7},
+          "ordinary": {"SAME_PRINT": 0, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 1, "SAME_SITTING": 3, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 0, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 0, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded_only": {"SAME_PRINT": 1, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 71, "SAME_SITTING": 13, "DIFFERENT": 0, "UNRESOLVED": 5}
+        },
+        "early": {
+          "all": {"SAME_PRINT": 34, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 6},
+          "ordinary": {"SAME_PRINT": 0, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 1, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 0, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 0, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded_only": {"SAME_PRINT": 1, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 33, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 4}
+        },
+        "late": {
+          "all": {"SAME_PRINT": 38, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "ordinary": {"SAME_PRINT": 0, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded": {"SAME_PRINT": 0, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 0, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 0, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded_only": {"SAME_PRINT": 0, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 38, "SAME_SITTING": 6, "DIFFERENT": 0, "UNRESOLVED": 1}
+        }
+      },
+      "combined": {
+        "edges": {"ordinary": 2, "embedded": 4, "shared": 2, "union": 4},
+        "reached": {"ordinary": 2, "embedded": 4, "shared": 2, "union": 4},
+        "edge_gain": 2,
+        "reached_gain": 2,
+        "wins": {"ordinary": 0, "embedded": 2},
+        "support": 2,
+        "D": 2,
+        "unresolved_only": {"ordinary": 2, "embedded": 0},
+        "bounds": [0, 2]
+      },
+      "SAME_PRINT": {
+        "edges": {"ordinary": 0, "embedded": 1, "shared": 0, "union": 1},
+        "reached": {"ordinary": 0, "embedded": 1, "shared": 0, "union": 1},
+        "edge_gain": 1,
+        "reached_gain": 1,
+        "wins": {"ordinary": 0, "embedded": 1},
+        "support": 1,
+        "D": 1,
+        "unresolved_only": {"ordinary": 2, "embedded": 0},
+        "bounds": [-1, 1]
+      },
+      "SAME_SITTING": {
+        "edges": {"ordinary": 2, "embedded": 3, "shared": 2, "union": 3},
+        "reached": {"ordinary": 2, "embedded": 3, "shared": 2, "union": 3},
+        "edge_gain": 1,
+        "reached_gain": 1,
+        "wins": {"ordinary": 0, "embedded": 1},
+        "support": 1,
+        "D": 1,
+        "unresolved_only": {"ordinary": 2, "embedded": 0},
+        "bounds": [-1, 1]
+      }
+    },
+    "5": {
+      "comparisons": 3165,
+      "counts": {
+        "all": {
+          "all": {"SAME_PRINT": 72, "SAME_SITTING": 16, "DIFFERENT": 0, "UNRESOLVED": 7},
+          "ordinary": {"SAME_PRINT": 3, "SAME_SITTING": 6, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 9, "SAME_SITTING": 6, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 2, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 1, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded_only": {"SAME_PRINT": 7, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 62, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 5}
+        },
+        "early": {
+          "all": {"SAME_PRINT": 34, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 6},
+          "ordinary": {"SAME_PRINT": 1, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 4, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 1, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 0, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded_only": {"SAME_PRINT": 3, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 30, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 4}
+        },
+        "late": {
+          "all": {"SAME_PRINT": 38, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "ordinary": {"SAME_PRINT": 2, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded": {"SAME_PRINT": 5, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 1, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 1, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded_only": {"SAME_PRINT": 4, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 32, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 1}
+        }
+      },
+      "combined": {
+        "edges": {"ordinary": 9, "embedded": 15, "shared": 7, "union": 17},
+        "reached": {"ordinary": 9, "embedded": 14, "shared": 8, "union": 15},
+        "edge_gain": 6,
+        "reached_gain": 5,
+        "wins": {"ordinary": 2, "embedded": 8},
+        "support": 10,
+        "D": 6,
+        "unresolved_only": {"ordinary": 2, "embedded": 0},
+        "bounds": [4, 6]
+      },
+      "SAME_PRINT": {
+        "edges": {"ordinary": 3, "embedded": 9, "shared": 2, "union": 10},
+        "reached": {"ordinary": 3, "embedded": 8, "shared": 2, "union": 9},
+        "edge_gain": 6,
+        "reached_gain": 5,
+        "wins": {"ordinary": 1, "embedded": 7},
+        "support": 8,
+        "D": 6,
+        "unresolved_only": {"ordinary": 2, "embedded": 0},
+        "bounds": [4, 6]
+      },
+      "SAME_SITTING": {
+        "edges": {"ordinary": 6, "embedded": 6, "shared": 5, "union": 7},
+        "reached": {"ordinary": 6, "embedded": 6, "shared": 5, "union": 7},
+        "edge_gain": 0,
+        "reached_gain": 0,
+        "wins": {"ordinary": 1, "embedded": 1},
+        "support": 2,
+        "D": 0,
+        "unresolved_only": {"ordinary": 2, "embedded": 0},
+        "bounds": [-2, 0]
+      }
+    },
+    "10": {
+      "comparisons": 6305,
+      "counts": {
+        "all": {
+          "all": {"SAME_PRINT": 72, "SAME_SITTING": 16, "DIFFERENT": 0, "UNRESOLVED": 7},
+          "ordinary": {"SAME_PRINT": 6, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "embedded": {"SAME_PRINT": 12, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "shared": {"SAME_PRINT": 4, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "ordinary_only": {"SAME_PRINT": 2, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded_only": {"SAME_PRINT": 8, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "neither": {"SAME_PRINT": 58, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 3}
+        },
+        "early": {
+          "all": {"SAME_PRINT": 34, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 6},
+          "ordinary": {"SAME_PRINT": 3, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 6, "SAME_SITTING": 6, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "shared": {"SAME_PRINT": 2, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "ordinary_only": {"SAME_PRINT": 1, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded_only": {"SAME_PRINT": 4, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "neither": {"SAME_PRINT": 27, "SAME_SITTING": 3, "DIFFERENT": 0, "UNRESOLVED": 3}
+        },
+        "late": {
+          "all": {"SAME_PRINT": 38, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "ordinary": {"SAME_PRINT": 3, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded": {"SAME_PRINT": 6, "SAME_SITTING": 3, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 2, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 1, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded_only": {"SAME_PRINT": 4, "SAME_SITTING": 1, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 31, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 0}
+        }
+      },
+      "combined": {
+        "edges": {"ordinary": 13, "embedded": 21, "shared": 11, "union": 23},
+        "reached": {"ordinary": 13, "embedded": 18, "shared": 11, "union": 20},
+        "edge_gain": 8,
+        "reached_gain": 5,
+        "wins": {"ordinary": 2, "embedded": 9},
+        "support": 11,
+        "D": 7,
+        "unresolved_only": {"ordinary": 1, "embedded": 0},
+        "bounds": [6, 7]
+      },
+      "SAME_PRINT": {
+        "edges": {"ordinary": 6, "embedded": 12, "shared": 4, "union": 14},
+        "reached": {"ordinary": 6, "embedded": 10, "shared": 4, "union": 12},
+        "edge_gain": 6,
+        "reached_gain": 4,
+        "wins": {"ordinary": 2, "embedded": 7},
+        "support": 9,
+        "D": 5,
+        "unresolved_only": {"ordinary": 1, "embedded": 0},
+        "bounds": [4, 5]
+      },
+      "SAME_SITTING": {
+        "edges": {"ordinary": 7, "embedded": 9, "shared": 7, "union": 9},
+        "reached": {"ordinary": 7, "embedded": 9, "shared": 7, "union": 9},
+        "edge_gain": 2,
+        "reached_gain": 2,
+        "wins": {"ordinary": 0, "embedded": 2},
+        "support": 2,
+        "D": 2,
+        "unresolved_only": {"ordinary": 1, "embedded": 1},
+        "bounds": [1, 3]
+      }
+    },
+    "20": {
+      "comparisons": 12510,
+      "counts": {
+        "all": {
+          "all": {"SAME_PRINT": 72, "SAME_SITTING": 16, "DIFFERENT": 0, "UNRESOLVED": 7},
+          "ordinary": {"SAME_PRINT": 9, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "embedded": {"SAME_PRINT": 19, "SAME_SITTING": 11, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "shared": {"SAME_PRINT": 5, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "ordinary_only": {"SAME_PRINT": 4, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded_only": {"SAME_PRINT": 14, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "neither": {"SAME_PRINT": 49, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 3}
+        },
+        "early": {
+          "all": {"SAME_PRINT": 34, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 6},
+          "ordinary": {"SAME_PRINT": 4, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 10, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "shared": {"SAME_PRINT": 3, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "ordinary_only": {"SAME_PRINT": 1, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded_only": {"SAME_PRINT": 7, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "neither": {"SAME_PRINT": 23, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 3}
+        },
+        "late": {
+          "all": {"SAME_PRINT": 38, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "ordinary": {"SAME_PRINT": 5, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded": {"SAME_PRINT": 9, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 2, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 3, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded_only": {"SAME_PRINT": 7, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 26, "SAME_SITTING": 3, "DIFFERENT": 0, "UNRESOLVED": 0}
+        }
+      },
+      "combined": {
+        "edges": {"ordinary": 16, "embedded": 30, "shared": 12, "union": 34},
+        "reached": {"ordinary": 16, "embedded": 25, "shared": 12, "union": 29},
+        "edge_gain": 14,
+        "reached_gain": 9,
+        "wins": {"ordinary": 4, "embedded": 15},
+        "support": 19,
+        "D": 11,
+        "unresolved_only": {"ordinary": 1, "embedded": 0},
+        "bounds": [10, 11]
+      },
+      "SAME_PRINT": {
+        "edges": {"ordinary": 9, "embedded": 19, "shared": 5, "union": 23},
+        "reached": {"ordinary": 9, "embedded": 17, "shared": 5, "union": 21},
+        "edge_gain": 10,
+        "reached_gain": 8,
+        "wins": {"ordinary": 4, "embedded": 13},
+        "support": 17,
+        "D": 9,
+        "unresolved_only": {"ordinary": 1, "embedded": 0},
+        "bounds": [8, 9]
+      },
+      "SAME_SITTING": {
+        "edges": {"ordinary": 7, "embedded": 11, "shared": 7, "union": 11},
+        "reached": {"ordinary": 7, "embedded": 9, "shared": 7, "union": 9},
+        "edge_gain": 4,
+        "reached_gain": 2,
+        "wins": {"ordinary": 0, "embedded": 2},
+        "support": 2,
+        "D": 2,
+        "unresolved_only": {"ordinary": 1, "embedded": 1},
+        "bounds": [1, 3]
+      }
+    },
+    "40": {
+      "comparisons": 24620,
+      "counts": {
+        "all": {
+          "all": {"SAME_PRINT": 72, "SAME_SITTING": 16, "DIFFERENT": 0, "UNRESOLVED": 7},
+          "ordinary": {"SAME_PRINT": 19, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "embedded": {"SAME_PRINT": 25, "SAME_SITTING": 11, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "shared": {"SAME_PRINT": 11, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "ordinary_only": {"SAME_PRINT": 8, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded_only": {"SAME_PRINT": 14, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "neither": {"SAME_PRINT": 39, "SAME_SITTING": 5, "DIFFERENT": 0, "UNRESOLVED": 3}
+        },
+        "early": {
+          "all": {"SAME_PRINT": 34, "SAME_SITTING": 9, "DIFFERENT": 0, "UNRESOLVED": 6},
+          "ordinary": {"SAME_PRINT": 8, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "embedded": {"SAME_PRINT": 13, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 3},
+          "shared": {"SAME_PRINT": 5, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 2},
+          "ordinary_only": {"SAME_PRINT": 3, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "embedded_only": {"SAME_PRINT": 8, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "neither": {"SAME_PRINT": 18, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 3}
+        },
+        "late": {
+          "all": {"SAME_PRINT": 38, "SAME_SITTING": 7, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "ordinary": {"SAME_PRINT": 11, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded": {"SAME_PRINT": 12, "SAME_SITTING": 4, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "shared": {"SAME_PRINT": 6, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "ordinary_only": {"SAME_PRINT": 5, "SAME_SITTING": 0, "DIFFERENT": 0, "UNRESOLVED": 1},
+          "embedded_only": {"SAME_PRINT": 6, "SAME_SITTING": 2, "DIFFERENT": 0, "UNRESOLVED": 0},
+          "neither": {"SAME_PRINT": 21, "SAME_SITTING": 3, "DIFFERENT": 0, "UNRESOLVED": 0}
+        }
+      },
+      "combined": {
+        "edges": {"ordinary": 28, "embedded": 36, "shared": 20, "union": 44},
+        "reached": {"ordinary": 27, "embedded": 31, "shared": 20, "union": 38},
+        "edge_gain": 8,
+        "reached_gain": 4,
+        "wins": {"ordinary": 7, "embedded": 14},
+        "support": 21,
+        "D": 7,
+        "unresolved_only": {"ordinary": 1, "embedded": 0},
+        "bounds": [6, 7]
+      },
+      "SAME_PRINT": {
+        "edges": {"ordinary": 19, "embedded": 25, "shared": 11, "union": 33},
+        "reached": {"ordinary": 18, "embedded": 23, "shared": 11, "union": 30},
+        "edge_gain": 6,
+        "reached_gain": 5,
+        "wins": {"ordinary": 7, "embedded": 13},
+        "support": 20,
+        "D": 6,
+        "unresolved_only": {"ordinary": 1, "embedded": 0},
+        "bounds": [5, 6]
+      },
+      "SAME_SITTING": {
+        "edges": {"ordinary": 9, "embedded": 11, "shared": 9, "union": 11},
+        "reached": {"ordinary": 9, "embedded": 9, "shared": 9, "union": 9},
+        "edge_gain": 2,
+        "reached_gain": 0,
+        "wins": {"ordinary": 0, "embedded": 1},
+        "support": 1,
+        "D": 1,
+        "unresolved_only": {"ordinary": 1, "embedded": 1},
+        "bounds": [0, 2]
+      }
+    }
+  },
+  "uncertainty": {"bootstrap": [3.0, 19.0], "leave_one_out": [10, 12]},
+  "controls": {"permutation": {"median": 5.0, "p95": 9.0}, "observed": {"ordinary": 16, "embedded": 30}, "reversal_equal": true}
+}
