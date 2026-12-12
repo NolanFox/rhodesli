@@ -1,0 +1,12 @@
+{
+  "threshold": 0.275,
+  "grid_index": 11,
+  "fallback": true,
+  "n": 60,
+  "positives": 36,
+  "kept": 40,
+  "true_positives": 35,
+  "protocol_sha256": "b8aecc3d9abca7950aace9b4340f35856f143cf4010d3b03102fed89dd962a8f",
+  "code_sha256": "3216a001799af4c757c77b812f1651cdcb5a28e32e88217846b5c51c6e70bece",
+  "opencv": "4.10.0"
+}
