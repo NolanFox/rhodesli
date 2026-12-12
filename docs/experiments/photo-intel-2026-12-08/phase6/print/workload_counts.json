@@ -1,0 +1,134 @@
+{
+  "scope": "Descriptive workload for pending reviews only. Splits are separate.",
+  "reader_context": "Positive means two SAME_PRINT votes. Disagreement means split votes. Agreed other covers all remaining agreements.",
+  "sharing": "A review counts once if another review in the same group uses either file. Cross-band sharing is separate and can overlap within-band sharing.",
+  "components": "Each group uses only its observed comparisons. Largest by files, then comparisons.",
+  "splits": {
+    "development": {
+      "all_bands": {
+        "comparisons": 40,
+        "positive": 35,
+        "without_positive_consensus": 5,
+        "reader_disagreement": 4,
+        "agreed_other": 1,
+        "distinct_files": 73,
+        "reviews_sharing_files": 12,
+        "components": 33,
+        "largest_component": {
+          "files": 5,
+          "comparisons": 4
+        }
+      },
+      "bands": {
+        "[0.275,0.50)": {
+          "comparisons": 4,
+          "positive": 3,
+          "without_positive_consensus": 1,
+          "reader_disagreement": 0,
+          "agreed_other": 1,
+          "distinct_files": 8,
+          "reviews_sharing_files": 0,
+          "components": 4,
+          "largest_component": {
+            "files": 2,
+            "comparisons": 1
+          },
+          "reviews_sharing_with_other_bands": 0
+        },
+        "[0.50,0.75)": {
+          "comparisons": 2,
+          "positive": 2,
+          "without_positive_consensus": 0,
+          "reader_disagreement": 0,
+          "agreed_other": 0,
+          "distinct_files": 4,
+          "reviews_sharing_files": 0,
+          "components": 2,
+          "largest_component": {
+            "files": 2,
+            "comparisons": 1
+          },
+          "reviews_sharing_with_other_bands": 1
+        },
+        "[0.75,1]": {
+          "comparisons": 34,
+          "positive": 30,
+          "without_positive_consensus": 4,
+          "reader_disagreement": 4,
+          "agreed_other": 0,
+          "distinct_files": 62,
+          "reviews_sharing_files": 11,
+          "components": 28,
+          "largest_component": {
+            "files": 4,
+            "comparisons": 3
+          },
+          "reviews_sharing_with_other_bands": 2
+        }
+      }
+    },
+    "held": {
+      "all_bands": {
+        "comparisons": 43,
+        "positive": 40,
+        "without_positive_consensus": 3,
+        "reader_disagreement": 1,
+        "agreed_other": 2,
+        "distinct_files": 69,
+        "reviews_sharing_files": 16,
+        "components": 31,
+        "largest_component": {
+          "files": 5,
+          "comparisons": 6
+        }
+      },
+      "bands": {
+        "[0.275,0.50)": {
+          "comparisons": 4,
+          "positive": 2,
+          "without_positive_consensus": 2,
+          "reader_disagreement": 0,
+          "agreed_other": 2,
+          "distinct_files": 8,
+          "reviews_sharing_files": 0,
+          "components": 4,
+          "largest_component": {
+            "files": 2,
+            "comparisons": 1
+          },
+          "reviews_sharing_with_other_bands": 0
+        },
+        "[0.50,0.75)": {
+          "comparisons": 8,
+          "positive": 8,
+          "without_positive_consensus": 0,
+          "reader_disagreement": 0,
+          "agreed_other": 0,
+          "distinct_files": 14,
+          "reviews_sharing_files": 4,
+          "components": 6,
+          "largest_component": {
+            "files": 3,
+            "comparisons": 2
+          },
+          "reviews_sharing_with_other_bands": 4
+        },
+        "[0.75,1]": {
+          "comparisons": 31,
+          "positive": 30,
+          "without_positive_consensus": 1,
+          "reader_disagreement": 1,
+          "agreed_other": 0,
+          "distinct_files": 52,
+          "reviews_sharing_files": 11,
+          "components": 23,
+          "largest_component": {
+            "files": 5,
+            "comparisons": 4
+          },
+          "reviews_sharing_with_other_bands": 5
+        }
+      }
+    }
+  }
+}
