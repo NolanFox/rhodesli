@@ -1,0 +1,112 @@
+{
+  "threshold": 0.275,
+  "consensus": {"held": 43, "close": 0, "random": 0},
+  "agreement": {
+    "sonnet_opus": {
+      "all": {"n": 90, "binary_agree": 88, "binary_kappa": 0.9555335968379447, "four_way_disagree": 2},
+      "held": {"n": 74, "binary_agree": 72, "binary_kappa": 0.943939393939394, "four_way_disagree": 2},
+      "close": {"n": 6, "binary_agree": 6, "binary_kappa": null, "four_way_disagree": 0},
+      "random": {"n": 10, "binary_agree": 10, "binary_kappa": null, "four_way_disagree": 0}
+    },
+    "sonnet_gemini": {
+      "all": {"n": 90, "binary_agree": 86, "binary_kappa": 0.9109792284866469, "four_way_disagree": 4},
+      "held": {"n": 74, "binary_agree": 70, "binary_kappa": 0.889055472263868, "four_way_disagree": 4},
+      "close": {"n": 6, "binary_agree": 6, "binary_kappa": null, "four_way_disagree": 0},
+      "random": {"n": 10, "binary_agree": 10, "binary_kappa": null, "four_way_disagree": 0}
+    },
+    "opus_gemini": {
+      "all": {"n": 90, "binary_agree": 86, "binary_kappa": 0.9109792284866469, "four_way_disagree": 4},
+      "held": {"n": 74, "binary_agree": 70, "binary_kappa": 0.889055472263868, "four_way_disagree": 4},
+      "close": {"n": 6, "binary_agree": 6, "binary_kappa": null, "four_way_disagree": 0},
+      "random": {"n": 10, "binary_agree": 10, "binary_kappa": null, "four_way_disagree": 0}
+    }
+  },
+  "m2": {
+    "precision": {"k": 43, "n": 74, "p": 0.581081081081081, "wilson95": [0.46740284362426954, 0.6867566514887312]},
+    "recovery": {"k": 43, "n": 43, "p": 1.0, "wilson95": [0.9179901955865446, 1.0]},
+    "withheld": 0,
+    "endpoint_disjoint": {
+      "precision": {"k": 28, "n": 38, "p": 0.7368421052631579, "wilson95": [0.5799115368203089, 0.8502837881339644]},
+      "recovery": {"k": 28, "n": 28, "p": 1.0, "wilson95": [0.8793566935605293, 1.0]},
+      "withheld": 0
+    },
+    "component_disjoint": {
+      "precision": {"k": 28, "n": 36, "p": 0.7777777777777778, "wilson95": [0.6191529691785765, 0.8828366808387128]},
+      "recovery": {"k": 28, "n": 28, "p": 1.0, "wilson95": [0.8793566935605293, 1.0]},
+      "withheld": 0
+    },
+    "synthetic": {"k": 142, "n": 150, "p": 0.9466666666666667, "wilson95": [0.8982961211345455, 0.9727304602201876]},
+    "random": {"k": 0, "n": 3000, "p": 0.0, "wilson95": [0.0, 0.0012788487454749536]},
+    "bootstrap": {"components": 44, "undefined": 0, "precision95": [0.39473684210526316, 0.7931171319102351], "difference_vs_m2_95": [0.0, 0.0]},
+    "decision": "REJECT",
+    "failed": ["precision_bound", "endpoint_disjoint_precision"],
+    "insufficient": false,
+    "secondary_majority": {
+      "precision": {"k": 43, "n": 74, "p": 0.581081081081081, "wilson95": [0.46740284362426954, 0.6867566514887312]},
+      "recovery": {"k": 43, "n": 43, "p": 1.0, "wilson95": [0.9179901955865446, 1.0]},
+      "withheld": 0
+    }
+  },
+  "m3": {
+    "precision": {"k": 37, "n": 39, "p": 0.9487179487179487, "wilson95": [0.8311435982403941, 0.9858220447125474]},
+    "recovery": {"k": 37, "n": 43, "p": 0.8604651162790697, "wilson95": [0.7273641190872172, 0.9344427661030822]},
+    "withheld": 35,
+    "endpoint_disjoint": {
+      "precision": {"k": 25, "n": 27, "p": 0.9259259259259259, "wilson95": [0.7663040715188113, 0.9794453461246099]},
+      "recovery": {"k": 25, "n": 28, "p": 0.8928571428571429, "wilson95": [0.7280414829086315, 0.962881633460356]},
+      "withheld": 11
+    },
+    "component_disjoint": {
+      "precision": {"k": 25, "n": 27, "p": 0.9259259259259259, "wilson95": [0.7663040715188113, 0.9794453461246099]},
+      "recovery": {"k": 25, "n": 28, "p": 0.8928571428571429, "wilson95": [0.7280414829086315, 0.962881633460356]},
+      "withheld": 9
+    },
+    "synthetic": {"k": 108, "n": 150, "p": 0.72, "wilson95": [0.6433434983193677, 0.78566959398968]},
+    "random": {"k": 0, "n": 3000, "p": 0.0, "wilson95": [0.0, 0.0012788487454749536]},
+    "bootstrap": {"components": 44, "undefined": 0, "precision95": [0.8727176015473888, 1.0], "difference_vs_m2_95": [0.16151951776978538, 0.5581580542336354]},
+    "decision": "REJECT",
+    "failed": ["synthetic_recall"],
+    "insufficient": false,
+    "secondary_majority": {
+      "precision": {"k": 37, "n": 39, "p": 0.9487179487179487, "wilson95": [0.8311435982403941, 0.9858220447125474]},
+      "recovery": {"k": 37, "n": 43, "p": 0.8604651162790697, "wilson95": [0.7273641190872172, 0.9344427661030822]},
+      "withheld": 35
+    }
+  },
+  "dense": {
+    "precision": {"k": 40, "n": 43, "p": 0.9302325581395349, "wilson95": [0.8139101297785699, 0.9759884106098521]},
+    "recovery": {"k": 40, "n": 43, "p": 0.9302325581395349, "wilson95": [0.8139101297785699, 0.9759884106098521]},
+    "withheld": 31,
+    "endpoint_disjoint": {
+      "precision": {"k": 26, "n": 29, "p": 0.896551724137931, "wilson95": [0.7361491875205077, 0.9641851089287603]},
+      "recovery": {"k": 26, "n": 28, "p": 0.9285714285714286, "wilson95": [0.7735463727026133, 0.9801879360635548]},
+      "withheld": 9
+    },
+    "component_disjoint": {
+      "precision": {"k": 26, "n": 29, "p": 0.896551724137931, "wilson95": [0.7361491875205077, 0.9641851089287603]},
+      "recovery": {"k": 26, "n": 28, "p": 0.9285714285714286, "wilson95": [0.7735463727026133, 0.9801879360635548]},
+      "withheld": 7
+    },
+    "synthetic": {"k": 142, "n": 150, "p": 0.9466666666666667, "wilson95": [0.8982961211345455, 0.9727304602201876]},
+    "random": {"k": 0, "n": 3000, "p": 0.0, "wilson95": [0.0, 0.0012788487454749536]},
+    "bootstrap": {"components": 44, "undefined": 0, "precision95": [0.8421052631578947, 1.0], "difference_vs_m2_95": [0.14544833789399, 0.534034034034034]},
+    "decision": "ADOPT",
+    "failed": [],
+    "insufficient": false,
+    "secondary_majority": {
+      "precision": {"k": 40, "n": 43, "p": 0.9302325581395349, "wilson95": [0.8139101297785699, 0.9759884106098521]},
+      "recovery": {"k": 40, "n": 43, "p": 0.9302325581395349, "wilson95": [0.8139101297785699, 0.9759884106098521]},
+      "withheld": 31
+    }
+  },
+  "primary_cross_tabs": {
+    "order": ["SAME_PRINT", "SAME_SITTING", "DIFFERENT", "UNSURE"],
+    "rows": "sonnet",
+    "columns": "opus",
+    "kept": {
+      "m2": [[43, 1, 0, 0], [1, 13, 0, 0], [0, 0, 16, 0], [0, 0, 0, 0]],
+      "m3": [[37, 0, 0, 0], [1, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+      "dense": [[40, 0, 0, 0], [1, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+    }
+  }
+}
