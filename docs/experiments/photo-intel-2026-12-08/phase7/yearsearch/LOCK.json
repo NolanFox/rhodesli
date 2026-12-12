@@ -1,0 +1,133 @@
+{
+  "addendum": "15eaca421f908c96dc8b158d76367bd57cdb22652ed5e98de5ea364b9800e927",
+  "code": {
+    "PROTOCOL.md": "63295616363bfcbe339d5c21cc8a7fb9769d5162992b7c63136ff370b16f31d1",
+    "packet.py": "fd0f3ad0c5bb0150b8f3a9ca33340b785bb75be08d19117d25f1eba09875f60b",
+    "power.py": "7885b09a7cef1fb5e50cb86b78c624aeef5187656d04d1c98ec31037552b7b47",
+    "ranking.py": "f280742c5a5ccd39addbf0931957c6a15d9e292f3067ae69da1eb2120acf913c"
+  },
+  "features": "5dff091f8b3e4a3ecaa4aca96dd9e802aabcef601fd169f206510daa6c3d794b",
+  "layout": "bfbe3683aeced41c4495e5a7cd47ec45cc5005e5f4e7cef5a80a6e57d81da3cf",
+  "lists": "2ca180138c668914344339bd848f5fae540c9179b886b72a530ac528aa200976",
+  "summary": {
+    "contributing_blocks": 6,
+    "contributing_representatives": 229,
+    "field_counts": {
+      "empty": 134,
+      "no_field": 43,
+      "no_record": 437,
+      "nonblank": 115
+    },
+    "planning": {
+      "blind": {
+        "budget": 46,
+        "differing_blocks": 6,
+        "exclusive_per_arm": 29,
+        "exclusive_sizes": [
+          20,
+          3,
+          3,
+          1,
+          1,
+          1
+        ],
+        "overlap": 17,
+        "scenarios": [
+          {
+            "assumed_probability": 0.626905350279852,
+            "expected_nominations": 23.0,
+            "expected_reference": 17.2,
+            "nomination_only_rate": 0.5,
+            "reference_only_rate": 0.3,
+            "shared_rate": 0.5
+          },
+          {
+            "assumed_probability": 0.9335138529989835,
+            "expected_nominations": 27.599999999999998,
+            "expected_reference": 17.45,
+            "nomination_only_rate": 0.6,
+            "reference_only_rate": 0.25,
+            "shared_rate": 0.6
+          },
+          {
+            "assumed_probability": 0.9889235634921841,
+            "expected_nominations": 29.900000000000002,
+            "expected_reference": 16.85,
+            "nomination_only_rate": 0.65,
+            "reference_only_rate": 0.2,
+            "shared_rate": 0.65
+          },
+          {
+            "assumed_probability": 0.999509635551622,
+            "expected_nominations": 34.5,
+            "expected_reference": 17.1,
+            "nomination_only_rate": 0.75,
+            "reference_only_rate": 0.15,
+            "shared_rate": 0.75
+          }
+        ]
+      },
+      "layout": {
+        "budget": 46,
+        "differing_blocks": 6,
+        "exclusive_per_arm": 9,
+        "exclusive_sizes": [
+          3,
+          2,
+          1,
+          1,
+          1,
+          1
+        ],
+        "overlap": 37,
+        "scenarios": [
+          {
+            "assumed_probability": 0.08921654557812493,
+            "expected_nominations": 23.0,
+            "expected_reference": 21.2,
+            "nomination_only_rate": 0.5,
+            "reference_only_rate": 0.3,
+            "shared_rate": 0.5
+          },
+          {
+            "assumed_probability": 0.2510498220820312,
+            "expected_nominations": 27.599999999999998,
+            "expected_reference": 24.45,
+            "nomination_only_rate": 0.6,
+            "reference_only_rate": 0.25,
+            "shared_rate": 0.6
+          },
+          {
+            "assumed_probability": 0.41960169769163796,
+            "expected_nominations": 29.900000000000002,
+            "expected_reference": 25.85,
+            "nomination_only_rate": 0.65,
+            "reference_only_rate": 0.2,
+            "shared_rate": 0.65
+          },
+          {
+            "assumed_probability": 0.7173968200573649,
+            "expected_nominations": 34.5,
+            "expected_reference": 29.1,
+            "nomination_only_rate": 0.75,
+            "reference_only_rate": 0.15,
+            "shared_rate": 0.75
+          }
+        ]
+      }
+    },
+    "presentations": 122,
+    "representatives": 729,
+    "screened": 802,
+    "study_union": 81,
+    "target_fields": {
+      "empty": 23,
+      "no_field": 43,
+      "no_record": 411
+    },
+    "target_overlap": 1,
+    "target_representatives": 477,
+    "target_review": 31,
+    "target_screened": 532
+  }
+}
