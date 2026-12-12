@@ -1,0 +1,284 @@
+{
+  "decision": "REJECT",
+  "recommended": null,
+  "passing": [],
+  "controls": {
+    "first": {
+      "positive_hits": 3,
+      "negative_hits": 0,
+      "repeat_matches": 5,
+      "passed": true
+    },
+    "second": {
+      "positive_hits": 3,
+      "negative_hits": 0,
+      "repeat_matches": 5,
+      "passed": true
+    },
+    "passed": true
+  },
+  "inference_valid": true,
+  "union": {
+    "n": 105,
+    "consensus": {
+      "PHOTO_FRONT": 105,
+      "BACK_WITH_WRITING_OR_STAMP": 0,
+      "BACK_BLANK": 0,
+      "MOUNT_OR_CARD": 0,
+      "DOCUMENT": 0,
+      "OTHER": 0,
+      "UNSURE": 0
+    },
+    "agreement": 105,
+    "disagreements": 0,
+    "unresolved": 0,
+    "bounds": {
+      "hits": [
+        0,
+        0
+      ],
+      "secure_backs": [
+        0,
+        0
+      ]
+    },
+    "hits": 0,
+    "secure_backs": 0,
+    "abstentions": {
+      "first": 0,
+      "second": 0
+    },
+    "yield": 0.0,
+    "secure_back_yield": 0.0,
+    "yield_bounds": {
+      "hits": [
+        0.0,
+        0.0
+      ],
+      "secure_backs": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "arms": {
+    "suffix": {
+      "n": 40,
+      "consensus": {
+        "PHOTO_FRONT": 40,
+        "BACK_WITH_WRITING_OR_STAMP": 0,
+        "BACK_BLANK": 0,
+        "MOUNT_OR_CARD": 0,
+        "DOCUMENT": 0,
+        "OTHER": 0,
+        "UNSURE": 0
+      },
+      "agreement": 40,
+      "disagreements": 0,
+      "unresolved": 0,
+      "bounds": {
+        "hits": [
+          0,
+          0
+        ],
+        "secure_backs": [
+          0,
+          0
+        ]
+      },
+      "hits": 0,
+      "secure_backs": 0,
+      "abstentions": {
+        "first": 0,
+        "second": 0
+      },
+      "yield": 0.0,
+      "secure_back_yield": 0.0,
+      "yield_bounds": {
+        "hits": [
+          0.0,
+          0.0
+        ],
+        "secure_backs": [
+          0.0,
+          0.0
+        ]
+      },
+      "intervals": {
+        "hits": {
+          "population": 65,
+          "count": [
+            0,
+            3
+          ],
+          "fraction": [
+            0.0,
+            0.046153846153846156
+          ]
+        },
+        "secure_backs": {
+          "population": 65,
+          "count": [
+            0,
+            3
+          ],
+          "fraction": [
+            0.0,
+            0.046153846153846156
+          ]
+        }
+      }
+    },
+    "ink": {
+      "n": 40,
+      "consensus": {
+        "PHOTO_FRONT": 40,
+        "BACK_WITH_WRITING_OR_STAMP": 0,
+        "BACK_BLANK": 0,
+        "MOUNT_OR_CARD": 0,
+        "DOCUMENT": 0,
+        "OTHER": 0,
+        "UNSURE": 0
+      },
+      "agreement": 40,
+      "disagreements": 0,
+      "unresolved": 0,
+      "bounds": {
+        "hits": [
+          0,
+          0
+        ],
+        "secure_backs": [
+          0,
+          0
+        ]
+      },
+      "hits": 0,
+      "secure_backs": 0,
+      "abstentions": {
+        "first": 0,
+        "second": 0
+      },
+      "yield": 0.0,
+      "secure_back_yield": 0.0,
+      "yield_bounds": {
+        "hits": [
+          0.0,
+          0.0
+        ],
+        "secure_backs": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "blind": {
+      "n": 40,
+      "consensus": {
+        "PHOTO_FRONT": 40,
+        "BACK_WITH_WRITING_OR_STAMP": 0,
+        "BACK_BLANK": 0,
+        "MOUNT_OR_CARD": 0,
+        "DOCUMENT": 0,
+        "OTHER": 0,
+        "UNSURE": 0
+      },
+      "agreement": 40,
+      "disagreements": 0,
+      "unresolved": 0,
+      "bounds": {
+        "hits": [
+          0,
+          0
+        ],
+        "secure_backs": [
+          0,
+          0
+        ]
+      },
+      "hits": 0,
+      "secure_backs": 0,
+      "abstentions": {
+        "first": 0,
+        "second": 0
+      },
+      "yield": 0.0,
+      "secure_back_yield": 0.0,
+      "yield_bounds": {
+        "hits": [
+          0.0,
+          0.0
+        ],
+        "secure_backs": [
+          0.0,
+          0.0
+        ]
+      },
+      "intervals": {
+        "hits": {
+          "population": 321,
+          "count": [
+            0,
+            26
+          ],
+          "fraction": [
+            0.0,
+            0.08099688473520249
+          ]
+        },
+        "secure_backs": {
+          "population": 321,
+          "count": [
+            0,
+            26
+          ],
+          "fraction": [
+            0.0,
+            0.08099688473520249
+          ]
+        }
+      }
+    }
+  },
+  "comparisons": {
+    "suffix": {
+      "n": 40,
+      "candidate_hits": 0,
+      "blind_hits": 0,
+      "shared": 5,
+      "shared_hits": 0,
+      "shared_unresolved": 0,
+      "candidate_only_hits": 0,
+      "blind_only_hits": 0,
+      "candidate_only_unresolved": 0,
+      "blind_only_unresolved": 0,
+      "gain": 0,
+      "gain_fraction": 0.0,
+      "bounds": [
+        0,
+        0
+      ],
+      "decision": "REJECT"
+    },
+    "ink": {
+      "n": 40,
+      "candidate_hits": 0,
+      "blind_hits": 0,
+      "shared": 5,
+      "shared_hits": 0,
+      "shared_unresolved": 0,
+      "candidate_only_hits": 0,
+      "blind_only_hits": 0,
+      "candidate_only_unresolved": 0,
+      "blind_only_unresolved": 0,
+      "gain": 0,
+      "gain_fraction": 0.0,
+      "bounds": [
+        0,
+        0
+      ],
+      "decision": "REJECT"
+    }
+  },
+  "propose_blind_documentary_year": false
+}
