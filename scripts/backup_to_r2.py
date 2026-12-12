@@ -1,35 +1,15 @@
 #!/usr/bin/env python3
-"""
-Backup critical data files to Cloudflare R2.
+"""Legacy daily snapshots. Choose --dry-run, --upload-only or --prune.
 
-Uploads identities.json, photo_index.json, embeddings.npy, date_labels.json,
-and photo_locations.json to r2://rhodesli-photos/backups/YYYY-MM-DD/.
-
-Prunes backups older than 30 days (keeps max 30 snapshots).
-
-Usage:
-    # Preview what would be uploaded (default)
-    python scripts/backup_to_r2.py --dry-run
-
-    # Actually upload
-    python scripts/backup_to_r2.py
-
-    # Custom data directory (e.g., Railway volume)
-    python scripts/backup_to_r2.py --data-dir /data
-
-Required environment variables:
-    R2_ACCOUNT_ID        - Cloudflare account ID
-    R2_ACCESS_KEY_ID     - R2 API token access key
-    R2_SECRET_ACCESS_KEY - R2 API token secret
-    R2_BUCKET_NAME       - Name of the R2 bucket
-
-Optional:
-    DATA_DIR             - Path to data directory (default: data/)
+--prune uploads and verifies a fresh daily set before expiring old daily keys.
+Use backup_volume_to_r2.py for multiple snapshots on the same UTC day.
 """
 
 import argparse
+import hashlib
 import os
 import sys
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -37,14 +17,11 @@ from pathlib import Path
 project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(project_root))
 
-# Files to back up (relative to data directory)
-BACKUP_FILES = [
-    "identities.json",
-    "photo_index.json",
-    "embeddings.npy",
-    "date_labels.json",
-    "photo_locations.json",
-]
+from scripts import backup_volume_to_r2 as volume
+
+BACKUP_FILES = volume.BACKUP_FILES
+# Bind the two legacy helper calls to one upload in this execution context.
+_pending_upload = ContextVar("daily_upload", default=None)
 
 MAX_BACKUP_AGE_DAYS = 30
 
@@ -90,46 +67,53 @@ def get_bucket_name():
     return bucket_name
 
 
-def backup_files(client, bucket: str, data_dir: Path, dry_run: bool) -> tuple[int, int]:
-    """
-    Upload data files to R2 under backups/YYYY-MM-DD/.
-
-    Returns (success_count, skip_count).
-    """
+def backup_files(client, bucket: str, data_dir: Path, dry_run: bool = True) -> tuple[int, int]:
+    """Validate the entire input before any PUT. Never replace a daily object."""
+    _pending_upload.set(None)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    prefix = f"backups/{today}"
+    names = [name for _, name in volume.get_files_to_backup(data_dir)]
+    skipped = len(BACKUP_FILES) - len(names)
+    for name in BACKUP_FILES:
+        if name not in names:
+            print(f"  WARNING: {name} missing")
+    if not names:
+        return 0, skipped
+    with volume._source_directory(data_dir) as directory:
+        contents = {name: volume._read_input(directory, name) for name in names}
+    if dry_run:
+        for name in names:
+            print(f"  Would upload {name}")
+        return len(names), skipped
+    if not {"identities.json", "photo_index.json"} <= set(names):
+        raise ValueError("Both registries are required")
+    if volume._listed_keys(client, bucket, today):
+        raise ValueError("Daily backup already exists")
+    entries = {name: volume.file_integrity(data) for name, data in contents.items()}
+    manifest = volume.volume_manifest(today, entries)
+    for name, data in contents.items():
+        response = client.put_object(
+            Bucket=bucket,
+            Key=volume.get_backup_key(today, name),
+            Body=data,
+            IfNoneMatch="*",
+            Metadata={volume.MANIFEST_KEY: manifest},
+        )
+        volume._check_response(response)
+    if not skipped:
+        _pending_upload.set((client, bucket, today, entries))
+    return len(names), skipped
 
-    success = 0
-    skipped = 0
 
-    for filename in BACKUP_FILES:
-        filepath = data_dir / filename
-        if not filepath.exists():
-            print(f"  WARNING: {filename} not found in {data_dir}, skipping")
-            skipped += 1
-            continue
-
-        r2_key = f"{prefix}/{filename}"
-        size_kb = filepath.stat().st_size / 1024
-
-        if dry_run:
-            print(f"  [DRY-RUN] Would upload: {filename} ({size_kb:.1f} KB) -> {r2_key}")
-            success += 1
-            continue
-
-        try:
-            with open(filepath, "rb") as f:
-                client.put_object(
-                    Bucket=bucket,
-                    Key=r2_key,
-                    Body=f,
-                )
-            print(f"  Uploaded: {filename} ({size_kb:.1f} KB) -> {r2_key}")
-            success += 1
-        except Exception as e:
-            print(f"  ERROR uploading {filename}: {e}")
-
-    return success, skipped
+def _verify_upload(client, bucket):
+    proof = _pending_upload.get()
+    _pending_upload.set(None)
+    if not proof or proof[0] is not client or proof[1] != bucket:
+        raise ValueError("A new complete daily upload is required")
+    _, _, day, entries = proof
+    volume._verify_generation(client, bucket, day, entries, volume._StorageTimes())
+    manifest = volume.volume_manifest(day, entries)
+    volume.print_verified_receipt({"generation": day, "manifest_sha256": hashlib.sha256(manifest.encode()).hexdigest()})
+    return day
 
 
 def list_backup_dates(client, bucket: str) -> list[str]:
@@ -142,105 +126,79 @@ def list_backup_dates(client, bucket: str) -> list[str]:
     paginator = client.get_paginator("list_objects_v2")
 
     for page in paginator.paginate(Bucket=bucket, Prefix="backups/", Delimiter="/"):
+        volume._check_response(page)
         for prefix_info in page.get("CommonPrefixes", []):
             # prefix_info["Prefix"] is like "backups/2026-03-07/"
             prefix = prefix_info["Prefix"]
             parts = prefix.strip("/").split("/")
-            if len(parts) == 2:
+            if len(parts) == 2 and prefix == f"backups/{parts[1]}/":
                 dates.add(parts[1])
 
     return sorted(dates)
 
 
-def prune_old_backups(client, bucket: str, dry_run: bool) -> int:
-    """
-    Delete backups older than MAX_BACKUP_AGE_DAYS.
-
-    Returns count of dates pruned.
-    """
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=MAX_BACKUP_AGE_DAYS)).strftime("%Y-%m-%d")
-    dates = list_backup_dates(client, bucket)
-    pruned = 0
-
-    for date_str in dates:
-        if date_str < cutoff:
-            if dry_run:
-                print(f"  [DRY-RUN] Would prune backup: {date_str}")
-                pruned += 1
-                continue
-
-            # List all objects under this date prefix
-            prefix = f"backups/{date_str}/"
-            paginator = client.get_paginator("list_objects_v2")
-            objects_to_delete = []
-
-            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
-                for obj in page.get("Contents", []):
-                    objects_to_delete.append({"Key": obj["Key"]})
-
-            if objects_to_delete:
-                # Delete in batches of 1000 (S3/R2 limit)
-                for i in range(0, len(objects_to_delete), 1000):
-                    batch = objects_to_delete[i : i + 1000]
-                    client.delete_objects(
-                        Bucket=bucket,
-                        Delete={"Objects": batch},
-                    )
-                print(f"  Pruned backup: {date_str} ({len(objects_to_delete)} files)")
-                pruned += 1
-
-    return pruned
+def prune_old_backups(client, bucket: str, dry_run: bool = True) -> int:
+    """Explicit retention requires a complete read-back of this invocation's upload."""
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=MAX_BACKUP_AGE_DAYS)).strftime("%Y-%m-%d")
+    expired = [
+        d for d in list_backup_dates(client, bucket) if len(d) == 10 and volume.valid_generation(d) and d < cutoff
+    ]
+    if dry_run:
+        for day in expired:
+            print(f"  Would prune {day}")
+        return len(expired)
+    if not expired and not _pending_upload.get():
+        return 0
+    replacement = _verify_upload(client, bucket)
+    if replacement != now.strftime("%Y-%m-%d"):
+        raise ValueError("Daily backup date changed during upload")
+    plan = []
+    for day in expired:
+        keys = []
+        prefix = f"backups/{day}/"
+        allowed = {prefix + name for name in BACKUP_FILES}
+        for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+            volume._check_response(page)
+            for obj in page.get("Contents", []):
+                key = obj["Key"]
+                if key not in allowed:
+                    raise ValueError("Unexpected daily backup key")
+                allowed.remove(key)
+                keys.append({"Key": key})
+        if not keys:
+            raise ValueError("Missing daily backup objects")
+        plan.append(keys)
+    for keys in plan:
+        volume._check_response(client.delete_objects(Bucket=bucket, Delete={"Objects": keys}))
+    return len(expired)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Backup critical data files to Cloudflare R2")
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="Preview what would be uploaded without making changes",
-    )
-    parser.add_argument(
-        "--data-dir",
-        type=str,
-        default=None,
-        help="Path to data directory (default: DATA_DIR env var or data/)",
-    )
-
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--upload-only", action="store_true")
+    mode.add_argument("--prune", action="store_true", help="Upload, verify, then prune expired daily sets")
+    parser.add_argument("--data-dir", type=Path, default=Path(os.getenv("DATA_DIR", "data/")))
+    _pending_upload.set(None)
     args = parser.parse_args()
-    dry_run = args.dry_run
-
-    # Resolve data directory
-    data_dir_str = args.data_dir or os.getenv("DATA_DIR", "data/")
-    data_dir = Path(data_dir_str)
-    if not data_dir.is_absolute():
-        data_dir = project_root / data_dir
-
-    print(f"Data directory: {data_dir}")
-    print(f"Mode: {'DRY-RUN' if dry_run else 'EXECUTE'}")
-    print()
-
+    root = project_root / args.data_dir
     try:
-        bucket = get_bucket_name()
-        client = get_r2_client()
-    except EnvironmentError as e:
-        print(f"ERROR: {e}")
-        sys.exit(1)
-
-    # Backup
-    print("Backing up files...")
-    success, skipped = backup_files(client, bucket, data_dir, dry_run)
-    print(f"\nBackup: {success} uploaded, {skipped} skipped")
-
-    # Prune
-    print("\nChecking for old backups to prune...")
-    pruned = prune_old_backups(client, bucket, dry_run)
-    if pruned:
-        print(f"Pruned {pruned} old backup(s)")
-    else:
-        print("No old backups to prune")
-
-    print("\nDone.")
+        if len(volume.get_files_to_backup(root)) != len(BACKUP_FILES):
+            raise ValueError("Incomplete daily backup input")
+        bucket = client = None
+        if not args.dry_run:
+            bucket, client = get_bucket_name(), get_r2_client()
+        count, skipped = backup_files(client, bucket, root, args.dry_run)
+        if skipped or count != len(BACKUP_FILES):
+            raise ValueError("Incomplete daily backup")
+        if args.prune:
+            prune_old_backups(client, bucket, dry_run=False)
+        elif args.upload_only:
+            _verify_upload(client, bucket)
+    except Exception as exc:
+        sys.exit(f"Daily backup failed ({type(exc).__name__})")
 
 
 if __name__ == "__main__":

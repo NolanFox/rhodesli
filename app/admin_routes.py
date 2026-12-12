@@ -1331,7 +1331,7 @@ def post(job_id: str, sess=None, request=None):
                             json_photo_reg = PhotoRegistry.load(_main_mod.data_path / "photo_index.json")
 
                             photo_items = [dict(v, photo_id=k) for k, v in json_photo_reg._photos.items()]
-                            shadow_write_photos_batch(photo_items)
+                            photos_written = shadow_write_photos_batch(photo_items, strict=True)
 
                             face_items = [
                                 {"photo_id": k, "face_ids": list(v.get("face_ids", []))}
@@ -1340,10 +1340,10 @@ def post(job_id: str, sess=None, request=None):
                             shadow_write_photo_faces_batch(face_items)
 
                             id_items = [dict(v, identity_id=k) for k, v in json_registry._identities.items()]
-                            shadow_write_identities_batch(id_items)
+                            identities_written = shadow_write_identities_batch(id_items)
 
                             _bg_logging.getLogger("core.ingest_inbox").info(
-                                f"Synced {len(photo_items)} photos + {len(id_items)} identities "
+                                f"Synced {photos_written} photos + {identities_written} identities "
                                 f"to Supabase for approved job {job_id}"
                             )
                         except Exception as sync_err:
@@ -1751,7 +1751,7 @@ async def post(request, sess=None):
                                 json_reg = IdentityRegistry.load(_main_mod.data_path / "identities.json")
                                 json_photo = PhotoRegistry.load(_main_mod.data_path / "photo_index.json")
                                 p_items = [dict(v, photo_id=k) for k, v in json_photo._photos.items()]
-                                shadow_write_photos_batch(p_items)
+                                shadow_write_photos_batch(p_items, strict=True)
                                 f_items = [
                                     {"photo_id": k, "face_ids": list(v.get("face_ids", []))}
                                     for k, v in json_photo._photos.items()

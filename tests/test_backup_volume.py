@@ -237,6 +237,7 @@ class TestPruning:
         paginate.side_effect = lambda **kwargs: [client.list_objects_v2(**kwargs)]
         with patch.object(legacy, "datetime") as clock:
             clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=legacy.MAX_BACKUP_AGE_DAYS + 2)
+            assert legacy.backup_files(client, "test-bucket", data_dir, dry_run=False) == (5, 0)
             assert legacy.prune_old_backups(client, "test-bucket", dry_run=False) == 1
 
         assert [call.kwargs["Prefix"] for call in paginate.call_args_list] == ["backups/", "backups/2000-01-01/"]

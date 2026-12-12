@@ -174,6 +174,7 @@ def test_distinct_at_same_microsecond_and_disjoint_from_legacy(bucket, tmp_path,
 
     # Exercise the legacy writer itself. Even its broad retention scan cannot see the new root.
     other = MagicMock()
+    other.list_objects_v2.return_value = {"Contents": []}
     monkeypatch.setattr(legacy, "datetime", Clock)
     assert legacy.backup_files(other, "synthetic", tmp_path, dry_run=False) == (len(backup.BACKUP_FILES), 0)
     legacy_keys = {call.kwargs["Key"] for call in other.put_object.call_args_list}
@@ -335,7 +336,8 @@ def test_prune_only_after_every_get_and_use_full_timestamp(bucket, tmp_path):
 
 def test_no_blind_live_prune_and_no_dry_run_writes(bucket, tmp_path):
     bucket.seed(OLD)
-    bucket.seed(RECENT)  # Keep one prior generation on bare listings.
+    bucket.seed(BOUNDARY)
+    bucket.seed(RECENT)  # Keep two prior generations on bare listings.
     with pytest.raises(ValueError):
         backup.prune_old_backups(bucket, "synthetic", dry_run=False)
     result = backup.run_backup(True, tmp_path)

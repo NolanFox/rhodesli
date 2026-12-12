@@ -1,13 +1,12 @@
 """
 Sync routes extracted from app/main.py.
 
-All /api/sync/* routes plus sync-exclusive helpers (_check_sync_token, _prune_bak_files).
+All /api/sync/* routes plus sync-exclusive helpers (_check_sync_token).
 """
 
 import json
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fasthtml.common import *
 from starlette.responses import FileResponse
@@ -355,8 +354,8 @@ async def post(request):
     if denied:
         return denied
 
-    import shutil
     import time
+    from scripts.local_backup_history import save_local_copy, warn_backup_space
 
     data_path = _main_mod.data_path
     body = await request.json()
@@ -370,6 +369,7 @@ async def post(request):
 
     results = {}
     ts = int(time.time())
+    backup_stamp = time.time_ns()
 
     # Push identities.json
     if body.get("identities"):
@@ -379,10 +379,10 @@ async def post(request):
             return Response("identities must be a JSON object", status_code=400)
 
         fpath = data_path / "identities.json"
-        backup_path = data_path / f"identities.json.bak.{ts}"
+        backup_path = data_path / f"identities.json.bak.{backup_stamp}"
 
         if fpath.exists():
-            shutil.copy2(fpath, backup_path)
+            save_local_copy(fpath, backup_path)
 
         with open(fpath, "w") as f:
             json.dump(identities_data, f, indent=2)
@@ -402,10 +402,10 @@ async def post(request):
             return Response("photo_index must be a JSON object", status_code=400)
 
         fpath = data_path / "photo_index.json"
-        backup_path = data_path / f"photo_index.json.bak.{ts}"
+        backup_path = data_path / f"photo_index.json.bak.{backup_stamp}"
 
         if fpath.exists():
-            shutil.copy2(fpath, backup_path)
+            save_local_copy(fpath, backup_path)
 
         with open(fpath, "w") as f:
             json.dump(photo_data, f, indent=2)
@@ -424,10 +424,10 @@ async def post(request):
             return Response("annotations must be a JSON object", status_code=400)
 
         fpath = data_path / "annotations.json"
-        backup_path = data_path / f"annotations.json.bak.{ts}"
+        backup_path = data_path / f"annotations.json.bak.{backup_stamp}"
 
         if fpath.exists():
-            shutil.copy2(fpath, backup_path)
+            save_local_copy(fpath, backup_path)
 
         with open(fpath, "w") as f:
             json.dump(ann_data, f, indent=2, ensure_ascii=False)
@@ -446,10 +446,10 @@ async def post(request):
             return Response("photo_locations must be a JSON object", status_code=400)
 
         fpath = data_path / "photo_locations.json"
-        backup_path = data_path / f"photo_locations.json.bak.{ts}"
+        backup_path = data_path / f"photo_locations.json.bak.{backup_stamp}"
 
         if fpath.exists():
-            shutil.copy2(fpath, backup_path)
+            save_local_copy(fpath, backup_path)
 
         with open(fpath, "w") as f:
             json.dump(loc_data, f, indent=2)
@@ -468,10 +468,10 @@ async def post(request):
             return Response("date_labels must be a JSON object", status_code=400)
 
         fpath = data_path / "date_labels.json"
-        backup_path = data_path / f"date_labels.json.bak.{ts}"
+        backup_path = data_path / f"date_labels.json.bak.{backup_stamp}"
 
         if fpath.exists():
-            shutil.copy2(fpath, backup_path)
+            save_local_copy(fpath, backup_path)
 
         with open(fpath, "w") as f:
             json.dump(dl_data, f, indent=2)
@@ -507,7 +507,7 @@ async def post(request):
             photos = pi_data.get("photos", {})
             if isinstance(photos, dict):
                 items = [dict(v, photo_id=k) for k, v in photos.items()]
-                written = shadow_write_photos_batch(items)
+                written = shadow_write_photos_batch(items, strict=True)
                 supabase_results["photos_synced"] = written
 
                 # Session 105b: Write photo_faces alongside photos
@@ -533,32 +533,10 @@ async def post(request):
     # Invalidate ALL in-memory caches so subsequent requests see the new data
     _main_mod._invalidate_all_caches()
 
-    # Prune old .bak files to prevent unbounded disk growth (AD-162).
-    # Keep at most 3 of each type (identities, photo_index, annotations).
-    _prune_bak_files(data_path)
+    warn_backup_space(data_path)
 
     results["supabase"] = supabase_results
     return {"status": "ok", "results": results, "timestamp": ts}
-
-
-def _prune_bak_files(directory: Path, max_keep: int = 3):
-    """Remove old .bak.{timestamp} files, keeping only the most recent max_keep of each type."""
-    from collections import defaultdict
-
-    bak_files = defaultdict(list)
-    for f in directory.iterdir():
-        if ".bak." in f.name and f.is_file():
-            # Group by base name (e.g., "identities.json" from "identities.json.bak.123")
-            base = f.name.split(".bak.")[0]
-            bak_files[base].append(f)
-    for base, files in bak_files.items():
-        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for old_file in files[max_keep:]:
-            try:
-                old_file.unlink()
-                logging.info(f"Pruned old backup: {old_file.name}")
-            except OSError:
-                pass
 
 
 @rt("/api/sync/resync-supabase")
@@ -579,7 +557,7 @@ async def post(request, sess):
         from datetime import datetime, timezone
         from core.registry import IdentityRegistry, IdentityState
         from core.photo_registry import PhotoRegistry
-        from app.supabase_data import shadow_write_photos_batch, shadow_write_identities_batch
+        from app.supabase_data import PhotoImportConflict, shadow_write_photos_batch, shadow_write_identities_batch
 
         data_path = _main_mod.data_path
         json_registry = IdentityRegistry.load(data_path / "identities.json")
@@ -626,7 +604,14 @@ async def post(request, sess):
             logging.info(f"Created {orphan_count} INBOX identities for orphan faces")
 
         photo_items = [dict(v, photo_id=k) for k, v in json_photo_reg._photos.items()]
-        shadow_write_photos_batch(photo_items)
+        try:
+            photos_written = shadow_write_photos_batch(photo_items, strict=True)
+        except PhotoImportConflict:
+            _main_mod._invalidate_all_caches()
+            return {
+                "status": "conflict", "error": "Documented photo date changed. Refresh the mirror before resync.",
+                "photos_synced": 0, "identities_synced": 0, "photo_faces_synced": 0,
+            }
 
         # Session 105b: Write photo_faces alongside photos
         from app.supabase_data import shadow_write_photo_faces_batch
@@ -637,7 +622,7 @@ async def post(request, sess):
         faces_written = shadow_write_photo_faces_batch(face_items)
 
         id_items = [dict(v, identity_id=k) for k, v in json_registry._identities.items()]
-        shadow_write_identities_batch(id_items)
+        identities_written = shadow_write_identities_batch(id_items)
 
         # Invalidate ALL caches — _photo_cache reads upload_date from JSON,
         # so we must clear it to force rebuild with backfilled dates.
@@ -646,8 +631,8 @@ async def post(request, sess):
 
         return {
             "status": "ok",
-            "photos_synced": len(photo_items),
-            "identities_synced": len(id_items),
+            "photos_synced": photos_written,
+            "identities_synced": identities_written,
             "photo_faces_synced": faces_written,
             "upload_date_backfilled": backfill_count,
             "orphan_faces_repaired": orphan_count,
@@ -767,7 +752,7 @@ async def post(request, sess):
             if missing_photos:
                 all_photos = pi_data.get("photos", {})
                 items = [dict(v, photo_id=k) for k, v in all_photos.items() if k in set(missing_photos)]
-                photo_written = shadow_write_photos_batch(items)
+                photo_written = shadow_write_photos_batch(items, strict=True)
                 face_items = [
                     {"photo_id": k, "face_ids": list(v.get("face_ids", []))}
                     for k, v in all_photos.items()

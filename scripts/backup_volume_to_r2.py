@@ -59,7 +59,7 @@ BACKUP_FILES = [
     "photo_locations.json",
 ]
 
-# The legacy uploader prunes *every* old prefix under backups/, even non-dates.
+# Legacy daily sets and immutable generations use separate roots.
 BACKUP_PREFIX = "backups"
 VOLUME_BACKUP_PREFIX = "volume-backups"
 _GENERATION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{12}Z-[0-9a-f]{12})?")
@@ -311,6 +311,10 @@ def prune_old_backups(
         if not generation or not valid_generation(generation) or "T" not in generation or not entries:
             raise ValueError("Refusing to prune without a new generation and its local hashes")
         _verify_generation(client, bucket, generation, entries, times)
+        manifest = volume_manifest(generation, entries)
+        print_verified_receipt({
+            "generation": generation, "manifest_sha256": hashlib.sha256(manifest.encode()).hexdigest()
+        })
         if on_verified is not None:
             on_verified()
     dates = _backup_dates(client, bucket, times)
@@ -355,11 +359,11 @@ def prune_old_backups(
         logger.warning("Skipping retention due to conflicting writer clocks")
         return 0
     if not times.required:
-        # A bare listing cannot establish age across machines. Always keep
-        # the latest prior generation even when the new writer is far ahead.
-        previous = [date for date in dates if "T" in date and date != generation]
-        if previous:
-            protected.add(max(previous))
+        # A clock jump can make every external write appear expired. Don't
+        # expire any timestamped set without two other unexpired generations.
+        previous = {date for date in dates if "T" in date and date != generation}
+        if len(previous.difference(plan)) < 2:
+            protected.update(previous)
     plan = {date: keys for date, keys in plan.items() if date not in protected}
 
     for completed, (date_str, keys) in enumerate(plan.items()):
@@ -488,7 +492,6 @@ def _upload_snapshot(client, contents, entries, manifest, result, dry_run, uploa
 
     def record_digest():
         result["manifest_sha256"] = hashlib.sha256(manifest.encode()).hexdigest()
-        print_verified_receipt(result)
 
     try:
         if upload_only:
@@ -496,6 +499,7 @@ def _upload_snapshot(client, contents, entries, manifest, result, dry_run, uploa
                 _verify_generation(client, R2_BUCKET_NAME, generation, entries, _StorageTimes())
                 print(f"  Backup complete: {result['uploaded']} file(s) verified")
                 record_digest()
+                print_verified_receipt(result)
             return result
         result["pruned"] = prune_old_backups(
             client,

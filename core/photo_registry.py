@@ -38,12 +38,15 @@ def validate_photo_entry(photo_id: str, entry: dict) -> None:
         raise ValueError(f"Photo {photo_id} missing required fields: {missing}")
 
 
-def _registry_rows(client, table: str, columns: str, key: str):
+def _registry_rows(client, table: str, columns: str, key: str, *, ids=None):
     """Read through an empty page, even when the server caps the requested range."""
     after = None
     seen = set()
     for _ in range(10_000):
-        query = client.table(table).select(columns).order(key)
+        query = client.table(table).select(columns)
+        if ids is not None:
+            query = query.in_(key, ids)
+        query = query.order(key)
         if after is not None:
             query = query.gt(key, after)
         rows = query.range(0, 999).execute().data
@@ -55,6 +58,8 @@ def _registry_rows(client, table: str, columns: str, key: str):
             current = row.get(key) if isinstance(row, dict) else None
             if not isinstance(current, str) or not current or current in seen:
                 raise ValueError(f"Incomplete or repeated {table} page")
+            if ids is not None and current not in ids:
+                raise ConnectionError(f"Unexpected {table} row")
             seen.add(current)
             after = current
             yield row
@@ -72,6 +77,7 @@ class PhotoRegistry:
 
     def __init__(self):
         self._photos: dict[str, dict] = {}
+        self._legacy_missing_collection: set[str] = set()
         self._face_to_photo: dict[str, str] = {}
         self.photo_dates_unavailable = False  # Transient, never persisted in the photo index.
         self._explicit_date_edits: dict[str, set[str]] = {}
@@ -388,13 +394,18 @@ class PhotoRegistry:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Validate all entries before writing
-        for photo_id, photo_data in self._photos.items():
+        # Preserve the reader's empty default until serialization. Only legacy
+        # loaded rows qualify for the same fallback as register_photo.
+        photos = self._photos.copy()
+        for pid in self._legacy_missing_collection:
+            if pid in photos and not photos[pid].get("collection"):
+                photos[pid] = {**photos[pid], "collection": photos[pid].get("source") or "Uncategorized"}
+        for photo_id, photo_data in photos.items():
             validate_photo_entry(photo_id, photo_data)
 
         # Convert sets to lists for JSON serialization, preserve metadata
         photos_serializable = {}
-        for photo_id, photo_data in self._photos.items():
+        for photo_id, photo_data in photos.items():
             entry = {
                 "path": photo_data["path"],
                 "face_ids": sorted(photo_data["face_ids"]),  # sorted for determinism
@@ -564,6 +575,8 @@ class PhotoRegistry:
                     "collection": photo_data.get("collection", ""),
                     "source_url": photo_data.get("source_url", ""),
                 }
+                if not entry["collection"]:
+                    registry._legacy_missing_collection.add(photo_id)
                 # Restore all extra metadata fields (BE-012)
                 for key, value in photo_data.items():
                     if key not in ("path", "face_ids", "source", "collection", "source_url"):

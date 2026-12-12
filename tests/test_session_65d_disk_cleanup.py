@@ -112,11 +112,11 @@ class TestStartupDiskCleanup:
 
 
 class TestPruneBakFiles:
-    """Test _prune_bak_files keeps only the most recent backups."""
+    """Test operator-only retention for numbered backups."""
 
     def test_prunes_old_bak_files(self, tmp_path):
         """Only the 3 most recent .bak files per type are kept."""
-        from app.sync_routes import _prune_bak_files
+        from scripts.local_backup_history import prune_local
 
         # Create 5 identities.json.bak files with different timestamps
         for i in range(5):
@@ -125,7 +125,9 @@ class TestPruneBakFiles:
             # Ensure distinct mtime
             os.utime(f, (1000 + i, 1000 + i))
 
-        _prune_bak_files(tmp_path, max_keep=3)
+        assert prune_local(tmp_path, "bak", 3) == 2
+        assert len(list(tmp_path.iterdir())) == 5
+        assert prune_local(tmp_path, "bak", 3, execute=True) == 2
 
         remaining = sorted(f.name for f in tmp_path.iterdir() if ".bak." in f.name)
         assert len(remaining) == 3
@@ -136,7 +138,7 @@ class TestPruneBakFiles:
 
     def test_prunes_per_base_name(self, tmp_path):
         """Different base names are tracked independently."""
-        from app.sync_routes import _prune_bak_files
+        from scripts.local_backup_history import prune_local
 
         for i in range(4):
             (tmp_path / f"identities.json.bak.{2000 + i}").write_text("{}")
@@ -145,7 +147,9 @@ class TestPruneBakFiles:
             (tmp_path / f"photo_index.json.bak.{3000 + i}").write_text("{}")
             os.utime(tmp_path / f"photo_index.json.bak.{3000 + i}", (3000 + i, 3000 + i))
 
-        _prune_bak_files(tmp_path, max_keep=2)
+        assert prune_local(tmp_path, "bak", 2) == 4
+        assert len(list(tmp_path.iterdir())) == 8
+        assert prune_local(tmp_path, "bak", 2, execute=True) == 4
 
         id_files = [f for f in tmp_path.iterdir() if f.name.startswith("identities")]
         pi_files = [f for f in tmp_path.iterdir() if f.name.startswith("photo_index")]
@@ -154,9 +158,9 @@ class TestPruneBakFiles:
 
     def test_no_files_is_noop(self, tmp_path):
         """No crash when directory has no .bak files."""
-        from app.sync_routes import _prune_bak_files
+        from scripts.local_backup_history import prune_local
 
-        _prune_bak_files(tmp_path, max_keep=3)
+        assert prune_local(tmp_path, "bak", 3, execute=True) == 0
         # Should not raise
 
 

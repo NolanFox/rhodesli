@@ -1336,12 +1336,11 @@ async def startup_event():
 
 
 def _startup_disk_cleanup(base_path: Path):
-    """Clean stale temp files and prune old backups at startup (AD-162).
+    """Clean stale temp files and report backup usage at startup (AD-162).
 
     Removes:
     - Staging directories older than 1 hour (incomplete uploads)
     - Stale .status.json and .log files in inbox/ older than 24 hours
-    - Old .bak files (keep most recent 3 per type)
     - .tmp files left from atomic writes
 
     Logs disk usage for monitoring.
@@ -1448,38 +1447,15 @@ def _startup_disk_cleanup(base_path: Path):
     # Clean .tmp files from atomic writes
     for item in list(base_path.iterdir()):
         try:
-            if item.suffix == ".tmp" and item.is_file():
+            if item.suffix == ".tmp" and ".bak." not in item.name and item.is_file():
                 item.unlink(missing_ok=True)
                 cleaned += 1
         except OSError:
             pass
 
-    # Prune old .bak files (keep 1 per type to save space)
-    from app.sync_routes import _prune_bak_files
+    from scripts.local_backup_history import warn_backup_space
 
-    _prune_bak_files(base_path, max_keep=1)
-
-    # Prune data/backups/ — the BIGGEST space consumer on the volume.
-    # These are full snapshot backups. Keep only the 2 most recent.
-    for dir_name in ("backups", "auto_backups", "cleanup_backups"):
-        bk_dir = base_path / dir_name
-        if bk_dir.exists():
-            try:
-                items = sorted(bk_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
-                keep = 2 if dir_name == "backups" else 3
-                for old in items[keep:]:
-                    try:
-                        if old.is_dir():
-                            import shutil
-
-                            shutil.rmtree(old, ignore_errors=True)
-                        else:
-                            old.unlink(missing_ok=True)
-                        cleaned += 1
-                    except OSError:
-                        pass
-            except OSError:
-                pass
+    warn_backup_space(base_path)
 
     # Clean stale upload job directories (older than 24 hours)
     uploads_dir = base_path / "uploads"
@@ -1497,7 +1473,7 @@ def _startup_disk_cleanup(base_path: Path):
     # Prune comparison_results.json lock files
     for item in list(base_path.iterdir()):
         try:
-            if item.suffix == ".lock" and item.is_file() and (now - item.stat().st_mtime) > 3600:
+            if item.suffix == ".lock" and ".bak." not in item.name and item.is_file() and (now - item.stat().st_mtime) > 3600:
                 item.unlink(missing_ok=True)
                 cleaned += 1
         except OSError:

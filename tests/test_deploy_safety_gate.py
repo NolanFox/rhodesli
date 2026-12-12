@@ -311,7 +311,7 @@ class TestAutoBackupVolume:
         result = _auto_backup_volume(mock_volume)
         assert result is None
 
-    def test_prunes_old_backups(self, mock_volume):
+    def test_preserves_old_backups_until_operator_prunes(self, mock_volume):
         from scripts.init_railway_volume import _auto_backup_volume
 
         _write_identities(mock_volume / "identities.json", confirmed=5)
@@ -320,7 +320,7 @@ class TestAutoBackupVolume:
         backup_root = mock_volume / "auto_backups"
         backup_root.mkdir()
         for i in range(12):
-            d = backup_root / f"2026010{i:02d}_120000"
+            d = backup_root / f"202601{i + 1:02d}_120000"
             d.mkdir()
             (d / "identities.json").write_text("{}")
 
@@ -328,8 +328,14 @@ class TestAutoBackupVolume:
 
         _auto_backup_volume(mock_volume)
 
-        # Should be pruned to at most 10 (including the new one)
-        assert len(list(backup_root.iterdir())) <= 10
+        assert len(list(backup_root.iterdir())) == 13
+        assert all((backup_root / f"202601{i + 1:02d}_120000" / "identities.json").read_text() == "{}" for i in range(12))
+        from scripts.local_backup_history import prune_local
+
+        assert prune_local(mock_volume, "auto_backups", 10) == 3
+        assert len(list(backup_root.iterdir())) == 13
+        assert prune_local(mock_volume, "auto_backups", 10, execute=True) == 3
+        assert len(list(backup_root.iterdir())) == 10
 
 
 class TestSyncEssentialFilesIntegration:

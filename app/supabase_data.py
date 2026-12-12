@@ -998,7 +998,7 @@ def shadow_write_identities_batch(identities_list: list[dict], strict: bool = Fa
 # =========================================================================
 
 
-# The photos table has no capture-date columns. Keep literal registry values
+# Some photos tables lack legacy capture columns. Keep literal registry values
 # separate from the estimate in the existing per-photo date_labels.data JSONB.
 _PHOTO_DATE_KEY = "_photo_date"
 _MAX_DATE_PAGES = 10_000  # Fail explicitly if even a changing server never signals EOF.
@@ -1255,24 +1255,50 @@ def _registry_photo_date_delta(registry, items):
     return projected, overlays, edits
 
 
+class PhotoImportConflict(ConnectionError):
+    """The mirror would displace a documented date before the first write."""
+
+
+def _legacy_capture_dates(client, updates):
+    from core.photo_dates import validated_photo_dates
+    from core.photo_registry import _registry_rows
+
+    # A wildcard works on schemas both with and without legacy date columns.
+    ids = [pid for pid, fields in updates.items() if "date_taken" in fields or "date_taken_source" in fields]
+    captures = {}
+    for start in range(0, len(ids), 100):
+        for row in _registry_rows(client, "photos", "*", "photo_id", ids=ids[start:start + 100]):
+            captures[row["photo_id"]] = validated_photo_dates(row)[0]
+    return captures
+
+
+def _guard_capture_import(pid, raw, before, proposed):
+    from core.photo_dates import DOCUMENTED, date_taken_kind, validated_photo_dates
+
+    # Match PhotoRegistry.load_from_postgres on both sides of the import.
+    visible = _merge_photo_dates(raw, validated_photo_dates(before)[0])
+    if date_taken_kind(visible.get("date_taken"), visible) == DOCUMENTED:
+        after = _merge_photo_dates(raw, validated_photo_dates(proposed)[0])
+        pair = ("date_taken", "date_taken_source")
+        if _date_group(visible, pair) != _date_group(after, pair):
+            raise PhotoImportConflict(f"Import conflicts with documented capture for {pid!r}")
+
+
 def _prepare_photo_dates(client, photos, date_edits=None, *, single_edit=False):
     if date_edits is None:
         updates = {p["photo_id"]: fields for p in photos if (fields := _photo_date_fields(p))}
         existing = _date_versions(client, updates)
+        legacy = {} if single_edit else _legacy_capture_dates(client, updates)
         date_edits = {}
         for pid, fields in updates.items():
             # Direct imports have no registry load. Guard them from this read onward.
             before = existing[pid][0].get(_PHOTO_DATE_KEY, {}) if pid in existing else {}
             if not isinstance(before, dict):
                 raise ValueError("Malformed capture provenance")
-            changes = _capture_changes(before, _merge_photo_dates(before, fields), before)
-            # A mirror has no evidence that its author saw the current review.
-            # A single explicit edit and registry edits have separate semantics.
+            proposed = _merge_photo_dates(before, fields)
+            changes = _capture_changes(before, proposed, before)
             if not single_edit and ("date_taken", "date_taken_source") in changes:
-                from core.photo_dates import DOCUMENTED, date_taken_kind
-
-                if date_taken_kind(before.get("date_taken"), before) == DOCUMENTED:
-                    raise ConnectionError(f"Import conflicts with documented capture for {pid!r}")
+                _guard_capture_import(pid, legacy.get(pid, {}), before, proposed)
             date_edits[pid] = changes
     else:
         existing = _date_versions(client, date_edits)

@@ -25,10 +25,10 @@ def _create_test_data_dir(tmp_path):
 
 
 class TestAutoBackupPruning:
-    """Verify that old backups are pruned BEFORE creating new ones."""
+    """Startup must retain history even when more than five sets exist."""
 
-    def test_prunes_before_creating_new_backup(self, tmp_path):
-        """Pruning should happen before new backup creation to prevent ENOSPC."""
+    def test_only_operator_prunes_after_creating_new_backup(self, tmp_path):
+        """All six previous copies survive until explicit operator retention."""
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
         from init_railway_volume import _auto_backup_volume
@@ -47,8 +47,16 @@ class TestAutoBackupPruning:
 
         assert result is not None
         remaining = sorted(d.name for d in backup_root.iterdir() if d.is_dir())
-        # Should keep last 4 old + 1 new = 5 total
-        assert len(remaining) <= 5
+        assert len(remaining) == 7
+        assert all((backup_root / f"2026010{i}_120000" / "identities.json").read_text() == "{}" for i in range(6))
+        from scripts.local_backup_history import prune_local
+
+        # The new two-member set is distinct from the one-member sets.
+        assert prune_local(data_dir, "auto_backups", 4) == 2
+        assert len(list(backup_root.iterdir())) == 7
+        assert prune_local(data_dir, "auto_backups", 4, execute=True) == 2
+        assert len(list(backup_root.iterdir())) == 5
+        assert Path(result).is_dir()
 
     def test_handles_disk_full_gracefully(self, tmp_path):
         """If disk is full, backup should fail gracefully, not crash."""

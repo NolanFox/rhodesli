@@ -170,8 +170,7 @@ def _auto_backup_volume(data_dir: Path) -> str | None:
     """Create a timestamped backup of all critical volume data files.
 
     Called before any sync operation to ensure recovery is always possible.
-    Keeps last 5 backups to prevent unbounded disk growth.
-    Prunes BEFORE creating new backup to avoid ENOSPC failures.
+    Retain every previous copy even when the new copy fails.
 
     Returns the backup directory path, or None if nothing to back up.
     """
@@ -184,17 +183,10 @@ def _auto_backup_volume(data_dir: Path) -> str | None:
         print("[init] WARNING: Cannot create backup directory, skipping backup")
         return None
 
-    # Prune old backups FIRST — keep last 5 (was 10, reduced to save space)
-    try:
-        existing = sorted([d for d in backup_root.iterdir() if d.is_dir()])
-        while len(existing) > 4:  # Keep 4 so new one makes 5
-            old = existing.pop(0)
-            shutil.rmtree(old)
-            print(f"[init] Pruned old backup: {old.name}")
-    except OSError as e:
-        print(f"[init] WARNING: Error pruning backups: {e}")
+    from scripts.local_backup_history import warn_backup_space
 
-    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    warn_backup_space(data_dir)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     backup_dir = backup_root / ts
 
     files_to_backup = [
@@ -213,8 +205,8 @@ def _auto_backup_volume(data_dir: Path) -> str | None:
         src = data_dir / filename
         if src.exists():
             try:
-                if not backup_dir.exists():
-                    backup_dir.mkdir(parents=True, exist_ok=True)
+                if not backed_up:
+                    backup_dir.mkdir()
                 shutil.copy2(src, backup_dir / filename)
                 backed_up += 1
             except OSError as e:
@@ -344,12 +336,14 @@ def _sync_essential_files(data_dir: Path) -> int:
     import hashlib
     import time
 
+    from scripts.local_backup_history import save_local_copy
+
     # Protection B: Auto-backup before any sync
     _auto_backup_volume(data_dir)
 
     updated = 0
     blocked = 0
-    ts = int(time.time())
+    ts = time.time_ns()
 
     all_sync_files = REQUIRED_DATA_FILES + OPTIONAL_SYNC_FILES
 
@@ -374,7 +368,7 @@ def _sync_essential_files(data_dir: Path) -> int:
 
         # Bundle differs from volume and is safe to overwrite
         backup = data_dir / f"{filename}.bak.{ts}"
-        shutil.copy2(volume_file, backup)
+        save_local_copy(volume_file, backup)
         shutil.copy2(bundle_file, volume_file)
         updated += 1
         print(f"[init] Updated {filename} from bundle (backup: {backup.name})")

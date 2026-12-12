@@ -6,6 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.test_rel3_valid import _snapshot
+from tests.test_backup_volume import _make_client
+
 
 # ---------------------------------------------------------------------------
 # Backup script tests
@@ -76,10 +79,10 @@ class TestBackupFiles:
         from scripts.backup_to_r2 import backup_files
 
         # Create test files
-        (tmp_path / "identities.json").write_text("{}")
-        (tmp_path / "photo_index.json").write_text("{}")
+        for name in ("identities.json", "photo_index.json"):
+            (tmp_path / name).write_bytes(_snapshot()[name])
 
-        client = MagicMock()
+        client = _make_client()
         success, skipped = backup_files(client, "bucket", tmp_path, dry_run=False)
 
         # Check put_object was called with correct keys
@@ -107,8 +110,8 @@ class TestBackupFiles:
     def test_dry_run_does_not_upload(self, tmp_path):
         from scripts.backup_to_r2 import backup_files
 
-        (tmp_path / "identities.json").write_text("{}")
-        (tmp_path / "embeddings.npy").write_bytes(b"\x00" * 100)
+        for name in ("identities.json", "embeddings.npy"):
+            (tmp_path / name).write_bytes(_snapshot()[name])
 
         client = MagicMock()
         success, skipped = backup_files(client, "bucket", tmp_path, dry_run=True)
@@ -120,9 +123,9 @@ class TestBackupFiles:
         from scripts.backup_to_r2 import BACKUP_FILES, backup_files
 
         for f in BACKUP_FILES:
-            (tmp_path / f).write_text("{}")
+            (tmp_path / f).write_bytes(_snapshot()[f])
 
-        client = MagicMock()
+        client = _make_client()
         success, skipped = backup_files(client, "bucket", tmp_path, dry_run=False)
 
         assert success == 5
@@ -167,53 +170,27 @@ class TestListBackupDates:
 class TestPruneOldBackups:
     """Tests for prune_old_backups()."""
 
-    def test_prunes_old_backups(self):
-        from scripts.backup_to_r2 import prune_old_backups
+    def test_prunes_old_backups(self, tmp_path):
+        from scripts.backup_to_r2 import backup_files, prune_old_backups
 
         old_date = (datetime.now(timezone.utc) - timedelta(days=35)).strftime("%Y-%m-%d")
         recent_date = (datetime.now(timezone.utc) - timedelta(days=5)).strftime("%Y-%m-%d")
 
-        client = MagicMock()
-        # Mock list_backup_dates via paginator
-        list_paginator = MagicMock()
-        list_paginator.paginate.return_value = [
-            {
-                "CommonPrefixes": [
-                    {"Prefix": f"backups/{old_date}/"},
-                    {"Prefix": f"backups/{recent_date}/"},
-                ]
-            }
-        ]
-
-        # Mock object listing for deletion
-        delete_paginator = MagicMock()
-        delete_paginator.paginate.return_value = [
-            {
-                "Contents": [
-                    {"Key": f"backups/{old_date}/identities.json"},
-                    {"Key": f"backups/{old_date}/photo_index.json"},
-                ]
-            }
-        ]
-
-        # First paginator call = list dates, second = list objects for deletion
-        client.get_paginator.return_value = list_paginator
-
-        # We need different paginators for different calls
-        call_count = [0]
-        original_paginate = None
-
-        def paginator_side_effect(*args, **kwargs):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return list_paginator
-            return delete_paginator
-
-        client.get_paginator.side_effect = paginator_side_effect
-
+        client = _make_client([old_date, recent_date])
+        for name, data in _snapshot().items():
+            (tmp_path / name).write_bytes(data)
+        client.get_paginator.return_value.paginate.side_effect = lambda **kw: [client.list_objects_v2(**kw)]
+        with pytest.raises(ValueError, match="new complete"):
+            prune_old_backups(client, "bucket", dry_run=False)
+        client.delete_objects.assert_not_called()
+        assert backup_files(client, "bucket", tmp_path, dry_run=False) == (5, 0)
         pruned = prune_old_backups(client, "bucket", dry_run=False)
         assert pruned == 1
         client.delete_objects.assert_called_once()
+        assert client.get_object.call_count == 5
+        assert client.delete_objects.call_args.kwargs["Delete"]["Objects"] == [
+            {"Key": f"backups/{old_date}/identities.json"}
+        ]
 
     def test_prune_dry_run_does_not_delete(self):
         from scripts.backup_to_r2 import prune_old_backups
