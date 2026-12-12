@@ -5,7 +5,6 @@ from urllib.parse import urlencode
 from fasthtml.common import A, Div, H1, H2, Img, Main, Nav, P, Title
 from starlette.responses import Response
 
-from core.photo_dates import resolve_photo_date
 from core.storage import get_photo_url
 
 
@@ -74,6 +73,7 @@ def _gallery(scope, page, tool):
 
 def estimate(scope, photo="", page=0, partial=False):
     from app import main
+    from app.components.photo_analysis import _print_date
 
     if partial:
         return _gallery(scope, page, "estimate")
@@ -88,14 +88,12 @@ def estimate(scope, photo="", page=0, partial=False):
         return Response(status_code=404)
     pid = scope.aliases.get(photo, photo)
     labels = main._load_date_labels() or {}
-    owners = scope.rows.get(pid, ())
-    label = labels.get(pid) or (labels.get(next(iter(owners))) if len(owners) == 1 else None)
-    date = resolve_photo_date(main._photo_cache[pid], label)
+    date, _ = _print_date(pid, main._photo_cache[pid], labels)
     return _page(
         scope,
         "Date evidence",
         _card(scope, pid, f"/photo/{pid}"),
-        H2(date.label, cls="font-serif text-2xl mt-4"),
+        H2(date.label.replace("-", "–") if date.is_estimate else date.label, cls="font-serif text-2xl mt-4"),
         P(date.source or "No documented date or estimate is available."),
         A("Choose another photo", href=_prefix(scope) + "/tools/estimate", cls="block py-4 text-amber-200"),
     )

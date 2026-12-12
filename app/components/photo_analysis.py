@@ -137,8 +137,21 @@ def _print_date(photo_id, photo, labels, *, allow_aliases=True):
     if photo is None:
         label = _date_fields(labels.get(photo_id))
         return resolve_photo_date(photo, label), label
-    pid = main.canonical_photo_id(photo_id) if allow_aliases and main._photo_id_aliases else photo_id
-    doc = _photo_date_documents(main._load_search_index(), [pid], None if allow_aliases else {})[pid]
+    from app.archive_scope import current_scope
+    from app.browse_routes import _visible_search
+
+    scope = current_scope()
+    if scope is not None and scope.mode != "open":
+        if not scope.photo(photo_id):
+            return resolve_photo_date(None, {}), {}
+        pid = scope.aliases.get(photo_id, photo_id)
+        docs = _visible_search(main._load_search_index(), scope)
+        rows = scope.rows
+    else:
+        pid = main.canonical_photo_id(photo_id) if allow_aliases and main._photo_id_aliases else photo_id
+        docs = main._load_search_index()
+        rows = None if allow_aliases else {}
+    doc = _photo_date_documents(docs, [pid], rows)[pid]
     return _indexed_photo_date(doc, photo, labels)
 
 

@@ -340,8 +340,9 @@ def _execute_unknown(intent_result: dict) -> dict[str, Any]:
 
 def execute_scoped_query(intent_result, scope, registry, photos, labels):
     """Use the same authorized snapshot as browse, including before applying a result cap."""
-    from app.browse_routes import visible_face_entries
-    from core.photo_dates import capture_year
+    from app import main
+    from app.browse_routes import _visible_search, visible_face_entries
+    from app.components.photo_analysis import _date_caption, _indexed_photo_date, _photo_date_documents
 
     if scope.mode != "scoped":
         raise ValueError("Scoped search requires a resolved archive")
@@ -365,7 +366,7 @@ def execute_scoped_query(intent_result, scope, registry, photos, labels):
             result_type="aggregate",
             items=[],
             query_summary="Archive statistics",
-            message=f"The archive contains {count} photos and {identities} people.",
+            message=f"The archive contains {_pl(count, 'photo')} and {_pl(identities, 'person', 'people')}.",
             counts={"photos": count, "identities": identities},
         )
 
@@ -388,7 +389,7 @@ def execute_scoped_query(intent_result, scope, registry, photos, labels):
             result_type="persons",
             items=items,
             query_summary=f'People matching "{name}"',
-            message=f"Found {len(items)} matching people",
+            message=f"Found {_pl(len(items), 'matching person', 'matching people')}",
         )
 
     filters = intent_result.get("filters", {})
@@ -403,17 +404,15 @@ def execute_scoped_query(intent_result, scope, registry, photos, labels):
     if "year_end" in filters:
         high = int(filters["year_end"])
     terms = [str(filters[key]).casefold() for key in ("location", "photo_type") if key in filters]
-    for pid, row in photos.items():
-        if not scope.photo(pid):
-            continue
+    docs = _visible_search(main._load_search_index(), scope)
+    indexed = _photo_date_documents(docs, (pid for pid in photos if scope.photo(pid)), scope.rows)
+    for pid, doc in indexed.items():
+        row = photos[pid]
         category = f"{row.get('source', '')} {row.get('collection', '')}".casefold()
         if any(term not in category for term in terms):
             continue
-        label = labels.get(pid)
-        owners = scope.rows.get(pid, ())
-        if not label and len(owners) == 1:
-            label = labels.get(next(iter(owners)))
-        year = capture_year(row, label)
+        date, evidence = _indexed_photo_date(doc, row, labels)
+        year = date.year
         if low is not None and (year is None or year < low):
             continue
         if high is not None and (year is None or year > high):
@@ -424,9 +423,11 @@ def execute_scoped_query(intent_result, scope, registry, photos, labels):
                 path=row.get("filename") or row.get("path", ""),
                 source=row.get("source", ""),
                 collection=row.get("collection", ""),
-                date_estimate=year,
+                date_label=_date_caption(date, evidence),
             )
         )
         if len(items) == 50:
             break
-    return dict(result_type="photos", items=items, query_summary="Photos", message=f"Found {len(items)} photos")
+    return dict(
+        result_type="photos", items=items, query_summary="Photos", message=f"Found {_pl(len(items), 'photo')}"
+    )
