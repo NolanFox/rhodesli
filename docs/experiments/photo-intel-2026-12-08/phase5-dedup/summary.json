@@ -1,0 +1,17 @@
+{
+  "indexed": 1110,
+  "decoded_total": 1260,
+  "synthetic": {
+    "n": 150,
+    "b0": 0,
+    "m1": 61,
+    "m2": 142
+  },
+  "b0_identical_pairs": 0,
+  "real_candidates": 5397,
+  "m2_flags_beyond_b0": 134,
+  "m1_flags_beyond_b0": 90,
+  "hard_negatives": 404,
+  "control_m2_flags": 0,
+  "control_m1_flags": 0
+}
