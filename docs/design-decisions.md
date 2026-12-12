@@ -293,3 +293,8 @@ The second independent suite found 20 failures in 87 checks before this change.
 All 87 passed locally after the corrections. Keyboard checks covered the narrow
 320-pixel view and desktop. Each 34-step journey also passed at 390 and 1440
 pixels using synthetic records and cached assets. No live accounts were used.
+
+For matching years, keep the whole observation with the most date detail.
+Search archive dates even without a matching model label. Compare uses the
+shared mobile menu and names each upload slot. Estimate moves keyboard focus
+to the first new photo. Sign-in retries keep the archive return path.

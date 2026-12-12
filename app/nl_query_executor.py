@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 from app.utils import _pl
-from core.photo_dates import resolve_photo_date
+from core.photo_dates import DOCUMENTED, resolve_photo_date
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +129,13 @@ def _execute_person_search(intent_result: dict, sb) -> dict[str, Any]:
     }
 
 
-def _date_candidates(sb, scalar_query):
-    """Keep scalar matches first, then consider estimates stored only in the label JSON."""
+def _date_candidates(sb, scalar_query, registry):
+    """Archive dates may disagree with the scalar year or have no label at all."""
+    for pid, metadata in registry._photos.items():
+        if metadata.get("date_taken") and resolve_photo_date(metadata, None).kind == DOCUMENTED:
+            yield {"photo_id": pid}
+
+
     yield from scalar_query.limit(100).execute().data or []
 
     # Null scalar rows can include unrelated years. Page in a stable order so the
@@ -169,16 +174,14 @@ def _matching_dates(sb, periods):
                 query = query.lte("best_year_estimate", high)
 
     dates = {}
-    registry = None
-    for row in _date_candidates(sb, query):
+    registry = main.load_photo_registry()
+    for row in _date_candidates(sb, query, registry):
         pid = row["photo_id"]
         label = _date_fields(row.get("data"))
         if row.get("best_year_estimate") is not None:
             label["best_year_estimate"] = row["best_year_estimate"]
         # The registry holds archive-entered dates under the original photo ID.
         # The photos table does not always have the optional date_taken columns.
-        if registry is None:
-            registry = main.load_photo_registry()
         date = resolve_photo_date(registry.get_metadata(pid), label)
         if date.year is None or any(
             (low is not None and date.year < low) or (high is not None and date.year > high) for low, high in periods

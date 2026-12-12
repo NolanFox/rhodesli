@@ -27,6 +27,7 @@ from core.config import PROCESSING_ENABLED
 from core.ui_safety import ensure_utf8_display
 from core import storage
 from app.rate_limit import check_rate_limit
+from app.components.nav import _archive_name
 
 # Import route decorator only (bound once, never reassigned)
 from app.main import rt
@@ -117,7 +118,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
     auto_compare_attrs = {}
     if pre_source_type and pre_source_id and pre_target_id:
         auto_compare_attrs = {
-            "hx_post": "/api/compare/execute",
+            "hx_post": f"{nav_prefix}/api/compare/execute",
             "hx_trigger": "load",
             "hx_target": "#compare-results-area",
             "hx_swap": "innerHTML",
@@ -419,7 +420,9 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
                 '<p class="text-slate-500 text-xs text-center">Computing comparisons...</p>' +
               '</div>';
 
-            htmx.ajax('POST', '/api/compare/execute', {
+            htmx.ajax('POST', """
+        + json.dumps(f"{nav_prefix}/api/compare/execute").replace("<", "\\u003c")
+        + """, {
                 target: '#compare-results-area',
                 swap: 'innerHTML',
                 values: {
@@ -464,6 +467,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
                         name="photo",
                         accept="image/jpeg,image/png",
                         cls="absolute inset-0 w-full h-full opacity-0 cursor-pointer",
+                        aria_label="Upload source photo",
                         data_testid="ws-upload-input",
                         onchange="var f=this.files[0];if(!f)return;if(!['image/jpeg','image/png'].includes(f.type)||f.size>10*1024*1024)return;this.closest('form').requestSubmit()",
                     ),
@@ -471,11 +475,11 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
                 ),
             ),
             Input(type="hidden", name="ws", value="1"),
-            action="/api/compare/upload",
+            action=f"{nav_prefix}/api/compare/upload",
             method="post",
             enctype="multipart/form-data",
             hx_encoding="multipart/form-data",
-            hx_post="/api/compare/upload",
+            hx_post=f"{nav_prefix}/api/compare/upload",
             hx_target="#ws-upload-result",
             hx_swap="innerHTML",
             hx_indicator="#ws-upload-spinner",
@@ -503,7 +507,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             type="text",
             name="q",
             placeholder="Search by name...",
-            hx_get="/api/compare/search-unified?types=person&slot=source",
+            hx_get=f"{nav_prefix}/api/compare/search-unified?types=person&slot=source",
             hx_trigger="keyup changed delay:300ms",
             hx_target="#source-person-results",
             hx_include="this",
@@ -523,7 +527,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             type="text",
             name="q",
             placeholder="Search photos by name or collection...",
-            hx_get="/api/compare/search-unified?types=photo&slot=source",
+            hx_get=f"{nav_prefix}/api/compare/search-unified?types=photo&slot=source",
             hx_trigger="keyup changed delay:300ms",
             hx_target="#source-photo-results",
             hx_include="this",
@@ -581,6 +585,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
                         name="photo",
                         accept="image/jpeg,image/png",
                         cls="absolute inset-0 w-full h-full opacity-0 cursor-pointer",
+                        aria_label="Upload target photo",
                         data_testid="ws-target-upload-input",
                         onchange="var f=this.files[0];if(!f)return;if(!['image/jpeg','image/png'].includes(f.type)||f.size>10*1024*1024)return;this.closest('form').requestSubmit()",
                     ),
@@ -589,11 +594,11 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             ),
             Input(type="hidden", name="ws", value="1"),
             Input(type="hidden", name="target_ws", value="1"),
-            action="/api/compare/upload",
+            action=f"{nav_prefix}/api/compare/upload",
             method="post",
             enctype="multipart/form-data",
             hx_encoding="multipart/form-data",
-            hx_post="/api/compare/upload",
+            hx_post=f"{nav_prefix}/api/compare/upload",
             hx_target="#ws-target-upload-result",
             hx_swap="innerHTML",
             hx_indicator="#ws-target-upload-spinner",
@@ -621,7 +626,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             name="q",
             id="target-search-input",
             placeholder="Search by name...",
-            hx_get="/api/compare/search-unified?types=person&slot=target",
+            hx_get=f"{nav_prefix}/api/compare/search-unified?types=person&slot=target",
             hx_trigger="keyup changed delay:300ms",
             hx_target="#target-person-results",
             hx_include="this",
@@ -640,7 +645,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
             type="text",
             name="q",
             placeholder="Search photos by name or collection...",
-            hx_get="/api/compare/search-unified?types=photo&slot=target",
+            hx_get=f"{nav_prefix}/api/compare/search-unified?types=photo&slot=target",
             hx_trigger="keyup changed delay:300ms",
             hx_target="#target-photo-results",
             hx_include="this",
@@ -698,7 +703,7 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
     compare_og = _main_mod.og_tags(
         "Compare Faces \u2014 Face Comparison Tool",
         "Find connections across photos using AI-powered face comparison",
-        canonical_url="/tools/compare",
+        canonical_url=f"{nav_prefix}/tools/compare",
         image_url=f"{_main_mod.SITE_URL}/static/crops/landing-hero.jpg",
     )
 
@@ -707,20 +712,16 @@ def get(face_id: str = "", photo_id: str = "", person_id: str = "", sess=None, r
         *compare_og,
         page_style,
         NotStr(_main_mod._upload_progress_script()),
+        _main_mod._public_page_nav(
+            nav_links,
+            active="compare",
+            user=user,
+            community_slug=community_slug,
+            archive_name=_archive_name(request, community_slug),
+            include_admin_bar=False,
+        ),
+        _tools_nav_bar(active_tool="compare", nav_prefix=nav_prefix),
         Main(
-            Nav(
-                Div(
-                    A(
-                        Span("Rhodesli", cls="text-xl font-bold text-white"),
-                        href=f"{nav_prefix}/",
-                        cls="hover:opacity-90",
-                    ),
-                    Div(*nav_links, cls="flex items-center gap-3 sm:gap-6"),
-                    cls="max-w-6xl mx-auto px-6 flex items-center justify-between h-16",
-                ),
-                cls="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-50",
-            ),
-            _tools_nav_bar(active_tool="compare", nav_prefix=nav_prefix),
             # Header
             Section(
                 Div(

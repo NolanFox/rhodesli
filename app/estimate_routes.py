@@ -81,6 +81,7 @@ def _estimate_picker_items(nav_prefix, page=0, selected=""):
                 href=_estimate_url(nav_prefix, pid),
                 aria_label=f"{name} · {faces}",
                 aria_current="true" if pid == selected else None,
+                **({"hx-on::after-settle": "this.focus()"} if page > 0 and not items else {}),
                 cls="block",
             )
         )

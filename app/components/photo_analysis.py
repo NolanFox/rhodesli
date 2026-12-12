@@ -51,11 +51,17 @@ def _date_fields(raw) -> dict:
     if not isinstance(raw, dict):
         return {}
     nested = raw.get("date_estimation")
-    return {**nested, **raw} if isinstance(nested, dict) else dict(raw)
+    if not isinstance(nested, dict):
+        return dict(raw)
+    fields = dict(raw)
+    for key, value in nested.items():
+        if fields.get(key) in (None, "", []):
+            fields[key] = value
+    return fields
 
 
 def _select_date_document(docs):
-    """Prefer a year to a decade to an undated row. Last usable row wins ties."""
+    """Prefer a year to a decade to an undated row. Keep the last year, then prefer its fullest observation."""
     if len(docs) == 1:
         return docs[0]
 
@@ -68,6 +74,19 @@ def _select_date_document(docs):
         year = resolve_photo_date(None, {"best_year_estimate": fields.get("best_year_estimate")})
         ranked.append((year.is_estimate, estimate.is_estimate, position, estimate))
     has_year, _, index, chosen = max(ranked)
+    if chosen.is_estimate:
+        def completeness(entry):
+            _, _, pos, _ = entry
+            fields = _date_fields(docs[pos])
+            return (
+                bool(_valid_range(fields.get("probable_range"))),
+                str(fields.get("source", "")).lower() == "human",
+                bool(fields.get("confidence")),
+                pos,
+            )
+
+        compatible = (r for r in ranked if r[0] == has_year and r[3].year == chosen.year)
+        _, _, index, chosen = max(compatible, key=completeness)
     alternatives = tuple(
         dict.fromkeys(
             other.label

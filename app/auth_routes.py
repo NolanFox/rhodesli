@@ -23,6 +23,14 @@ from app.supabase_data import create_personal_archive
 logger = logging.getLogger(__name__)
 
 
+def _login_action(next_path: str) -> str:
+    from urllib.parse import quote
+
+    if next_path and next_path.startswith("/") and not next_path.startswith("//"):
+        return f"/login?next={quote(next_path, safe='/')}"
+    return "/login"
+
+
 @rt("/login")
 def get(sess, next: str = ""):
     """Login page. Redirects to home if already authenticated or auth disabled."""
@@ -36,12 +44,7 @@ def get(sess, next: str = ""):
     if next and next.startswith("/") and not next.startswith("//"):
         sess["login_return_to"] = next
 
-    # Build POST action with ?next= if provided (URL-encode to prevent attribute injection)
-    from urllib.parse import quote as _url_quote
-
-    post_action = "/login"
-    if next and next.startswith("/") and not next.startswith("//"):
-        post_action = f"/login?next={_url_quote(next, safe='/?=&#')}"
+    post_action = _login_action(next)
 
     # Session 140: Save return URL for post-OAuth redirect
     _return_script = ""
@@ -197,7 +200,7 @@ async def post(email: str, password: str, sess, next: str = "", request=None):
                             cls="w-full p-2 bg-blue-600 hover:bg-blue-700 rounded text-white font-medium",
                         ),
                         method="post",
-                        action="/login",
+                        action=_login_action(next),
                     ),
                     cls="max-w-md mx-auto mt-10 sm:mt-20 p-4 sm:p-8 bg-slate-800 rounded-lg",
                 ),
