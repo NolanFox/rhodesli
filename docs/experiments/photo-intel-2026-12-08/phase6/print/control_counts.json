@@ -1,0 +1,26 @@
+{
+  "protocol": "b8aecc3d9abca7950aace9b4340f35856f143cf4010d3b03102fed89dd962a8f",
+  "indexed": 1110,
+  "undecodable": 2,
+  "m2_pairs": 134,
+  "m3_pairs": 76,
+  "retrieved": 142,
+  "synthetic_n": 150,
+  "random_n": 3000,
+  "synthetic": {
+    "m2": 142,
+    "m3": 108,
+    "dense": 142
+  },
+  "random": {
+    "m2": 0,
+    "m3": 0,
+    "dense": 0
+  },
+  "held_n": 74,
+  "held_retained": {
+    "m2": 74,
+    "m3": 39,
+    "dense": 43
+  }
+}
